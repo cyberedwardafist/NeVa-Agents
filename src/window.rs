@@ -7,17 +7,18 @@ use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoop};
 use tao::window::WindowBuilder;
-use wry::{WebContext, WebViewBuilder};
+use wry::WebViewBuilder;
 
 /// Folder data WebView2 (cache, cookie, sesi). Ikut lokasi pilihan pengguna, bukan AppData di drive C.
-fn webview_data_dir() -> PathBuf {
+/// Diatur lewat variabel lingkungan resmi WebView2 supaya tidak bergantung pada API wry yang berubah-ubah.
+fn set_webview_data_dir() {
     let loc = crate::home::resolve_locations();
-    let dir = match (&loc.configured, &loc.root) {
+    let dir: PathBuf = match (&loc.configured, &loc.root) {
         (true, Some(root)) => root.join("app").join("webview"),
         _ => loc.app_root.join(".neva-boot").join("webview"),
     };
     let _ = std::fs::create_dir_all(&dir);
-    dir
+    std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &dir);
 }
 
 pub fn run(url: String, port: u16) -> ! {
@@ -30,9 +31,9 @@ pub fn run(url: String, port: u16) -> ! {
         .expect("tidak bisa membuat jendela");
 
     let prefix = format!("http://127.0.0.1:{port}");
-    let mut ctx = WebContext::new(Some(webview_data_dir()));
+    set_webview_data_dir();
 
-    let _webview = WebViewBuilder::new_with_web_context(&mut ctx)
+    let _webview = WebViewBuilder::new(&window)
         .with_url(&url)
         // Tautan ke luar dibuka di peramban bawaan, bukan di jendela NeVa.
         .with_new_window_req_handler(|u: String| {
@@ -47,7 +48,7 @@ pub fn run(url: String, port: u16) -> ! {
                 false
             }
         })
-        .build(&window)
+        .build()
         .expect("tidak bisa membuat WebView (WebView2 Runtime terpasang?)");
 
     event_loop.run(move |event, _, control_flow| {

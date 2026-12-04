@@ -202,18 +202,15 @@ async fn prepare(app: &AppState, model: &Value, run: &Run) -> Result<Target, Str
 
 async fn execute(app: AppState, run: Arc<Run>, mut chat: Value, model: Value, mode: String) {
     let chats_dir = app.store.dir("chats").unwrap_or_default();
-    let mut outcome = "done".to_string();
-    let mut error: Option<String> = None;
-
     run.push(json!({ "type": "status", "text": "Menyiapkan model…" }));
-    match prepare(&app, &model, &run).await {
+    let (outcome, error): (String, Option<String>) = match prepare(&app, &model, &run).await {
         Err(e) => {
-            outcome = "error".into();
-            error = Some(if e == engine::MISSING {
+            let msg = if e == engine::MISSING {
                 "Mesin llama.cpp tidak ditemukan. Pasang ulang NeVa Agents (mesin ikut terbundel), atau isi lokasi llama-server di Pengaturan → Mesin.".to_string()
             } else {
                 e
-            });
+            };
+            ("error".to_string(), Some(msg))
         }
         Ok(target) => {
             run.push(json!({ "type": "status", "text": Value::Null }));
@@ -225,14 +222,12 @@ async fn execute(app: AppState, run: Arc<Run>, mut chat: Value, model: Value, mo
             let user_prompt = settings["systemPrompt"].as_str().unwrap_or("").to_string();
             let rx = run.abort.subscribe();
             match agent::run_agent(&run, &chats_dir, &mut chat, &model, &target, &mode, rx, &home, &vault, &user_prompt, &default_cwd).await {
-                Ok(o) => outcome = o.to_string(),
-                Err(e) => {
-                    outcome = if e == ABORTED { "aborted".into() } else { "error".into() };
-                    error = Some(e);
-                }
+                Ok(o) => (o.to_string(), None),
+                Err(e) if e == ABORTED => ("aborted".to_string(), None),
+                Err(e) => ("error".to_string(), Some(e)),
             }
         }
-    }
+    };
 
     let _ = save(&chats_dir, &mut chat);
     run.set_state("finished");
