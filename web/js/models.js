@@ -1,0 +1,465 @@
+import { h, icon, modal, toast, bytes, eta, confirmBox, debounce } from './util.js';
+import { toggleSidebar } from './sidebar.js';
+import { get, post, put, patch, del } from './api.js';
+import { S, on, emit } from './store.js';
+import { postGuarded, patchGuarded } from './safety.js';
+import { changeLocation } from './storage-ui.js';
+
+const STAGE = { salin: 'Menyalin', unduh: 'Mengunduh', verifikasi: 'Memverifikasi', mesin: 'Memasang mesin', siapkan: 'Menyiapkan', muat: 'Memuat', siap: 'Siap' };
+const STATE_TXT = { queued: 'Mengantre…', downloading: 'Mengunduh', verifying: 'Memverifikasi berkas', preparing: 'Menyiapkan', loading: 'Memuat model ke memori', paused: 'Dijeda', error: 'Gagal', ready: 'Siap dipakai', canceled: 'Dibatalkan' };
+const ACTIVE = ['queued', 'downloading', 'verifying', 'preparing', 'loading'];
+
+// Tanda (SVG) untuk dua cara menjalankan model. Dipakai di semua tempat agar konsisten.
+const RT = {
+  'llama.cpp': { key: 'llama.cpp', cls: 'cpp', ic: 'cpp', name: 'llama.cpp', sub: 'Berkas .gguf dibaca langsung oleh mesin bawaan NeVa' },
+  ollama: { key: 'ollama', cls: 'oll', ic: 'ollama', name: 'Ollama', sub: 'Model dikelola dan dijalankan oleh Ollama' },
+  api: { key: 'api', cls: 'api', ic: 'api', name: 'API', sub: 'Model yang dijalankan di server lain lewat API (OpenAI, OpenRouter, LM Studio, dll.)' },
+};
+const RT_ORDER = ['llama.cpp', 'ollama', 'api'];
+const rtOf = (m) => (m.via === 'ollama' ? RT.ollama : m.via === 'api' ? RT.api : RT['llama.cpp']);
+// Tipe awal form Tambah bila dibuka dari tombol di grup yang kosong.
+let wantVia = null;
+const PROVIDERS = [
+  ['openai', 'OpenAI', 'https://api.openai.com/v1'],
+  ['openrouter', 'OpenRouter', 'https://openrouter.ai/api/v1'],
+  ['groq', 'Groq', 'https://api.groq.com/openai/v1'],
+  ['gemini', 'Google Gemini', 'https://generativelanguage.googleapis.com/v1beta/openai'],
+  ['lmstudio', 'LM Studio (di komputer ini)', 'http://127.0.0.1:1234/v1'],
+  ['custom', 'Lainnya (alamat sendiri)', ''],
+];
+const sign = (rt, cls = '') => h('span', { class: `sg ${rt.cls} ${cls}`.trim(), title: rt.name }, icon(rt.ic));
+
+// ---------- form "Tambah model" (dipakai di halaman Tambah & di dialog) ----------
+/** Dialog untuk dipanggil dari tempat lain (chat, beranda). */
+export function openAddModel(opts = {}) {
+  let m;
+  const f = addModelForm({ ...opts, isModal: true, done: (ok, kind) => { m.close(); if (ok) location.hash = kind === 'api' ? '#/model' : '#/model/tambah'; } });
+  m = modal(f.el);
+  f.focus();
+  return m;
+}
+
+/** Form tambah model. done(started, kind) dipanggil saat selesai atau dibatalkan. */
+function addModelForm({ continuation = null, prefill = '', isModal = false, startVia = null, done = () => {} } = {}) {
+  let tab = 'link'; let info = null; let sel = null; let busy = false; let checking = false; let via = RT[startVia] ? startVia : 'llama.cpp';
+  // Tipe API: alamat + kunci, ambil daftar model, pilih/ketik nama model.
+  let provider = 'openai'; let apiList = null; let apiSel = new Set(); let apiErr = null; let apiLoading = false; let apiQ = '';
+  const apiUrl = h('input', { class: 'inp mono', placeholder: 'https://api.openai.com/v1', value: PROVIDERS[0][2], spellcheck: 'false' });
+  const apiKey = h('input', { class: 'inp mono', type: 'password', placeholder: 'sk-…  (boleh kosong)', autocomplete: 'off', spellcheck: 'false' });
+  const apiManual = h('input', { class: 'inp mono', placeholder: 'mis. gpt-4o-mini', spellcheck: 'false' });
+  const apiBox = h('div', { class: 'apibox' });
+  // Tidak ada pilihan manual: Ollama → berkas tidak dipindah (tab File) / diunduh ke folder GGUF khusus (tab Tautan); llama.cpp → masuk folder model NeVa.
+  const modeOf = () => (via === 'ollama' ? 'link' : 'copy');
+  const url = h('input', { class: 'inp mono', placeholder: 'https://huggingface.co/…/resolve/main/model-Q4_K_M.gguf', value: prefill, autofocus: isModal });
+  const filePath = h('input', { class: 'inp mono', placeholder: 'D:\\Model\\Qwen3.6-35B-A3B-Q4_K.gguf   atau   /mnt/hardisk/model.gguf' });
+  const out = h('div'); const foot = h('div', { class: 'foot' }); const tabsEl = h('div', { class: `seg ${isModal ? '' : 'full'}`, style: { marginBottom: '14px' } });
+  const name = h('input', { class: 'inp' });
+  const ctx = h('select', { class: 'inp' }, [2048, 4096, 8192, 16384, 32768, 65536].map((n) => h('option', { value: n, selected: n === 8192 }, `${n.toLocaleString('id-ID')} token`)));
+  const gpu = h('input', { class: 'inp', type: 'number', min: 0, placeholder: 'Otomatis' });
+  const makeActive = h('input', { type: 'checkbox', checked: true });
+  const mm = h('input', { type: 'checkbox' });
+  const linkField = h('div', { class: 'field' }, h('label', {}, 'Tautan model'), url, h('span', { class: 'hl' }, `Contoh: huihui-ai/…/resolve/main/….gguf — model besar yang dipecah beberapa berkas pun didukung. Tujuan penyimpanan mengikuti tipe model di atas.`));
+  const browseBtn = h('button', { class: 'btn', onclick: () => pickPath(filePath.value, (p) => { filePath.value = p; checkFile(); }) }, icon('folder'), 'Telusuri…');
+  const fileField = h('div', { class: 'field' }, h('label', {}, 'Berkas GGUF di komputer / hardisk'), h('div', { class: 'inline' }, filePath, browseBtn),
+    h('span', { class: 'hl' }, 'Sudah mengunduh sendiri (mis. lewat FDM) atau menyalin dari hardisk? Pilih berkasnya di sini — tanpa unduh ulang. Boleh tempel path langsung.'));
+  const typeEl = h('div', { class: 'types' });
+  const el = h('div', { class: 'addform' }, isModal ? h('h2', {}, 'Tambah model') : null, typeEl, tabsEl,
+    continuation ? h('div', { class: 'callout' }, 'Perintahmu tersimpan: ', h('b', {}, `“${continuation.text.slice(0, 90)}${continuation.text.length > 90 ? '…' : ''}”`), ' — akan dijalankan otomatis begitu model siap.') : null,
+    linkField, fileField, out, apiBox, foot);
+  const close = () => done(false);
+  const cancel = () => (isModal ? h('button', { class: 'btn', onclick: close }, 'Batal') : null);
+  const setTab = (t) => { tab = t; info = null; sel = null; out.replaceChildren(); draw(); (t === 'link' ? url : filePath).focus(); };
+
+  const check = async () => {
+    const v = url.value.trim(); if (!v) return;
+    out.replaceChildren(h('div', { class: 'status-line' }, h('span', { class: 'spin' }), 'Memeriksa tautan…')); info = null; draw();
+    try {
+      info = await post('/api/models/inspect', { input: v });
+      sel = info.chosenKey || (info.variants.find((x) => x.quant === 'Q4_K_M') || info.variants[0])?.key;
+      const cur = info.variants.find((x) => x.key === sel); if (cur) name.value = cur.suggestedName;
+      draw();
+    } catch (e) { out.replaceChildren(h('div', { class: 'callout err' }, e.message)); draw(); }
+  };
+  const checkFile = async () => {
+    const v = filePath.value.trim(); if (!v || checking) return; checking = true;
+    out.replaceChildren(h('div', { class: 'status-line' }, h('span', { class: 'spin' }), 'Memeriksa berkas…')); info = null; draw();
+    try { info = await post('/api/models/inspect-local', { path: v }); name.value = info.suggestedName; filePath.value = info.path; draw(); }
+    catch (e) { out.replaceChildren(h('div', { class: 'callout err' }, e.message)); draw(); }
+    checking = false;
+  };
+
+  const dest = () => {
+    const ol = via === 'ollama'; const md = S.state.modelsDir || 'folder model NeVa'; const od = S.state.ollamaDir || 'folder GGUF Ollama';
+    const t = tab === 'link'
+      ? (ol ? ['File GGUF hasil unduhan disimpan di folder khusus: ', od, '. Ollama menyalin model ke penyimpanannya sendiri, jadi berkas ini boleh kamu hapus atau biarkan — tidak berpengaruh apa-apa.']
+            : ['File GGUF hasil unduhan disimpan di folder model llama.cpp: ', md, '.'])
+      : (ol ? ['File GGUF tidak dipindah atau disalin ke mana pun — tetap di lokasi yang kamu pilih. Ollama hanya mendaftarkannya.', null, null]
+            : ['File GGUF disalin ke folder model llama.cpp: ', md, '. Berkas aslimu tidak diubah.']);
+    return h('div', { class: 'callout dest' }, icon('folder'), h('div', {}, t[0], t[1] ? h('code', { class: 'mono' }, t[1]) : null, t[2] || ''));
+  };
+  const common = (cur) => [
+    dest(),
+    h('div', { class: 'field' }, h('label', {}, 'Nama di NeVa'), name),
+    h('details', {}, h('summary', { style: { cursor: 'pointer', margin: '6px 0 10px', fontWeight: 600 } }, 'Pengaturan lanjutan'),
+      h('div', { class: 'field' }, h('label', {}, 'Ukuran konteks'), ctx, h('span', { class: 'hl' }, 'Makin besar makin boros memori. 8.192 aman untuk kebanyakan laptop.')),
+      h('div', { class: 'field' }, h('label', {}, 'Layer di GPU'), gpu, h('span', { class: 'hl' }, 'Kosongkan = otomatis. Isi 0 untuk CPU saja.')),
+      tab === 'link' && info?.hasMmproj ? h('label', { class: 'inline', style: { marginBottom: '10px' } }, mm, 'Unduh juga proyektor gambar (mmproj) untuk model vision') : null),
+    h('label', { class: 'inline' }, makeActive, 'Jadikan model aktif setelah siap'),
+  ];
+  const TYPE_NOTE = { 'llama.cpp': 'Mesin bawaan NeVa · berkas .gguf', ollama: 'Dikelola Ollama · berkas .gguf', api: 'Server online / jaringan' };
+  const drawTypes = () => typeEl.replaceChildren(h('label', { class: 'lbl' }, 'Jalankan model dengan'), h('div', { class: 'types-row' }, RT_ORDER.map((k) => h('button', { class: `type ${via === k ? 'sel' : ''}`, type: 'button', onclick: () => { if (via !== k) { via = k; draw(); } } }, sign(RT[k], 'sm'), h('b', {}, RT[k].name), h('span', {}, TYPE_NOTE[k])))));
+
+  // ----- tipe API -----
+  // Model API umumnya punya konteks besar: pilihan & bawaan berbeda dari model lokal.
+  const apiCtx = h('select', { class: 'inp' }, [8192, 32768, 65536, 128000, 200000, 1000000].map((n) => h('option', { value: n, selected: n === 128000 }, `${n.toLocaleString('id-ID')} token`)));
+  const apiHost = () => { try { return new URL(apiUrl.value.trim()).host; } catch { return ''; } };
+  const loadApi = async () => {
+    apiErr = null; apiLoading = true; drawApi();
+    try { const r = await postGuarded('/api/models/api-list', { baseUrl: apiUrl.value.trim(), apiKey: apiKey.value.trim() }); if (!r) { apiLoading = false; drawApi(); draw(true); return; } apiList = r.models; if (!apiList.length) apiErr = 'Server tidak mengembalikan daftar model. Ketik nama modelnya secara manual.'; }
+    catch (e) { apiErr = e.message; apiList = apiList || []; }
+    apiLoading = false; drawApi(); draw(true);
+  };
+  const addManual = () => { const v = apiManual.value.trim(); if (!v) return; apiList = apiList || []; if (!apiList.includes(v)) apiList.unshift(v); apiSel.add(v); apiManual.value = ''; drawApi(); draw(true); };
+  const drawApi = () => {
+    const list = (apiList || []).filter((n) => !apiQ || n.toLowerCase().includes(apiQ.toLowerCase()));
+    apiBox.replaceChildren(
+      h('div', { class: 'field' }, h('label', {}, 'Penyedia'),
+        h('select', { class: 'inp', onchange: (e) => { provider = e.target.value; const pr = PROVIDERS.find((x) => x[0] === provider); apiUrl.value = pr[2]; apiList = null; apiSel = new Set(); apiErr = null; drawApi(); draw(true); (provider === 'custom' ? apiUrl : apiKey).focus(); } }, PROVIDERS.map(([k, l]) => h('option', { value: k, selected: k === provider }, l)))),
+      h('div', { class: 'field' }, h('label', {}, 'Alamat API'), apiUrl, h('span', { class: 'hl' }, 'Alamat dasar yang kompatibel dengan OpenAI (biasanya berakhiran /v1).')),
+      h('div', { class: 'field' }, h('label', {}, 'Kunci API'), apiKey, h('span', { class: 'hl' }, 'Disimpan di folder data NeVa dan hanya dikirim ke alamat di atas. Server lokal seperti LM Studio biasanya tanpa kunci.')),
+      h('div', { class: 'field' }, h('button', { class: 'btn', type: 'button', disabled: apiLoading || !apiUrl.value.trim(), onclick: loadApi }, apiLoading ? h('span', { class: 'spin' }) : icon('refresh'), apiList ? 'Muat ulang daftar model' : 'Ambil daftar model')),
+      apiErr ? h('div', { class: 'callout err' }, apiErr) : null,
+      apiList && apiList.length ? h('div', { class: 'field' }, h('label', {}, `Model tersedia (${apiList.length})`),
+        apiList.length > 8 ? h('input', { class: 'inp', placeholder: 'Cari model', value: apiQ, oninput: (e) => { apiQ = e.target.value; drawApi(); const i = apiBox.querySelector('input[placeholder="Cari model"]'); i?.focus(); i?.setSelectionRange(apiQ.length, apiQ.length); } }) : null,
+        h('div', { class: 'list apilist' }, list.length ? list.map((n) => {
+          const cb = h('input', { type: 'checkbox', checked: apiSel.has(n), onchange: () => { cb.checked ? apiSel.add(n) : apiSel.delete(n); draw(true); } });
+          return h('label', { class: 'li' }, cb, h('div', { class: 'grow' }, h('b', { class: 'mono' }, n)));
+        }) : [h('div', { class: 'li muted' }, 'Tidak ada yang cocok.')])) : null,
+      h('div', { class: 'field' }, h('label', {}, 'Atau ketik nama model'), h('div', { class: 'inline' }, apiManual, h('button', { class: 'btn', type: 'button', onclick: addManual }, icon('plus'), 'Tambah')),
+        h('span', { class: 'hl' }, 'Pakai ini bila penyedia tidak menampilkan daftar model. Tekan Enter untuk menambah.')),
+      h('details', {}, h('summary', { style: { cursor: 'pointer', margin: '6px 0 10px', fontWeight: 600 } }, 'Pengaturan lanjutan'),
+        h('div', { class: 'field' }, h('label', {}, 'Ukuran konteks'), apiCtx, h('span', { class: 'hl' }, 'Batas riwayat percakapan yang dikirim NeVa ke model. Bawaan 128.000 token cocok untuk kebanyakan model API; kecilkan bila penyedia membatasi.'))),
+      h('label', { class: 'inline' }, makeActive, 'Jadikan model aktif setelah ditambahkan'));
+  };
+  const addApi = async () => {
+    busy = true; draw(true);
+    try {
+      const names = [...apiSel];
+      const added = await postGuarded('/api/models/add-api', { baseUrl: apiUrl.value.trim(), apiKey: apiKey.value.trim(), names, ctx: Number(apiCtx.value), makeActive: makeActive.checked });
+      if (!added) { busy = false; draw(true); return; }
+      await refresh(); busy = false; toast(`${names.length} model API ditambahkan`, 'ok'); done(true, 'api');
+    } catch (e) { busy = false; draw(true); apiErr = e.message; drawApi(); }
+  };
+  const draw = (keep) => {
+    drawTypes();
+    const isApi = via === 'api';
+    tabsEl.hidden = isApi; linkField.hidden = isApi || tab !== 'link'; fileField.hidden = isApi || tab !== 'file'; out.hidden = isApi; apiBox.hidden = !isApi;
+    if (isApi) {
+      if (!keep) drawApi();
+      const n = apiSel.size;
+      foot.replaceChildren(cancel(), h('button', { class: 'btn pri', type: 'button', disabled: busy || !n || !apiUrl.value.trim(), onclick: addApi }, icon('plus'), n ? `Tambah ${n} model` : 'Tambah model'));
+      return;
+    }
+    tabsEl.replaceChildren(...[['link', 'link', 'Dari tautan'], ['file', 'folder', 'Dari file GGUF']].map(([k, ic, l]) => h('button', { class: tab === k ? 'on' : '', onclick: () => tab !== k && setTab(k) }, icon(ic), l)));
+    const go = tab === 'link' ? check : checkFile;
+    foot.replaceChildren(cancel(),
+      info ? h('button', { class: 'btn pri', disabled: busy || (tab === 'link' ? !sel : !info.complete || (modeOf() === 'copy' && info.freeBytes != null && info.freeBytes < info.size * 1.05)), onclick: () => install(false) }, icon(tab === 'link' ? 'download' : 'check'), tab === 'link' ? 'Unduh & pasang' : via === 'ollama' ? 'Daftarkan ke Ollama' : 'Salin & pasang') : h('button', { class: 'btn pri', onclick: go }, tab === 'link' ? 'Periksa tautan' : 'Periksa berkas'));
+    if (!info) return;
+    if (tab === 'link') {
+      const cur = info.variants.find((x) => x.key === sel); const free = info.freeBytes; const need = cur?.size || 0;
+      out.replaceChildren(
+        h('div', { class: 'field' }, h('label', {}, info.repo ? `Repo: ${info.repo}` : 'Berkas langsung'), info.variants.length > 1 || info.needsPick ? h('span', { class: 'hl' }, 'Pilih kuantisasi (lebih kecil = lebih ringan, sedikit kurang akurat):') : null,
+          h('div', {}, info.variants.map((v) => h('div', { class: `variant ${v.key === sel ? 'sel' : ''}`, onclick: () => { sel = v.key; name.value = v.suggestedName; draw(); } },
+            h('input', { type: 'radio', checked: v.key === sel, name: 'v' }), h('div', { class: 'nm' }, h('b', {}, v.quant || '—'), h('span', { class: 'muted' }, ` ${v.name}`), v.parts > 1 ? h('span', { class: 'tag', style: { marginLeft: '6px' } }, `${v.parts} pecahan`) : null), h('b', {}, v.sizePretty), !v.complete ? h('span', { class: 'tag' }, 'tidak lengkap') : null)))),
+        free != null && need ? h('div', { class: `callout ${free < need * 1.05 ? 'err' : ''}` }, `Ukuran ${cur.sizePretty} · ruang disk tersisa ${bytes(free)}${free < need * 1.05 ? ' — TIDAK CUKUP.' : '.'}`) : null,
+        ...common(cur));
+      return;
+    }
+    const free = info.freeBytes;
+    out.replaceChildren(
+      h('div', { class: 'callout' }, h('b', {}, info.name), ` · ${info.quant || 'kuantisasi tidak terdeteksi'} · ${info.sizePretty}${info.parts.length > 1 ? ` · ${info.parts.length} pecahan terdeteksi lengkap` : ''}`),
+      !info.complete ? h('div', { class: 'callout err' }, `Pecahan belum lengkap, kurang: ${info.missing.join(', ')}. Letakkan semua pecahan di folder yang sama.`) : null,
+      modeOf() === 'copy' && free != null ? h('div', { class: `callout ${free < info.size * 1.05 ? 'err' : ''}` }, `Menyalin memakai ${info.sizePretty} ruang disk (tersisa ${bytes(free)})${free < info.size * 1.05 ? ' — TIDAK CUKUP. Pilih Ollama agar berkas tidak disalin.' : '.'}`) : null,
+      via === 'ollama' ? h('div', { class: 'callout warn' }, 'Jangan hapus atau pindahkan berkas aslinya sebelum model terdaftar di Ollama (proses berikut selesai).') : null,
+      ...common());
+  };
+  const install = async (force) => {
+    busy = true; draw();
+    try {
+      const common = { via, name: name.value.trim(), ctx: Number(ctx.value), gpuLayers: gpu.value === '' ? null : Number(gpu.value), makeActive: makeActive.checked, continuation, force };
+      if (tab === 'link') await post('/api/models/install', { input: url.value.trim(), variantKey: sel, withMmproj: mm.checked, ...common });
+      else await post('/api/models/import-local', { path: info.path, mode: modeOf(), ...common });
+      busy = false; toast('Pemasangan dimulai — pantau di kolom Sedang berjalan', 'ok'); done(true);
+    } catch (e) {
+      busy = false; draw();
+      if (e.code === 'DUPLICATE') { if (await confirmBox('Sudah terpasang', `${e.message} Pasang salinan lagi?`, 'Pasang lagi', false)) return install(true); return; }
+      out.prepend(h('div', { class: 'callout err' }, e.message));
+    }
+  };
+  url.addEventListener('paste', () => setTimeout(check, 30));
+  url.addEventListener('keydown', (e) => { if (e.key === 'Enter') check(); });
+  url.addEventListener('input', debounce(() => { if (tab === 'link' && !info && /^(https?:\/\/|hf\.co\/|[\w.-]+\/[\w.-]+)/.test(url.value.trim()) && url.value.trim().length > 12) check(); }, 900));
+  filePath.addEventListener('keydown', (e) => { if (e.key === 'Enter') checkFile(); });
+  filePath.addEventListener('paste', () => setTimeout(checkFile, 30));
+  apiManual.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addManual(); } });
+  apiUrl.addEventListener('change', () => { apiList = null; apiSel = new Set(); apiErr = null; drawApi(); draw(true); });
+  draw();
+  if (prefill) check();
+  return { el, focus: () => (via === 'api' ? apiUrl : tab === 'link' ? url : filePath).focus() };
+}
+
+// Penelusur berkas GGUF di komputer (jalan di sisi server, jadi bisa melihat semua drive/hardisk).
+export function pickPath(start, onPick, { folder = false, title = null, lead = null } = {}) {
+  const pathIn = h('input', { class: 'inp mono', placeholder: 'ketik path folder lalu Enter' });
+  const list = h('div', { class: 'list', style: { maxHeight: '46vh', overflow: 'auto' } });
+  const sel = { file: null };
+  const pickBtn = h('button', { class: 'btn pri', disabled: !folder, onclick: () => { md.close(); onPick(folder ? cur.path : sel.file); } }, folder ? 'Pilih folder ini' : 'Pilih berkas ini');
+  const upBtn = h('button', { class: 'btn', onclick: () => go(cur.parent) }, '↑ Naik');
+  const newName = h('input', { class: 'inp', placeholder: 'nama folder baru', style: { maxWidth: '220px' } });
+  const mkBtn = h('button', { class: 'btn', onclick: async () => { const n = newName.value.trim(); if (!n || !cur.path) return; try { const r = await post('/api/fs/mkdir', { parent: cur.path, name: n }); newName.value = ''; await go(r.path); } catch (e) { toast(e.message, 'err'); } } }, icon('plus'), 'Buat folder');
+  let cur = { path: '', parent: null };
+  const row = (ic, title, sub, on, dbl, cls = '') => h('div', { class: `li ${cls}`, style: { cursor: 'pointer' }, onclick: on, ondblclick: dbl }, icon(ic), h('div', { class: 'grow' }, h('b', { style: { fontWeight: 500 } }, title), sub ? h('span', {}, sub) : null));
+  async function go(p) {
+    sel.file = null; pickBtn.disabled = !folder;
+    list.replaceChildren(h('div', { class: 'li muted' }, 'Memuat…'));
+    try {
+      cur = await get(`/api/fs/browse?path=${encodeURIComponent(p || '')}`);
+      pathIn.value = cur.path; upBtn.disabled = cur.parent == null; if (folder) pickBtn.disabled = !cur.path;
+      const items = cur.path === '' ? cur.roots.map((r) => row(r.kind === 'drive' ? 'box' : 'folder', r.name, r.path, () => go(r.path))) :
+        cur.entries.filter((e) => !folder || e.type === 'dir').map((e) => e.type === 'dir' ? row('folder', e.name, '', () => go(e.path)) :
+          row('file', e.name, bytes(e.size), (ev) => { list.querySelectorAll('.li').forEach((x) => (x.style.background = '')); ev.currentTarget.style.background = 'var(--accent-soft)'; sel.file = e.path; pickBtn.disabled = false; }, () => { md.close(); onPick(e.path); }));
+      list.replaceChildren(...(items.length ? items : [h('div', { class: 'li muted' }, cur.path === '' ? 'Tidak ada lokasi.' : 'Tidak ada folder atau berkas .gguf di sini.')]));
+    } catch (e) { list.replaceChildren(h('div', { class: 'li', style: { color: 'var(--danger)' } }, e.message)); }
+  }
+  pathIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(pathIn.value.trim()); });
+  const md = modal(h('div', {}, h('h2', {}, title || (folder ? 'Pilih folder' : 'Pilih berkas model (.gguf)')), h('p', { class: 'lead' }, lead || (folder ? 'Telusuri drive dan hardisk, masuk ke folder tujuan, lalu tekan “Pilih folder ini”. Perlu folder baru? Ketik namanya lalu tekan “Buat folder”.' : 'Telusuri drive dan hardisk. Hanya folder dan berkas .gguf yang ditampilkan. Klik dua kali pada berkas untuk memilihnya.')),
+    h('div', { class: 'inline', style: { marginBottom: '10px' } }, upBtn, h('button', { class: 'btn', onclick: () => go('') }, 'Drive & lokasi'), pathIn), folder ? h('div', { class: 'inline', style: { marginBottom: '10px' } }, newName, mkBtn) : null, list,
+    h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: () => md.close() }, 'Batal'), pickBtn)));
+  const s0 = (start || '').trim();
+  go(s0 ? s0.replace(/[\\/][^\\/]*\.gguf$/i, '') : '');
+}
+
+// ---------- halaman Model: dua halaman — Terpasang | Tambah & unduhan ----------
+export function mountModels(main, sub = 'terpasang') {
+  const page = sub === 'tambah' ? 'tambah' : 'terpasang';
+  const tabsBox = h('div'); const body = h('div');
+  const root = h('div', { class: 'page' }, h('div', { class: 'page-in' },
+    h('h1', {}, 'Model'),
+    h('p', { class: 'lead' }, page === 'tambah' ? 'Tambahkan model baru dan pantau yang sedang diunduh atau dipasang.' : 'Model AI yang dipakai NeVa, dipisah menurut cara menjalankannya: llama.cpp, Ollama, atau API.'),
+    tabsBox, body));
+  main.replaceChildren(h('div', { class: 'topbar' }, h('button', { class: 'ic-btn burger', onclick: toggleSidebar, 'aria-label': 'Buka/tutup sidebar', title: 'Buka/tutup sidebar (Ctrl B)' }, icon('menu')), h('h1', {}, '')), root);
+
+  const drawTabs = () => {
+    const running = S.state.jobs.filter((j) => ACTIVE.includes(j.state)).length;
+    const t = (k, label, n, hl) => h('button', { class: page === k ? 'on' : '', onclick: () => { location.hash = k === 'tambah' ? '#/model/tambah' : '#/model'; } }, label, n ? h('span', { class: `cnt ${hl ? 'live' : ''}` }, n) : null);
+    tabsBox.replaceChildren(h('div', { class: 'tabs' }, t('terpasang', 'Terpasang', S.state.models.length), t('tambah', 'Tambah & unduhan', running, true)));
+  };
+  drawTabs();
+  const offs = [];
+  if (page === 'terpasang') {
+    const ui = installedView(body);
+    offs.push(on('state', () => { drawTabs(); ui.draw(); }), on('engine', () => ui.draw()));
+  } else {
+    const ui = addView(body);
+    offs.push(on('job', () => { drawTabs(); ui.drawJobs(); }), on('state', () => { drawTabs(); ui.drawJobs(); }));
+  }
+  return () => offs.forEach((o) => o());
+}
+
+// ===== Halaman 1: Terpasang =====
+let fltRt = 'semua'; let fltQ = '';
+function installedView(box) {
+  const listBox = h('div');
+  const bar = h('div', { class: 'mdl-bar' });
+  box.replaceChildren(bar, listBox);
+
+  const drawBar = () => {
+    const ms = S.state.models; const n = (k) => ms.filter((m) => rtOf(m).key === k).length;
+    const pill = (k, label, ic, c) => h('button', { class: fltRt === k ? 'on' : '', onclick: () => { fltRt = k; draw(); } }, ic ? icon(ic) : null, label, h('em', {}, c));
+    const q = h('input', { class: 'inp', placeholder: 'Cari model', value: fltQ, 'aria-label': 'Cari model', oninput: (e) => { fltQ = e.target.value; drawList(); } });
+    bar.replaceChildren(
+      h('div', { class: 'seg flt' }, pill('semua', 'Semua', null, ms.length), pill('llama.cpp', 'llama.cpp', 'cpp', n('llama.cpp')), pill('ollama', 'Ollama', 'ollama', n('ollama')), pill('api', 'API', 'api', n('api'))),
+      h('div', { class: 'mdl-search' }, icon('search'), q),
+      h('div', { class: 'grow' }),
+      h('button', { class: 'btn', onclick: () => { location.hash = '#/model/tambah'; } }, icon('plus'), 'Tambah model'));
+  };
+
+  const drawList = () => {
+    const ms = S.state.models; const active = S.state.settings.activeModel; const q = fltQ.trim().toLowerCase();
+    if (!ms.length) {
+      listBox.replaceChildren(h('div', { class: 'empty mdl-zero' },
+        h('div', { class: 'duo' }, RT_ORDER.map((k) => sign(RT[k]))),
+        h('b', {}, 'Belum ada model'),
+        'Tidak ada yang terpasang otomatis. Tambahkan lewat tautan Hugging Face, pilih file GGUF yang sudah ada di disk, pakai model dari Ollama, atau hubungkan model online lewat API (OpenAI, OpenRouter, dll.).',
+        h('div', { style: { marginTop: '14px' } }, h('button', { class: 'btn pri', onclick: () => { location.hash = '#/model/tambah'; } }, icon('plus'), 'Tambah model'))));
+      return;
+    }
+    const hit = (m) => !q || [m.name, m.repo, m.quant, m.apiName].filter(Boolean).some((s) => String(s).toLowerCase().includes(q));
+    const groups = RT_ORDER.map((k) => RT[k]).filter((rt) => fltRt === 'semua' || fltRt === rt.key);
+    listBox.replaceChildren(...groups.map((rt) => group(rt, ms.filter((m) => rtOf(m).key === rt.key), ms.filter((m) => rtOf(m).key === rt.key && hit(m)), active, !!q)));
+  };
+  const draw = () => { drawBar(); drawList(); };
+  draw();
+  return { draw };
+}
+
+function group(rt, all, shown, active, searching) {
+  const e = S.state.engine; const set = S.state.settings;
+  const isCpp = rt.key === 'llama.cpp'; const isApi = rt.key === 'api';
+  const st = { idle: 'Siaga', loading: 'Memuat…', ready: 'Siap', error: 'Galat' }[e.state] || e.state;
+  const ollamaName = S.state.models.find((m) => m.id === e.ollamaModelId)?.name;
+  const llamaName = S.state.models.find((m) => m.id === e.modelId)?.name || e.modelId;
+  const actNow = S.state.models.find((m) => m.id === active);
+  const inUse = (actNow?.via || 'llama.cpp') === rt.key;
+
+  const acts = isApi ? [h('span', { class: 'tag' }, 'tidak memakai memori komputer')]
+    : isCpp
+      ? [h('span', { class: `tag ${e.state === 'ready' ? 'ok' : ''}` }, `Mesin: ${e.binary ? st : 'belum terpasang'}`),
+        btn(e.binary ? 'Perbarui mesin' : 'Pasang mesin', 'download', () => post('/api/engine/install').then(() => toast('Mengunduh mesin…', 'ok'))),
+        e.state === 'ready' ? btn('Bongkar dari memori', 'x', () => post('/api/engine/unload').then(refresh)) : null]
+      : [h('span', { class: 'tag mono' }, set.engine.ollamaUrl),
+        ollamaName ? btn('Bongkar dari memori', 'x', () => post('/api/engine/unload').then(refresh)) : null];
+  const sub = isApi ? rt.sub
+    : isCpp
+      ? `${rt.sub}${e.binary ? '' : ' · mesin akan diunduh saat memasang model'}${llamaName && e.state === 'ready' ? ` · dimuat: ${llamaName}` : ''}${e.nvidia ? ' · GPU NVIDIA terdeteksi' : ''}`
+      : `${rt.sub}${ollamaName ? ` · dimuat: ${ollamaName}` : ''}`;
+
+  const head = h('div', { class: 'rt-head' }, sign(rt, 'lg'),
+    h('div', { class: 'rt-t' }, h('h3', {}, rt.name, h('span', { class: 'cnt' }, all.length), inUse ? h('span', { class: 'badge' }, 'dipakai model aktif') : null), h('div', { class: 'sub' }, sub)),
+    h('div', { class: 'rt-act' }, acts));
+
+  let content;
+  if (!all.length) {
+    content = h('div', { class: 'rt-empty' }, sign(rt, 'sm'), h('div', { class: 'grow' }, `Belum ada model ${rt.name}.`),
+      h('button', { class: 'btn sm', onclick: () => { wantVia = rt.key; location.hash = '#/model/tambah'; } }, icon('plus'), 'Tambah model'));
+  } else if (!shown.length) {
+    content = h('div', { class: 'rt-empty' }, 'Tidak ada model yang cocok dengan pencarianmu.');
+  } else {
+    content = h('div', { class: 'rt-list' }, shown.map((m) => modelRow(m, rt, active)),
+      isApi ? null : h('div', { class: 'rt-foot' }, icon('folder'), h('span', {}, isCpp ? 'Folder model:' : 'Folder GGUF hasil unduhan (boleh dihapus/dibiarkan):'), h('code', { class: 'mono' }, (isCpp ? S.state.modelsDir : S.state.ollamaDir) || ''), h('div', { class: 'grow' }),
+        btn('Ubah lokasi…', 'folder', () => changeLocation(isCpp ? 'models' : 'ollamaGguf')),
+        btn('Buka folder', 'folder', () => post('/api/open-models-dir', isCpp ? {} : { which: 'ollama' }))));
+  }
+  return h('section', { class: `rt ${rt.cls}` }, head, content);
+}
+
+function modelRow(m, rt, active) {
+  const isActive = m.id === active;
+  const isApi = m.via === 'api';
+  const tags = [
+    isApi && m.apiHost ? h('span', { class: 'tag via' }, icon('globe'), m.apiHost) : null,
+    isApi ? h('span', { class: `tag ${m.hasKey ? 'ok' : ''}` }, m.hasKey ? 'kunci tersimpan' : 'tanpa kunci') : null,
+    isApi && m.apiName && m.apiName !== m.name ? h('span', { class: 'tag mono' }, m.apiName) : null,
+    m.quant ? h('span', { class: 'tag' }, m.quant) : null,
+    m.size ? h('span', { class: 'tag' }, bytes(m.size)) : null,
+    h('span', { class: 'tag' }, `konteks ${m.ctx.toLocaleString('id-ID')}`),
+    m.linked ? h('span', { class: 'tag' }, 'di lokasi asli') : null,
+    m.inOllama ? h('span', { class: 'tag ok' }, 'sudah di Ollama') : null,
+    m.missing ? h('span', { class: 'tag bad' }, 'berkas tidak ditemukan') : null,
+  ];
+  const sub = m.missing ? 'Berkas dipindah, dihapus, atau hardisk belum tersambung.' : isApi ? '' : m.repo || (m.apiName && m.apiName !== m.name ? m.apiName : '');
+  const ico = (label, ic, fn, extra = '') => h('button', { class: `btn sm ico ${extra}`, title: label, 'aria-label': label, onclick: (ev) => { ev.currentTarget.disabled = true; Promise.resolve(fn()).catch((x) => toast(x.message, 'err')).finally(() => { ev.currentTarget.disabled = false; }); } }, icon(ic));
+  return h('div', { class: `mrow ${isActive ? 'act' : ''} ${m.missing ? 'miss' : ''}` }, sign(rt),
+    h('div', { class: 'mi' },
+      h('div', { class: 'mn' }, h('span', { class: 'nm', title: m.name }, m.name), isActive ? h('span', { class: 'badge' }, 'Aktif') : null, m.loaded ? h('span', { class: 'tag ok' }, 'di memori') : null),
+      h('div', { class: 'mf' }, tags),
+      sub ? h('div', { class: `msub ${m.missing ? 'bad' : ''}` }, sub) : null),
+    h('div', { class: 'ma' },
+      m.missing ? btn('Cari berkas…', 'folder', () => pickPath('', async (p) => { try { await post(`/api/models/${m.id}/relink`, { path: p }); toast('Lokasi baru tersimpan', 'ok'); await refresh(); } catch (e) { toast(e.message, 'err'); } }), true) : null,
+      !isActive ? btn('Jadikan aktif', 'check', async () => { await put('/api/settings', { activeModel: m.id }); await refresh(); }, true) : null,
+      isApi ? btn('Uji koneksi', 'bolt', async () => { const r = await postGuarded(`/api/models/${m.id}/test`); if (!r) return; toast(r.note || `Terhubung ke ${r.host}${r.listed === false ? ' — nama model tidak ada di daftar server' : ''}`, r.listed === false ? undefined : 'ok'); })
+      : !m.loaded ? (m.missing ? null : btn('Muat', 'bolt', async () => { toast(`Memuat ${m.name}…`); await post(`/api/models/${m.id}/load`); toast(`${m.name} siap`, 'ok'); await refresh(); })) : btn('Bongkar', 'x', async () => { await post('/api/engine/unload'); await refresh(); }),
+      m.source === 'local' || isApi ? ico('Atur', 'gear', () => editModel(m)) : null,
+      ico('Hapus', 'trash', async () => { if (await confirmBox(`Hapus ${m.name}?`, m.linked ? 'Hanya dihapus dari daftar NeVa — berkas aslimu di hardisk tidak disentuh.' : m.source === 'local' ? 'Berkas model akan dihapus dari disk.' : 'Hanya dihapus dari daftar NeVa.')) { await del(`/api/models/${m.id}`); await refresh(); } }, 'danger')));
+}
+
+// ===== Halaman 2: Tambah & unduhan =====
+function addView(box) {
+  const addBox = h('div'); const jobsBox = h('div'); const jobsHead = h('div', { class: 'mdl-sub' });
+  box.replaceChildren(h('div', { class: 'mdl-cols' },
+    h('section', { class: 'mdl-tile' }, h('h3', {}, icon('plus'), 'Tambah model'), h('p', { class: 'small muted' }, 'Pilih tipe model, isi sumbernya, lalu pasang. Unduhan langsung muncul di kolom sebelah.'), addBox),
+    h('section', { class: 'mdl-tile mdl-jobs' }, jobsHead, jobsBox)));
+  const mountForm = () => {
+    const sv = wantVia; wantVia = null;
+    const f = addModelForm({ startVia: sv, done: (ok, kind) => { if (ok && kind === 'api') { location.hash = '#/model'; return; } if (ok) mountForm(); } });
+    addBox.replaceChildren(f.el);
+  };
+  mountForm();
+  const drawJobs = () => {
+    const jobs = S.state.jobs.filter((j) => j.state !== 'canceled').sort((a, b) => ACTIVE.includes(b.state) - ACTIVE.includes(a.state));
+    const run = jobs.filter((j) => ACTIVE.includes(j.state)).length;
+    jobsHead.replaceChildren(h('h3', {}, icon('download'), 'Sedang diunduh & dipasang', run ? h('span', { class: 'cnt live' }, run) : null));
+    if (!jobs.length) { jobsBox.replaceChildren(h('div', { class: 'empty' }, h('b', {}, 'Tidak ada unduhan'), 'Model yang sedang diunduh, disalin, atau dimuat akan tampil di sini lengkap dengan kecepatan dan sisa waktu.')); return; }
+    jobsBox.replaceChildren(...jobs.map(jobCard));
+  };
+  drawJobs();
+  return { drawJobs };
+}
+
+export function jobProgress(j) {
+  if (j.stage === 'unduh' || j.stage === 'salin') return j.total ? j.done / j.total : null;
+  if (j.stage === 'verifikasi') return j.verifyTotal ? Math.min(1, (j.verified || 0) / j.verifyTotal) : null;
+  if (j.stage === 'mesin') return j.engineTotal ? j.engineDone / j.engineTotal : (j.kind === 'engine' && j.total ? j.done / j.total : null);
+  return j.state === 'ready' ? 1 : null;
+}
+
+function jobCard(j) {
+  const p = jobProgress(j);
+  const running = ['queued', 'downloading', 'verifying', 'preparing', 'loading'].includes(j.state);
+  const idx = j.stages.indexOf(j.stage);
+  const sub = [j.repo || (j.local ? { link: 'Berkas lokal · dipakai di tempat', copy: 'Berkas lokal · disalin', move: 'Berkas lokal · dipindahkan' }[j.local.mode] : null), j.quant, j.files?.length > 1 ? `${j.files.length} pecahan` : null].filter(Boolean).join(' · ') || (j.kind === 'engine' ? 'Runtime untuk menjalankan model GGUF' : '');
+  const acts = [];
+  if (j.state === 'downloading' || j.state === 'queued') acts.push(btn('Jeda', 'pause', () => post(`/api/jobs/${j.id}/pause`)));
+  if (j.state === 'paused') acts.push(btn('Lanjut', 'play', () => post(`/api/jobs/${j.id}/resume`), true));
+  if (j.state === 'error') acts.push(btn(j.installed ? 'Coba muat lagi' : 'Coba lagi', 'refresh', () => post(`/api/jobs/${j.id}/resume`), true));
+  if (j.state === 'ready') { acts.push(btn('Mulai chat', 'chat', () => { location.hash = '#/baru'; }, true)); acts.push(btn('Tutup', 'x', () => post(`/api/jobs/${j.id}/dismiss`).then(() => { S.state.jobs = S.state.jobs.filter((x) => x.id !== j.id); emit('state'); }))); }
+  if (!['ready'].includes(j.state)) acts.push(btn('Batalkan', 'x', async () => { if (await confirmBox('Batalkan pemasangan?', 'Berkas yang sudah terunduh akan dihapus.', 'Batalkan')) post(`/api/jobs/${j.id}/cancel`); }, false, 'danger'));
+  return h('div', { class: `job ${running ? 'run' : ''} ${j.state === 'error' ? 'err' : ''}` },
+    h('div', { class: 'job-top' }, h('div', { class: 'job-ic' }, icon(j.kind === 'engine' ? 'bolt' : 'box')),
+      h('div', { class: 'job-t' }, h('h3', {}, j.name), h('div', { class: 'sub' }, sub)), h('span', { class: `tag ${j.state === 'ready' ? 'ok' : ''}` }, STATE_TXT[j.state] || j.state)),
+    h('div', { class: `bar ${p == null && running ? 'indet' : ''}` }, h('i', { style: { width: `${Math.round((p ?? (j.state === 'ready' ? 1 : 0)) * 100)}%` } })),
+    j.stage === 'unduh' || j.stage === 'salin' || j.stage === 'mesin' ? h('div', { class: 'job-nums' },
+      num(p != null ? `${(p * 100).toFixed(1)}%` : '—', 'Selesai'),
+      num(j.stage === 'mesin' && j.kind !== 'engine' ? `${bytes(j.engineDone || 0)} / ${bytes(j.engineTotal || 0)}` : `${bytes(j.done)} / ${bytes(j.total)}`, j.stage === 'salin' ? 'Tersalin' : 'Terunduh'),
+      num(running && j.speed ? `${bytes(j.speed)}/dtk` : '—', 'Kecepatan'),
+      num(running ? eta(j.eta) : '—', 'Sisa waktu')) : null,
+    h('div', { class: 'steps' }, j.stages.map((s, i) => h('div', { class: `s ${i < idx || j.state === 'ready' ? 'done' : i === idx ? 'cur' : ''}` }, STAGE[s]))),
+    j.error ? h('div', { class: 'errtx' }, j.error) : j.note ? h('div', { class: 'note' }, j.note) : null,
+    j.continuation && j.state !== 'ready' ? h('div', { class: 'note' }, '↪ Setelah siap, NeVa melanjutkan perintahmu: ', h('i', {}, `“${j.continuation.text.slice(0, 70)}${j.continuation.text.length > 70 ? '…' : ''}”`)) : null,
+    acts.length ? h('div', { class: 'acts' }, acts) : null);
+}
+const num = (v, l) => h('div', {}, h('b', {}, v), h('span', {}, l));
+const btn = (label, ic, fn, pri = false, extra = '') => h('button', { class: `btn sm ${pri ? 'pri' : ''} ${extra}`, onclick: (e) => { e.currentTarget.disabled = true; Promise.resolve(fn()).catch((x) => toast(x.message, 'err')); } }, icon(ic), label);
+
+export async function refresh() { S.state = await get('/api/state'); emit('state'); }
+
+function editApiModel(m) {
+  const name = h('input', { class: 'inp', value: m.name });
+  const apiName = h('input', { class: 'inp mono', value: m.apiName || '' });
+  const base = h('input', { class: 'inp mono', value: m.baseUrl || '' });
+  const key = h('input', { class: 'inp mono', type: 'password', autocomplete: 'off', placeholder: m.hasKey ? 'tersimpan — kosongkan bila tidak diubah' : 'tanpa kunci' });
+  const ctx = h('input', { class: 'inp', type: 'number', value: m.ctx, min: 512, step: 512 });
+  const md = modal(h('div', {}, h('h2', {}, `Atur ${m.name}`), h('p', { class: 'lead' }, 'Model ini berjalan di server lain lewat API.'),
+    h('div', { class: 'field' }, h('label', {}, 'Nama di NeVa'), name),
+    h('div', { class: 'field' }, h('label', {}, 'ID model di server'), apiName),
+    h('div', { class: 'field' }, h('label', {}, 'Alamat API'), base),
+    h('div', { class: 'field' }, h('label', {}, 'Kunci API'), key, m.hasKey ? h('button', { class: 'btn sm danger', style: { alignSelf: 'flex-start' }, onclick: async () => { await patch(`/api/models/${m.id}`, { clearKey: true }); md.close(); toast('Kunci dihapus', 'ok'); await refresh(); } }, 'Hapus kunci tersimpan') : null),
+    h('div', { class: 'field' }, h('label', {}, 'Ukuran konteks (token)'), ctx),
+    h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: () => md.close() }, 'Batal'), h('button', { class: 'btn pri', onclick: async () => {
+      try { const r = await patchGuarded(`/api/models/${m.id}`, { name: name.value.trim() || m.name, apiName: apiName.value.trim(), baseUrl: base.value.trim(), apiKey: key.value.trim(), ctx: Number(ctx.value) || m.ctx }); if (!r) return; md.close(); await refresh(); } catch (e) { toast(e.message, 'err'); } } }, 'Simpan'))));
+}
+
+function editModel(m) {
+  if (m.via === 'api') return editApiModel(m);
+  const name = h('input', { class: 'inp', value: m.name });
+  const ctx = h('input', { class: 'inp', type: 'number', value: m.ctx, min: 512, step: 512 });
+  const gpu = h('input', { class: 'inp', type: 'number', min: 0, value: m.gpuLayers ?? '', placeholder: 'Otomatis' });
+  const via = h('select', { class: 'inp' }, [['llama.cpp', 'llama.cpp (bawaan NeVa)'], ['ollama', 'Ollama']].map(([v, l]) => h('option', { value: v, selected: m.via === v }, l)));
+  const extra = h('input', { class: 'inp mono', value: m.extraArgs || '', placeholder: 'mis. --n-cpu-moe 20 -fa on' });
+  const md = modal(h('div', {}, h('h2', {}, `Atur ${m.name}`), h('p', { class: 'lead' }, 'Perubahan konteks/GPU berlaku saat model dimuat ulang.'),
+    h('div', { class: 'field' }, h('label', {}, 'Nama'), name), h('div', { class: 'field' }, h('label', {}, 'Jalankan dengan'), via, h('span', { class: 'hl' }, 'Ollama menyalin model ke penyimpanannya saat pertama dimuat; sesudah itu berkas .gguf asli boleh dihapus.')), h('div', { class: 'field' }, h('label', {}, 'Ukuran konteks (token)'), ctx),
+    h('div', { class: 'field' }, h('label', {}, 'Layer di GPU'), gpu, h('span', { class: 'hl' }, 'Kosong = otomatis. Model MoE besar di GPU 4 GB: coba argumen --n-cpu-moe.')),
+    h('div', { class: 'field' }, h('label', {}, 'Argumen llama-server tambahan'), extra),
+    h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: () => md.close() }, 'Batal'), h('button', { class: 'btn pri', onclick: async () => { await patch(`/api/models/${m.id}`, { via: via.value, name: name.value.trim() || m.name, ctx: Number(ctx.value) || m.ctx, gpuLayers: gpu.value === '' ? null : Number(gpu.value), extraArgs: extra.value.trim() }); md.close(); await refresh(); } }, 'Simpan'))));
+}
+

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 520" width="900" height="520">
+  <defs>
+    <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="100" y1="0" x2="560" y2="0">
+      <stop offset="0" stop-color="#7FB5A4"/>
+      <stop offset="1" stop-color="#2E6B6A"/>
+    </linearGradient>
+  </defs>
+  <rect width="900" height="520" fill="#F7F3EA"/>
+  <g transform="translate(122.5,10)" fill="none" stroke="url(#g)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round">
+    <!-- N -->
+    <path d="M100 300 L100 180 L190 300 L190 180"/>
+    <!-- e -->
+    <path d="M222 255 H310 A44 44 0 1 0 296 286"/>
+    <!-- V -->
+    <path d="M345 180 L395 300 L445 180"/>
+    <!-- a -->
+    <circle cx="512" cy="255" r="44"/>
+    <path d="M556 211 V300"/>
+  </g>
+  <text x="463" y="388" text-anchor="middle" font-family="Montserrat,'Helvetica Neue',Arial,sans-serif" font-weight="400" font-size="30" letter-spacing="26" fill="#4A6F6C">AGENTS</text>
+</svg>

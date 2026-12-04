@@ -1,0 +1,64 @@
+; Installer NeVa Agents (Inno Setup 6). Dibangun oleh .github/workflows/release.yml dari folder ..\stage
+#ifndef AppVersion
+  #define AppVersion "2.0.0"
+#endif
+#ifndef NumVersion
+  #define NumVersion "2.0.0.0"
+#endif
+
+[Setup]
+AppId={{B7C1E0A4-5E0B-4F5B-9F52-6E7A7D1C4A21}
+AppName=NeVa Agents
+AppVersion={#AppVersion}
+VersionInfoVersion={#NumVersion}
+AppPublisher=NeVa Agents
+; Per pengguna: tidak perlu hak admin, dan folder aplikasi bisa ditulis (pengaturan & data default ada di sini).
+PrivilegesRequired=lowest
+DefaultDirName={autopf}\NeVa Agents
+DefaultGroupName=NeVa Agents
+DisableProgramGroupPage=yes
+OutputDir=..\dist
+OutputBaseFilename=NeVa-Agents-Setup-{#AppVersion}
+SetupIconFile=..\build\icon.ico
+UninstallDisplayIcon={app}\neva-agents.exe
+Compression=lzma2/ultra64
+SolidCompression=yes
+WizardStyle=modern
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+CloseApplications=yes
+
+[Languages]
+Name: "indonesian"; MessagesFile: "compiler:Languages\Indonesian.isl"
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "Buat pintasan di Desktop"; GroupDescription: "Pintasan:"
+
+[Files]
+Source: "..\stage\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion createallsubdirs
+
+[Icons]
+Name: "{group}\NeVa Agents"; Filename: "{app}\neva-agents.exe"
+Name: "{autodesktop}\NeVa Agents"; Filename: "{app}\neva-agents.exe"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\redist\MicrosoftEdgeWebview2Setup.exe"; Parameters: "/silent /install"; StatusMsg: "Memasang WebView2 Runtime..."; Flags: waituntilterminated; Check: NeedsWebView2
+Filename: "{app}\neva-agents.exe"; Description: "Jalankan NeVa Agents"; Flags: nowait postinstall skipifsilent
+; Setelah pembaruan senyap dari dalam aplikasi, buka kembali otomatis.
+Filename: "{app}\neva-agents.exe"; Flags: nowait; Check: WizardSilent
+
+[Code]
+const
+  WV2 = 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+
+function HasWV2(Root: Integer; Sub: String): Boolean;
+var V: String;
+begin
+  Result := RegQueryStringValue(Root, Sub, 'pv', V) and (V <> '') and (V <> '0.0.0.0');
+end;
+
+function NeedsWebView2: Boolean;
+begin
+  Result := not (HasWV2(HKLM32, WV2) or HasWV2(HKCU, 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'));
+end;

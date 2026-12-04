@@ -1,0 +1,220 @@
+//! Pengaturan, token akses, dan lokasi aktif (port dari `server/config.js`).
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, RwLock};
+
+use rand::RngCore;
+use serde_json::{json, Map, Value};
+
+use crate::home::{self, Locations};
+
+pub struct Store {
+    loc: RwLock<Locations>,
+    settings: Mutex<Option<Value>>,
+    token: RwLock<String>,
+}
+
+pub fn new_token() -> String {
+    let mut b = [0u8; 24];
+    rand::thread_rng().fill_bytes(&mut b);
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Tulis berkas rahasia (izin 0600 di Linux/Mac).
+pub fn write_secret(path: &Path, data: &str) -> io::Result<()> {
+    if let Some(p) = path.parent() {
+        fs::create_dir_all(p)?;
+    }
+    fs::write(path, data)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+pub fn atomic_write(file: &Path, data: &str) -> io::Result<()> {
+    if let Some(p) = file.parent() {
+        fs::create_dir_all(p)?;
+    }
+    let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
+    fs::write(&tmp, data)?;
+    fs::rename(&tmp, file)
+}
+
+/// Gabung rekursif: objek digabung per kunci, selain itu nilai baru menimpa (sama dengan `merge` di config.js).
+pub fn merge(base: &Value, over: &Value) -> Value {
+    match base {
+        Value::Object(b) => match over {
+            Value::Object(o) => {
+                let mut out: Map<String, Value> = b.clone();
+                for (k, v) in o {
+                    let nv = match b.get(k) {
+                        Some(bv) => merge(bv, v),
+                        None => v.clone(),
+                    };
+                    out.insert(k.clone(), nv);
+                }
+                Value::Object(out)
+            }
+            _ => base.clone(),
+        },
+        _ => over.clone(),
+    }
+}
+
+pub fn default_settings(workspace: Option<&Path>) -> Value {
+    let ws: Vec<Value> = workspace.map(|w| vec![Value::String(home::s(w))]).unwrap_or_default();
+    json!({
+        "theme": "auto",
+        "language": "id",
+        "permissionMode": "tanya",
+        "workspaces": ws,
+        "alwaysAllow": [],
+        "activeModel": null,
+        "engine": {
+            "kind": "llama.cpp",
+            "llamaServerPath": "",
+            "ollamaUrl": "http://127.0.0.1:11434",
+            "openaiUrl": "",
+            "openaiKey": "",
+            "extraArgs": "",
+            "idleUnloadMinutes": 0
+        },
+        "voice": {
+            "wakeWord": "neva",
+            "stt": { "kind": "auto", "binary": "", "model": "", "url": "", "apiKey": "", "openaiModel": "whisper-1", "lang": "id", "hint": "",
+                     "distil": { "model": "distil-large-v3", "device": "auto", "compute": "auto" } },
+            "tts": { "kind": "browser", "binary": "", "model": "", "url": "", "apiKey": "", "openaiModel": "tts-1", "voice": "", "rate": 1,
+                     "f5": { "voiceId": "", "preset": "indof5", "ckpt": "", "vocab": "", "nfe": 32, "speed": 1, "device": "auto" } }
+        },
+        "hfToken": "",
+        "systemPrompt": "",
+        "connectors": {
+            "anythingllm": { "enabled": false, "url": "http://127.0.0.1:3001", "apiKey": "", "workspace": "" },
+            "comfyui": { "enabled": false, "url": "http://127.0.0.1:8188", "workflowPath": "" },
+            "upscayl": { "enabled": false, "binary": "", "models": "" },
+            "buzz": { "enabled": false, "binary": "" }
+        },
+        "vault": { "autoGraphify": false, "graphifyMode": "llm", "graphifyPath": "" }
+    })
+}
+
+impl Store {
+    pub fn new() -> Self {
+        let loc = home::resolve_locations();
+        let st = Store { loc: RwLock::new(loc), settings: Mutex::new(None), token: RwLock::new(String::new()) };
+        if st.is_configured() {
+            st.ensure_dirs();
+            st.confine_env();
+        }
+        let t = st.read_or_create_token();
+        *st.token.write().unwrap() = t;
+        st
+    }
+
+    pub fn locations(&self) -> Locations {
+        self.loc.read().unwrap().clone()
+    }
+    pub fn is_configured(&self) -> bool {
+        self.loc.read().unwrap().configured
+    }
+    pub fn root(&self) -> Option<PathBuf> {
+        self.loc.read().unwrap().root.clone()
+    }
+    pub fn dir(&self, key: &str) -> Option<PathBuf> {
+        self.loc.read().unwrap().dir(key)
+    }
+    pub fn token(&self) -> String {
+        self.token.read().unwrap().clone()
+    }
+
+    /// Ganti lokasi di proses yang sedang berjalan (pembukaan pertama, atau setelah data dipindah).
+    pub fn activate(&self, loc: Locations) {
+        let configured = loc.configured;
+        *self.loc.write().unwrap() = loc;
+        *self.settings.lock().unwrap() = None;
+        if configured {
+            self.ensure_dirs();
+            self.confine_env();
+        }
+    }
+
+    pub fn ensure_dirs(&self) {
+        for d in self.loc.read().unwrap().all_dirs() {
+            let _ = fs::create_dir_all(d);
+        }
+    }
+
+    /// Semua proses anak mewarisi lingkungan ini, jadi TEMP dan cache ikut ke folder pilihan pengguna.
+    pub fn confine_env(&self) {
+        let loc = self.locations();
+        let (Some(root), Some(cache), Some(tmp)) = (loc.root.clone(), loc.dir("cache"), loc.dir("tmp")) else { return };
+        let _ = fs::create_dir_all(&cache);
+        let _ = fs::create_dir_all(&tmp);
+        std::env::set_var("NEVA_HOME", &root);
+        for k in ["TMPDIR", "TMP", "TEMP"] {
+            std::env::set_var(k, &tmp);
+        }
+        std::env::set_var("npm_config_cache", cache.join("npm"));
+        std::env::set_var("HF_HOME", cache.join("huggingface"));
+        std::env::set_var("XDG_CACHE_HOME", &cache);
+        std::env::set_var("PIP_CACHE_DIR", cache.join("pip"));
+    }
+
+    fn read_or_create_token(&self) -> String {
+        if let Some(root) = self.root() {
+            let f = root.join(".token");
+            if let Ok(t) = fs::read_to_string(&f) {
+                let t = t.trim().to_string();
+                if t.len() >= 32 {
+                    return t;
+                }
+            }
+            let t = new_token();
+            let _ = write_secret(&f, &t);
+            return t;
+        }
+        new_token()
+    }
+
+    /// Dipanggil setelah lokasi dipilih: token yang sama ditulis ke sana (sesi peramban tetap sah).
+    pub fn persist_token(&self) {
+        if let Some(root) = self.root() {
+            let _ = write_secret(&root.join(".token"), &self.token());
+        }
+    }
+
+    fn settings_file(&self) -> Option<PathBuf> {
+        self.root().map(|r| r.join("pengaturan.json"))
+    }
+
+    pub fn load_settings(&self) -> Value {
+        let mut guard = self.settings.lock().unwrap();
+        if let Some(v) = guard.as_ref() {
+            return v.clone();
+        }
+        let ws = self.dir("workspace");
+        let base = default_settings(ws.as_deref());
+        let saved = self
+            .settings_file()
+            .and_then(|f| fs::read_to_string(f).ok())
+            .and_then(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok())
+            .unwrap_or_else(|| json!({}));
+        let merged = merge(&base, &saved);
+        *guard = Some(merged.clone());
+        merged
+    }
+
+    pub fn save_settings(&self, patch: &Value) -> io::Result<Value> {
+        let next = merge(&self.load_settings(), patch);
+        *self.settings.lock().unwrap() = Some(next.clone());
+        if let Some(f) = self.settings_file() {
+            atomic_write(&f, &serde_json::to_string_pretty(&next).unwrap_or_default())?;
+        }
+        Ok(next)
+    }
+}

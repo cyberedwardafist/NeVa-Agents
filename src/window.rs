@@ -1,0 +1,59 @@
+//! Jendela desktop: WebView2 (Windows) lewat tao + wry, menggantikan Electron.
+//! Semua pemanggilan API wry/tao dipusatkan di sini supaya mudah disesuaikan bila versinya berubah.
+
+use std::path::PathBuf;
+
+use tao::dpi::LogicalSize;
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoop};
+use tao::window::WindowBuilder;
+use wry::{WebContext, WebViewBuilder};
+
+/// Folder data WebView2 (cache, cookie, sesi). Ikut lokasi pilihan pengguna, bukan AppData di drive C.
+fn webview_data_dir() -> PathBuf {
+    let loc = crate::home::resolve_locations();
+    let dir = match (&loc.configured, &loc.root) {
+        (true, Some(root)) => root.join("app").join("webview"),
+        _ => loc.app_root.join(".neva-boot").join("webview"),
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+pub fn run(url: String, port: u16) -> ! {
+    let event_loop = EventLoop::new();
+    let window = WindowBuilder::new()
+        .with_title("NeVa Agents")
+        .with_inner_size(LogicalSize::new(1280.0, 840.0))
+        .with_min_inner_size(LogicalSize::new(900.0, 600.0))
+        .build(&event_loop)
+        .expect("tidak bisa membuat jendela");
+
+    let prefix = format!("http://127.0.0.1:{port}");
+    let mut ctx = WebContext::new(Some(webview_data_dir()));
+
+    let _webview = WebViewBuilder::new_with_web_context(&mut ctx)
+        .with_url(&url)
+        // Tautan ke luar dibuka di peramban bawaan, bukan di jendela NeVa.
+        .with_new_window_req_handler(|u: String| {
+            let _ = open::that(u);
+            false
+        })
+        .with_navigation_handler(move |u: String| {
+            if u.starts_with(&prefix) {
+                true
+            } else {
+                let _ = open::that(u);
+                false
+            }
+        })
+        .build(&window)
+        .expect("tidak bisa membuat WebView (WebView2 Runtime terpasang?)");
+
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        if let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event {
+            *control_flow = ControlFlow::Exit;
+        }
+    });
+}

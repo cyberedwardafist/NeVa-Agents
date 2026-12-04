@@ -1,0 +1,50 @@
+// Tanpa jendela konsol pada build rilis Windows.
+#![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
+
+#![recursion_limit = "256"]
+
+mod config;
+mod error;
+mod fsbrowse;
+mod home;
+mod server;
+mod storage;
+mod updater;
+mod window;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("NeVa Agents {}", server::VERSION);
+        return;
+    }
+    let headless = args.iter().any(|a| a == "--server" || a == "--no-window");
+    let open_browser = args.iter().any(|a| a == "--open");
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tidak bisa memulai runtime");
+    let running = match rt.block_on(server::start()) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("NeVa gagal memulai server: {e}");
+            std::process::exit(1);
+        }
+    };
+
+    println!("\n  NeVa Agents {}\n  Buka : {}\n", server::VERSION, running.url);
+
+    if open_browser {
+        let _ = open::that(&running.url);
+    }
+    if headless || open_browser {
+        // Mode server saja (tanpa jendela): berhenti dengan Ctrl+C.
+        rt.block_on(async {
+            let _ = tokio::signal::ctrl_c().await;
+        });
+        return;
+    }
+    // `window::run` tidak pernah kembali; runtime tetap hidup selama jendela terbuka.
+    window::run(running.url.clone(), running.port);
+}

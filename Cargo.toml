@@ -1,0 +1,38 @@
+[package]
+name = "neva-agents"
+version = "2.0.0"
+edition = "2021"
+rust-version = "1.79"
+description = "NeVa Agents - asisten agen lokal (Rust, jendela WebView2)."
+publish = false
+build = "build.rs"
+
+[[bin]]
+name = "neva-agents"
+path = "src/main.rs"
+
+[dependencies]
+axum = "0.7"
+tokio = { version = "1", features = ["full"] }
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+rust-embed = "8"
+mime_guess = "2"
+rand = "0.8"
+fs2 = "0.4"
+dirs = "5"
+open = "5"
+tao = "0.30"
+wry = "0.45"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+sha2 = "0.10"
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

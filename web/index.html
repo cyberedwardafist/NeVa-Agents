@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NeVa Agents</title>
+<link rel="icon" href="/assets/mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/css/app.css">
+<link rel="stylesheet" href="/css/voice.css">
+<link rel="stylesheet" href="/css/glass.css">
+<link rel="stylesheet" href="/css/dashboard.css">
+<link rel="stylesheet" href="/css/models.css">
+<link rel="stylesheet" href="/css/suara.css">
+<link rel="stylesheet" href="/css/neuron.css">
+<link rel="stylesheet" href="/css/memori.css">
+<script src="/js/theme.js"></script>
+</head>
+<body>
+<!-- Animasi pembuka: logo NeVa Agents digambar goresan demi goresan -->
+<div id="splash" aria-label="NeVa Agents">
+  <div class="splash-inner">
+    <svg class="wordmark" viewBox="70 160 540 160" role="img" aria-label="NeVa">
+      <defs>
+        <linearGradient id="lg" gradientUnits="userSpaceOnUse" x1="100" y1="0" x2="560" y2="0">
+          <stop offset="0" stop-color="#7FB5A4"/><stop offset="1" stop-color="#2E6B6A"/>
+        </linearGradient>
+      </defs>
+      <g fill="none" stroke="url(#lg)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round">
+        <path class="st s1" pathLength="1" d="M100 300 L100 180 L190 300 L190 180"/>
+        <path class="st s2" pathLength="1" d="M222 255 H310 A44 44 0 1 0 296 286"/>
+        <path class="st s3" pathLength="1" d="M345 180 L395 300 L445 180"/>
+        <circle class="st s4" pathLength="1" cx="512" cy="255" r="44" transform="rotate(-90 512 255)"/>
+        <path class="st s5" pathLength="1" d="M556 211 V300"/>
+      </g>
+    </svg>
+    <div class="agents">AGENTS</div>
+    <div class="splash-bar"><i></i></div>
+  </div>
+</div>
+
+<div id="app" hidden>
+  <aside id="sidebar"></aside>
+  <main id="main"></main>
+</div>
+<div id="toasts" aria-live="polite"></div>
+<div id="modal-root"></div>
+
+<script src="/vendor/vendor.js"></script>
+<script type="module" src="/js/main.js"></script>
+<script src="/js/update.js" defer></script>
+</body>
+</html>

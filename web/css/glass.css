@@ -1,0 +1,171 @@
+/* Tema glass NeVa. Alasan: kaca butuh latar berwarna di belakangnya agar terbaca sebagai lapisan,
+   jadi ada tiga tingkat: L1 cangkang (sidebar, main), L2 tile bento, L3 pelampung (composer, menu, modal).
+   Gelembung pesan, kartu alat, dan input tetap datar agar teks mudah dibaca. Palet tetap: krem, teal, sage. */
+:root{
+  --bg:#F3F1E6; --bg2:#EEF0E6; --surface:rgba(255,255,255,.74); --surface2:rgba(255,255,255,.55);
+  --glass:rgba(255,255,255,.52); --glass-soft:rgba(255,255,255,.30); --glass2:rgba(255,255,255,.84);
+  --edge:rgba(46,107,106,.16); --line:rgba(46,107,106,.16); --line2:rgba(46,107,106,.28);
+  --muted:#5C574C; --faint:#6A6558; --user:rgba(255,255,255,.7);
+  --blob1:rgba(127,181,164,.50); --blob2:rgba(46,107,106,.20); --blob3:rgba(222,203,152,.40);
+  --blur:blur(18px) saturate(1.5);
+  --shadow:0 1px 1px rgba(40,70,60,.05),0 12px 32px rgba(40,70,60,.10);
+}
+:root[data-theme=dark]{
+  --bg:#121615; --bg2:#121615; --surface:rgba(48,58,55,.62); --surface2:rgba(48,58,55,.40);
+  --glass:rgba(40,50,47,.50); --glass-soft:rgba(40,50,47,.28); --glass2:rgba(30,38,36,.86);
+  --edge:rgba(255,255,255,.10); --line:rgba(255,255,255,.10); --line2:rgba(255,255,255,.18);
+  --muted:#B3B6AC; --faint:#979C94; --user:rgba(70,90,85,.55);
+  --blob1:rgba(78,140,134,.32); --blob2:rgba(46,107,106,.38); --blob3:rgba(127,181,164,.12);
+  --shadow:0 1px 1px rgba(0,0,0,.4),0 12px 32px rgba(0,0,0,.4);
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme=light]){
+    --bg:#121615; --bg2:#121615; --surface:rgba(48,58,55,.62); --surface2:rgba(48,58,55,.40);
+    --glass:rgba(40,50,47,.50); --glass-soft:rgba(40,50,47,.28); --glass2:rgba(30,38,36,.86);
+    --edge:rgba(255,255,255,.10); --line:rgba(255,255,255,.10); --line2:rgba(255,255,255,.18);
+    --muted:#B3B6AC; --faint:#979C94; --user:rgba(70,90,85,.55);
+    --blob1:rgba(78,140,134,.32); --blob2:rgba(46,107,106,.38); --blob3:rgba(127,181,164,.12);
+    --shadow:0 1px 1px rgba(0,0,0,.4),0 12px 32px rgba(0,0,0,.4);
+  }
+}
+body::before{content:"";position:fixed;inset:-8%;z-index:-1;pointer-events:none;
+  background:radial-gradient(42% 38% at 12% 8%,var(--blob1),transparent 70%),radial-gradient(38% 42% at 92% 18%,var(--blob2),transparent 70%),radial-gradient(46% 40% at 70% 100%,var(--blob3),transparent 70%)}
+button:focus-visible,.nav:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* L1: cangkang */
+#app{padding:12px;gap:12px;grid-template-columns:276px 1fr}
+#sidebar,#main{border:1px solid var(--edge);border-radius:22px;overflow:hidden}
+#sidebar{background:var(--glass);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);box-shadow:var(--shadow)}
+#main{background:var(--glass-soft);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+.sb-foot{border-top-color:var(--edge)}
+.nav.primary{border-radius:12px;box-shadow:0 4px 14px rgba(46,107,106,.28)}
+.nav.active{background:var(--accent-soft);color:var(--text)}
+.sb-search input{background:var(--surface);border-color:var(--edge)}
+.dl-mini{background:var(--surface);border-color:var(--edge);border-radius:14px}
+
+/* L3: composer, menu, modal */
+.composer{background:var(--glass2);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);border:1px solid var(--edge);border-radius:24px;box-shadow:var(--shadow);padding:12px 14px 10px}
+.composer:focus-within{border-color:var(--accent2)}
+.cbar{gap:8px}
+.pill{border:1px solid transparent}
+.pill:hover{background:var(--accent-soft);color:var(--text)}
+.mode-pick{border-color:var(--edge);background:var(--surface);color:var(--text);border-radius:99px;padding:5px 11px}
+.mode-pick .i:last-child{width:14px;height:14px;opacity:.7}
+.ic-btn.mic{width:36px;height:36px;border-radius:50%;border:1px solid var(--edge);background:var(--surface);color:var(--text);align-items:center;justify-content:center}
+.ic-btn.mic:hover{background:var(--accent-soft)}
+.send{width:36px;height:36px}
+.menu{min-width:288px!important;background:var(--glass2);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);border:1px solid var(--edge);border-radius:18px;box-shadow:var(--shadow);padding:6px;animation:pop .12s ease}
+.menu .it{padding:10px 12px;border-radius:12px;align-items:flex-start}
+.menu .it .sub{margin-top:1px;line-height:1.35}
+.menu .it.sel{background:var(--accent-soft)}
+.menu .it.sel>svg.i:last-child{color:var(--accent);margin-top:2px}
+.menu .it:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.scrim{background:rgba(18,30,28,.35);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+.modal{background:var(--glass2);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);border-radius:24px;border-color:var(--edge)}
+.chip,.btn,.inp,.sug,.tool,.card,.job,.list,.variant{border-color:var(--edge)}
+
+/* pesan: datar, bukan kaca */
+.msg.user .bubble{background:var(--user);border:1px solid var(--edge)}
+.tool{border-radius:14px}
+
+/* beranda: bento 4+2 / 2+4 (ukuran berbeda sesuai bobot isi) */
+.sugs{grid-template-columns:repeat(6,minmax(0,1fr));gap:12px}
+.sug{grid-column:span 3;display:flex;flex-direction:column;gap:6px;min-height:104px;background:var(--glass);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);border:1px solid var(--edge);border-radius:20px;padding:16px 18px}
+.sug:nth-child(1),.sug:nth-child(4){grid-column:span 4}
+.sug:nth-child(2),.sug:nth-child(3){grid-column:span 2}
+.sug b{gap:10px;font-size:14.5px}
+.sug b svg{width:32px;height:32px;padding:7px;border-radius:10px;background:var(--accent-soft);color:var(--accent)}
+.sug span{color:var(--muted)}
+.sug:hover{background:var(--glass2)}
+
+/* L2: bento Pengaturan */
+.bento{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:14px;align-items:stretch}
+.tile{grid-column:span 6;min-width:0;background:var(--glass);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);border:1px solid var(--edge);border-radius:20px;padding:18px 20px;box-shadow:var(--shadow)}
+.w3{grid-column:span 3}.w4{grid-column:span 4}.w5{grid-column:span 5}.w6{grid-column:span 6}.w7{grid-column:span 7}.w8{grid-column:span 8}.w12{grid-column:span 12}
+.tile>h3{margin:0 0 12px;font:600 15px var(--sans)}
+.tile .field:last-child{margin-bottom:0}
+.tile .list{background:transparent;border-color:var(--edge)}
+.tile .card{border:0;background:none;padding:0}
+.tile.w12{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));column-gap:22px;align-content:start}
+.tile.w12>*:not(.field){grid-column:1/-1}
+.checks{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:2px 22px}
+.stat{display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;cursor:pointer;padding:16px 18px;color:var(--text)}
+.stat:hover{background:var(--glass2)}
+.stat .k{font-size:12.5px;color:var(--muted)}
+.stat b{font:600 17px var(--sans);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stat .sub{font-size:12.5px;color:var(--muted)}
+.bento>.empty{grid-column:1/-1}
+.bento-foot{display:flex;gap:8px;margin-top:16px}
+.page-in{padding-top:6px}
+
+/* tab Pengaturan: pill segmen seperti pengalih mode lama */
+.tabs{display:inline-flex;flex-wrap:nowrap;gap:2px;padding:3px;border:1px solid var(--edge);background:var(--surface);border-radius:14px;margin:6px 0 18px;overflow-x:auto;max-width:100%}
+.tabs button{border:0;border-radius:11px;padding:7px 14px;margin:0;white-space:nowrap}
+.tabs button.on{background:var(--accent);color:var(--accent-ink)}
+.seg{border-color:var(--edge);border-radius:12px}
+
+@media (max-width:820px){
+  #app{padding:0;gap:0;grid-template-columns:1fr}
+  #main{border-radius:0;border:0}
+  #sidebar{border-radius:0}
+  .bento>.tile{grid-column:1/-1}
+  .bento>.stat{grid-column:span 6}
+  .sug,.sug:nth-child(n){grid-column:1/-1}
+  .composer-wrap{padding:6px 10px 12px}
+  .pill{max-width:150px}
+}
+/* Izin & akses: tiga kartu mode (aktif = aksen teal, Akses penuh = nada peringatan), matriks keputusan di dalam kartu */
+.perm-modes{grid-column:1/-1;display:grid;grid-template-columns:1.15fr 1.15fr 1fr;gap:14px}
+.perm-card{display:flex;flex-direction:column;gap:10px;text-align:left;color:var(--text);background:var(--glass);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);border:1px solid var(--edge);border-radius:20px;padding:18px 20px;box-shadow:var(--shadow);cursor:pointer;transition:border-color .15s,background .15s}
+.perm-card:hover{background:var(--glass2)}
+.perm-card.on{border-color:var(--accent);background:var(--glass2);box-shadow:0 0 0 1px var(--accent),var(--shadow)}
+.perm-card.risk.on{border-color:var(--warn);box-shadow:0 0 0 1px var(--warn),var(--shadow)}
+.perm-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.perm-head b{font:600 16px var(--sans)}
+.perm-desc{font-size:13px;line-height:1.4;color:var(--muted);min-height:36px}
+.perm-rows{display:flex;flex-direction:column;border-top:1px solid var(--edge);margin-top:2px}
+.perm-row{display:flex;justify-content:space-between;align-items:center;padding:7px 0;font-size:13px;border-bottom:1px solid var(--edge)}
+.perm-row:last-child{border-bottom:0}
+.perm-row em{font-style:normal;font-size:12px;font-weight:600;padding:2px 9px;border-radius:8px;background:var(--accent-soft);color:var(--accent)}
+.perm-row.tanya em{background:transparent;color:var(--muted);box-shadow:inset 0 0 0 1px var(--line2)}
+.perm-card.risk .perm-row.auto em{background:var(--warn-soft);color:var(--text)}
+.tile-lead{margin:0 0 12px;line-height:1.45}
+.allow-wrap{display:flex;flex-wrap:wrap;gap:8px}
+.allow{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--edge);background:var(--surface);border-radius:10px;padding:3px 4px 3px 11px;font-size:13px}
+.guards{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px 28px}
+.guard{display:flex;gap:12px;align-items:flex-start}
+.guard>svg.i{flex:none;width:20px;height:20px;margin-top:2px;color:var(--accent)}
+.guard b{display:block;font-size:14px}
+.guard span{display:block;font-size:13px;line-height:1.45;color:var(--muted);margin-top:2px}
+@media (max-width:1020px){.perm-modes{grid-template-columns:1fr}.perm-desc{min-height:0}}
+@media (max-width:820px){.tile.w7,.tile.w5{grid-column:1/-1}}
+/* Mesin & model: satu baris per mesin (identitas | penjelasan | tombol), bilah kemajuan di bawahnya saat memasang */
+.tile:has(.eng-intro){display:flex;align-items:center;justify-content:space-between;gap:20px}
+.eng-intro{margin:0;font-size:13.5px;line-height:1.5;color:var(--muted);max-width:70ch}
+.tile.w12.eng2{display:grid;grid-template-columns:minmax(190px,.8fr) 2fr 220px;align-items:center;column-gap:28px;row-gap:12px;padding:18px 22px}
+.tile.w12.eng2>*{grid-column:auto}
+.tile.w12.eng2>.eng-prog{grid-column:1/-1}
+.eng-id{display:flex;flex-direction:column;align-items:flex-start;gap:6px}
+.eng-head{display:flex;align-items:center;gap:10px}
+.eng-head h3{margin:0;font:600 16px var(--sans)}
+.eng-desc{margin:0;font-size:13px;line-height:1.5;color:var(--muted);max-width:62ch}
+.eng-act{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.eng-act[hidden]{display:none}
+.eng-prog .bar{margin:0 0 6px}
+.eng-link{display:inline-block;margin-top:10px;font-size:13px;color:var(--accent);text-decoration:underline;text-underline-offset:3px}
+.eng-link:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
+.tile-lead{margin:0 0 14px;font-size:13px;line-height:1.5;color:var(--muted)}
+.eng-adv summary{cursor:pointer;font-size:13px;color:var(--muted);padding:2px 0}
+.eng-adv summary:hover{color:var(--text)}
+.eng-adv summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:6px}
+.eng-fields{display:grid;gap:4px 18px;margin-top:14px}
+.eng-fields.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.eng-save{grid-column:1/-1;display:flex;align-items:center;justify-content:flex-end;gap:14px}
+@media (max-width:1020px){
+  .tile.w12.eng2{grid-template-columns:1fr}
+  .eng-act{justify-content:flex-start}
+  .eng-fields.two{grid-template-columns:1fr}
+  .bento>.tile.w5,.bento>.tile.w7{grid-column:1/-1}
+  .tile:has(.eng-intro){flex-direction:column;align-items:flex-start}
+}
+@media (prefers-reduced-motion:reduce){.menu,.sug,.tile,.perm-card{animation:none;transition:none}}

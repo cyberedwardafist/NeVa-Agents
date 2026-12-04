@@ -1,0 +1,10 @@
+/target/
+/dist/
+/stage/
+*.log
+.DS_Store
+data/
+.cache/
+.neva-boot/
+neva-lokasi.json
+node_modules/

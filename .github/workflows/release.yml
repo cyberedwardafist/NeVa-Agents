@@ -1,0 +1,71 @@
+name: Release
+# Dijalankan saat tag versi didorong, mis. v2.0.0 atau v2.0.0-alpha.1
+on:
+  push:
+    tags: ['v*.*.*']
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pastikan tag sama dengan versi di Cargo.toml
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}".TrimStart('v')
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          if ($tag -ne $ver) { Write-Error "Tag v$tag tidak sama dengan versi Cargo.toml ($ver). Jalankan scripts/release.ps1."; exit 1 }
+          "VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "NUMVER=$(($ver -split '-')[0]).0" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build rilis
+        env:
+          NEVA_REPO: ${{ github.repository }}   # dipakai pembaruan otomatis di dalam aplikasi
+        run: cargo build --release
+
+      - name: Siapkan paket (aplikasi + mesin llama.cpp + WebView2)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force stage, stage\engine, stage\redist, tmp | Out-Null
+          Copy-Item target\release\neva-agents.exe stage\
+          Copy-Item build\icon.png stage\
+          # llama.cpp resmi: varian CPU (semua PC) + Vulkan (GPU NVIDIA/AMD/Intel). CUDA diunduh aplikasi bila perlu.
+          $rel = gh api repos/ggml-org/llama.cpp/releases/latest | ConvertFrom-Json
+          $rel.tag_name | Out-File stage\engine\llama.cpp.versi.txt -Encoding utf8
+          function Get-Llama($name, $pattern, $dest) {
+            $a = $rel.assets | Where-Object { $_.name -match $pattern } | Select-Object -First 1
+            if (-not $a) { Write-Warning "Aset $name tidak ditemukan di rilis $($rel.tag_name)"; return }
+            Invoke-WebRequest $a.browser_download_url -OutFile "tmp\$name.zip"
+            Expand-Archive "tmp\$name.zip" -DestinationPath $dest -Force
+          }
+          Get-Llama 'cpu'    '^llama-.*-bin-win-(cpu|avx2)-x64\.zip$' 'stage\engine\llama.cpp-cpu'
+          Get-Llama 'vulkan' '^llama-.*-bin-win-vulkan-x64\.zip$'     'stage\engine\llama.cpp-vulkan'
+          if (-not (Test-Path 'stage\engine\llama.cpp-cpu')) { Write-Error 'llama.cpp CPU wajib ada di paket.'; exit 1 }
+          # Pemasang WebView2 (dipakai installer hanya bila Windows belum punya)
+          Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile stage\redist\MicrosoftEdgeWebview2Setup.exe
+
+      - name: Pasang Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Bangun installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$env:VERSION" "/DNumVersion=$env:NUMVER" installer\neva.iss
+          Compress-Archive -Path stage\* -DestinationPath "dist\NeVa-Agents-$env:VERSION-portable-win-x64.zip"
+          Get-ChildItem dist | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } | Out-File dist\SHA256SUMS.txt -Encoding ascii
+
+      - name: Terbitkan rilis GitHub
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}

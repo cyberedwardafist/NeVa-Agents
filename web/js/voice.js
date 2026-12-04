@@ -1,0 +1,246 @@
+// Mesin suara di sisi browser: mikrofon selalu dipantau (VAD adaptif), rekam → STT, jawaban dibacakan per kalimat selagi model masih
+// menulis, menyela (barge-in), kata panggil, tahan-untuk-bicara. Tanpa DOM; tampilan ada di modes.js.
+import { SentenceStream, Vad, SENS, encodeWav, wakeMatch } from './voice-core.js';
+
+const KEY = 'neva.voice.v1';
+export const DEF = { auto: true, bargeIn: true, wake: false, wakeGreeting: false, wakeWindow: 20, ptt: true, sens: 'normal', hangover: 900, maxUtter: 30,
+  echo: true, noise: true, agc: true, chime: true, muted: false, micId: '', rate: 1, voiceName: '', debug: false };
+export function loadCfg() { try { return { ...DEF, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch { return { ...DEF }; } }
+export function saveCfg(c) { try { localStorage.setItem(KEY, JSON.stringify(c)); } catch {} }
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const PRE = 400;
+
+export function createVoice(o) {
+  // o: { cfg(), mode(), wakeWord(), ask(text,{images,mode}), stopAnswer(), isBusy(), frame(), onState(s), onCaption(text,kind), onNote(msg,err), onMetric(k,v), onTag() }
+  const E = { state: 'idle', active: false, level: 0, metrics: {}, status: null };
+  let stream = null, ac = null, micOK = true, micNote = '';
+  const Ear = { open: false, proc: null, src: null, sink: null, vad: null, sr: 48000, ring: [], ringMs: 0, rec: null, intent: 'off' };
+  let dictCb = null, token = 0, turn = null, listenId = 0, awakeUntil = 0, wakeBusy = false, transcribing = false, pttHeld = false, audio = null;
+  const cache = new Map();
+  const cfg = () => o.cfg();
+  const awake = () => Math.max(0, awakeUntil - Date.now());
+  E.awakeLeft = awake;
+
+  const setState = (s) => { E.state = s; syncIntent(); o.onState?.(s); };
+  const metric = (k, v) => { E.metrics[k] = v; o.onMetric?.(k, v); };
+
+  // ---------- mikrofon ----------
+  async function ensureMic() {
+    if (stream || !micOK) return;
+    const c = cfg();
+    const mk = (id) => ({ audio: { echoCancellation: !!c.echo, noiseSuppression: !!c.noise, autoGainControl: !!c.agc, channelCount: 1, ...(id ? { deviceId: { exact: id } } : {}) } });
+    try {
+      try { stream = await navigator.mediaDevices.getUserMedia(mk(c.micId)); }
+      catch (e) { if (c.micId && ['OverconstrainedError', 'NotFoundError'].includes(e.name)) { o.onNote?.('Mikrofon pilihan tidak ditemukan — memakai mikrofon bawaan'); stream = await navigator.mediaDevices.getUserMedia(mk('')); } else throw e; }
+      ac = new (window.AudioContext || window.webkitAudioContext)();
+      const t = stream.getAudioTracks()[0];
+      t.onended = () => { releaseMic(); micNote = 'Mikrofon terputus'; micOK = true; o.onNote?.('Mikrofon terputus, mencoba lagi…'); if (E.active) openSoon(); };
+    } catch (e) { micOK = false; micNote = e?.name === 'NotAllowedError' ? 'Izin mikrofon ditolak browser' : 'Mikrofon tidak bisa dibuka'; o.onNote?.(micNote, true); }
+  }
+  function releaseMic() { earClose(); try { stream?.getTracks().forEach((t) => t.stop()); } catch {} try { ac?.close(); } catch {} stream = ac = null; }
+  const openSoon = () => ensureMic().then(() => { if (E.active && earOpen()) o.onTag?.(); });
+  E.micInfo = () => ({ ok: micOK, open: !!stream, note: micNote, label: stream?.getAudioTracks()[0]?.label || '' });
+  E.listMics = async () => { try { return (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput' && d.deviceId !== 'communications'); } catch { return []; } };
+  E.switchMic = async () => { const was = !!stream; releaseMic(); micOK = true; if (E.active || was) { await ensureMic(); if (E.active) earOpen(); } };
+
+  // ---------- telinga: VAD + pre-roll ----------
+  const vadOpts = () => Object.assign({}, SENS[cfg().sens] || SENS.normal, { hangoverMs: +cfg().hangover || 900, maxUtterMs: (+cfg().maxUtter || 30) * 1000 });
+  function earOpen() {
+    if (Ear.open) return true;
+    if (!stream || !ac || !ac.createScriptProcessor) return false;
+    Ear.sr = ac.sampleRate; Ear.vad = new Vad(vadOpts()); Ear.ring = []; Ear.ringMs = 0;
+    Ear.src = ac.createMediaStreamSource(stream); Ear.proc = ac.createScriptProcessor(2048, 1, 1); Ear.sink = ac.createGain(); Ear.sink.gain.value = 0;
+    Ear.src.connect(Ear.proc); Ear.proc.connect(Ear.sink); Ear.sink.connect(ac.destination);
+    Ear.proc.onaudioprocess = earProcess; Ear.open = true; syncIntent(); return true;
+  }
+  function earClose() {
+    if (!Ear.open) return; Ear.open = false; Ear.rec = null;
+    try { Ear.proc.onaudioprocess = null; Ear.src.disconnect(); Ear.proc.disconnect(); Ear.sink.disconnect(); } catch {}
+    Ear.proc = Ear.src = Ear.sink = null; Ear.intent = 'off';
+  }
+  function earProcess(e) {
+    const d = e.inputBuffer.getChannelData(0), n = d.length, ms = (n / Ear.sr) * 1000, now = performance.now();
+    let s = 0; for (let i = 0; i < n; i++) s += d[i] * d[i]; E.level = Math.sqrt(s / n);
+    if (cfg().muted) { if (Ear.rec && !Ear.rec.ptt) recCancel('muted'); return; }
+    const c = new Float32Array(d); Ear.ring.push(c); Ear.ringMs += ms;
+    while (Ear.ringMs > 1400 && Ear.ring.length > 1) { Ear.ringMs -= (Ear.ring[0].length / Ear.sr) * 1000; Ear.ring.shift(); }
+    const r = Ear.rec; if (r) { r.chunks.push(c); r.ms += ms; r.dur += ms; if (E.level > (r.peak || 0)) r.peak = E.level; }
+    onVad(Ear.vad.step(E.level, now, E.state === 'speak'));
+    const q = Ear.rec;
+    if (q && !q.started && !q.ptt && now > q.noSpeechAt) { // VAD tak memicu tapi ada suara jelas: serahkan ke Whisper (punya VAD sendiri)
+      if (q.kind === 'utter' && q.ms > 1500 && (q.peak || 0) > Math.max(0.03, (Ear.vad.floor || 0) * 3)) recFinish(); else recCancel('nospeech');
+    }
+  }
+  const tail = (chunks, ms) => { let acc = 0; const out = []; for (let i = chunks.length - 1; i >= 0 && acc < ms; i--) { out.unshift(chunks[i]); acc += (chunks[i].length / Ear.sr) * 1000; } return { chunks: out, ms: acc }; };
+  function recStart(p) { const t = tail(Ear.ring, p.preMs || 0); Ear.rec = { chunks: t.chunks, ms: t.ms, dur: 0, started: !!p.started, ptt: !!p.ptt, kind: p.kind, done: p.done, noSpeechAt: p.noSpeechMs ? performance.now() + p.noSpeechMs : Infinity }; }
+  function recFinish() {
+    const r = Ear.rec; Ear.rec = null; if (!r || !r.done) return;
+    const w = encodeWav(r.chunks, Ear.sr, 16000);
+    if (w.seconds < 0.25) { r.done(null, 'short'); return; }
+    r.done({ blob: new Blob([w.buffer], { type: 'audio/wav' }), seconds: w.seconds });
+  }
+  function recCancel(why) { const r = Ear.rec; Ear.rec = null; if (r?.done) r.done(null, why); }
+  function onVad(ev) {
+    if (!ev) return; const r = Ear.rec;
+    if (ev === 'start') {
+      if (r) { if (!r.started) { r.started = true; const t = tail(r.chunks, PRE + Ear.vad.o.minSpeechMs + 120); r.chunks = t.chunks; r.ms = t.ms; } return; }
+      if (Ear.intent === 'barge' && turn) { barge(); recStart({ preMs: PRE + Ear.vad.o.playMinSpeechMs + 120, started: true, kind: 'utter', done: onUtterance }); return; }
+      if (Ear.intent === 'wake') recStart({ preMs: PRE + Ear.vad.o.minSpeechMs + 120, started: true, kind: 'wake', done: onWakeSeg });
+      return;
+    }
+    if (!r || r.ptt) return;
+    if (ev === 'end' || ev === 'maxlen') { if (r.started) recFinish(); return; }
+    if (ev === 'discard') { if (r.kind === 'utter' && r.noSpeechAt < Infinity) r.started = false; else recCancel('discard'); }
+  }
+  function syncIntent() {
+    let i = 'off';
+    if (E.active && Ear.open && !cfg().muted) {
+      if (E.state === 'listen') i = 'utter';
+      else if ((E.state === 'speak' || E.state === 'think') && turn && cfg().bargeIn) i = 'barge';
+      else if (E.state === 'idle' && cfg().wake && !awake() && !wakeBusy && !transcribing) i = 'wake';
+    }
+    if (i !== Ear.intent) { const old = Ear.intent; Ear.intent = i; if (old === 'wake' && Ear.rec?.kind === 'wake' && i !== 'wake') recCancel('intent'); }
+    o.onTag?.();
+  }
+  E.intent = () => Ear.intent;
+  E.applyCfg = () => { if (Ear.vad) Object.assign(Ear.vad.o, vadOpts()); if (E.active && (cfg().wake || cfg().bargeIn) && !Ear.open && !cfg().muted) openSoon(); if (cfg().muted && Ear.rec && !Ear.rec.ptt) recCancel('muted'); syncIntent(); };
+  const chime = () => { if (!cfg().chime || !ac) return; try { const x = ac.createOscillator(), g = ac.createGain(); x.frequency.value = 880; g.gain.setValueAtTime(0.0001, ac.currentTime); g.gain.exponentialRampToValueAtTime(0.06, ac.currentTime + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + 0.22); x.connect(g); g.connect(ac.destination); x.start(); x.stop(ac.currentTime + 0.25); } catch {} };
+
+  // ---------- STT ----------
+  async function stt(blob, wake) {
+    const r = await fetch(`/api/voice/stt${wake ? '?wake=1' : ''}`, { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: blob });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { const e = new Error(j.error || `STT ${r.status}`); e.code = j.code; throw e; }
+    return j;
+  }
+  async function onUtterance(res, why) {
+    const id = listenId;
+    if (E.state !== 'listen') return;
+    const cb = dictCb; dictCb = null;
+    if (!res) {
+      if (why === 'nospeech') { setState('idle'); afterIdle(true); o.onNote?.('Tidak ada suara terdengar.'); }
+      else if (why === 'short' || why === 'manual') { setState('idle'); afterIdle(true); o.onNote?.('Rekaman terlalu singkat. Coba lagi.'); }
+      else setState('idle');
+      return;
+    }
+    setState('think'); o.onCaption?.('Mengenali suara…', 'sys'); transcribing = true; syncIntent();
+    let r = null, err = null; try { r = await stt(res.blob, false); } catch (e) { err = e; }
+    transcribing = false;
+    if (id !== listenId || E.state !== 'think') { syncIntent(); return; }
+    const txt = (r?.text || '').trim();
+    if (txt) { metric('stt', r.ms || 0); if (cb) { setState('idle'); o.onCaption?.('', 'user'); cb(txt); return; } submit(txt); return; }
+    o.onCaption?.('', 'user'); setState('idle');
+    if (err) o.onNote?.(err.code === 'NO_STT' ? 'Pengenalan suara belum disiapkan. Buka Pengaturan → Suara.' : `Pengenalan suara gagal: ${err.message}`, true);
+    else { o.onNote?.('Suara terekam tapi tidak ada ucapan yang dikenali. Coba lebih dekat ke mikrofon.'); afterIdle(true); }
+  }
+  async function onWakeSeg(res) {
+    if (!res || E.state !== 'idle' || !cfg().wake || wakeBusy) return;
+    wakeBusy = true; syncIntent();
+    let r = null; try { r = await stt(res.blob, true); } catch {}
+    wakeBusy = false; if (E.state !== 'idle' || !E.active) { syncIntent(); return; }
+    const m = wakeMatch(r?.text || '', o.wakeWord(), { requireGreeting: !!cfg().wakeGreeting });
+    if (!m.matched) { syncIntent(); return; }
+    awakeUntil = Date.now() + cfg().wakeWindow * 1000; chime(); o.onWake?.();
+    if (m.command && m.command.replace(/[^\p{L}\p{N}]/gu, '').length >= 2) { listenId++; setState('think'); submit(m.command); }
+    else listen({ noSpeechMs: Math.min(9000, cfg().wakeWindow * 1000) });
+  }
+
+  // ---------- giliran bicara ----------
+  async function listen(p = {}) {
+    stopSpeak(); listenId++; if (cfg().muted && !p.ptt) { cfg().muted = false; o.save?.(); }
+    await ensureMic(); try { if (ac?.state === 'suspended') await ac.resume(); } catch {}
+    if (!earOpen()) { o.onNote?.(micNote || 'Mikrofon tidak tersedia.', true); setState('idle'); return false; }
+    Ear.vad.reset(); setState('listen'); o.onCaption?.('', 'user');
+    recStart({ preMs: 250, started: !!p.ptt, ptt: !!p.ptt, kind: 'utter', done: onUtterance, noSpeechMs: p.ptt ? 0 : (p.noSpeechMs || 9000) });
+    return true;
+  }
+  E.listen = listen;
+  E.dictate = (cb) => { dictCb = cb; };
+  E.finishListening = () => { const r = Ear.rec; if (!r) return; if (r.started || r.ms > 700) recFinish(); else recCancel('manual'); };
+
+  async function submit(text) {
+    setState('think'); o.onCaption?.(text, 'user');
+    const t = { ss: new Map(), q: [], playing: false, done: false, dead: false, t0: performance.now(), tTok: 0, tAud: 0, said: 0, my: ++token };
+    turn = t; syncIntent();
+    const images = o.mode() === 'live' ? [await o.frame?.()].filter(Boolean) : [];
+    const ok = await o.ask(text, { images, mode: o.mode() });
+    if (!ok) { turn = null; setState('idle'); o.onNote?.('NeVa masih menjawab. Tunggu sebentar atau hentikan dulu.'); }
+  }
+  E.say = (text) => { const t = { ss: new Map(), q: [], playing: false, done: true, dead: false, t0: performance.now(), tTok: 0, tAud: 0, said: 0, my: ++token }; turn = t; const s = new SentenceStream(); for (const x of s.finish(text)) { t.q.push(x); t.said++; } pump(t); };
+
+  // peristiwa dari chat (aliran jawaban)
+  E.onChat = (ev) => {
+    const t = turn; if (!t || t.dead || !E.active) return;
+    if (ev.type === 'text') {
+      if (!t.tTok && ev.full.trim()) { t.tTok = performance.now(); metric('llm', t.tTok - t.t0); }
+      let ss = t.ss.get(ev.id); if (!ss) { ss = new SentenceStream(); t.ss.set(ev.id, ss); }
+      for (const s of ss.feed(ev.full, false)) { t.q.push(s); t.said++; }
+      t.q.slice(0, 2).forEach(warm); pump(t);
+    } else if (ev.type === 'assistant_end') {
+      const ss = t.ss.get(ev.id); if (ss) { for (const s of ss.finish(ev.full || '')) { t.q.push(s); t.said++; } t.ss.delete(ev.id); pump(t); }
+    } else if (ev.type === 'approval') {
+      t.q.push(`Aku butuh izinmu untuk ${ev.label.toLowerCase()}. Katakan izinkan atau tolak.`); t.wait = true; t.said++; pump(t);
+    } else if (ev.type === 'tool' && !t.said && E.state === 'think') o.onCaption?.(ev.label || 'Bekerja…', 'sys');
+    else if (ev.type === 'done') {
+      for (const [id, ss] of t.ss) for (const s of ss.finish(ev.fulls?.[id] || '')) { t.q.push(s); t.said++; }
+      t.ss.clear(); t.done = true;
+      if (ev.error && !t.said) { t.q.push('Maaf, terjadi kesalahan.'); }
+      pump(t); if (!t.playing && !t.q.length) finishTurn(t);
+    }
+  };
+  async function pump(t) {
+    if (t.playing) return; t.playing = true;
+    try {
+      while (t.q.length && t.my === token && !t.dead) {
+        const s = t.q.shift(); t.q.slice(0, 2).forEach(warm);
+        if (E.state !== 'speak') setState('speak');
+        o.onCaption?.(s, 'ai'); if (!t.tAud) { t.tAud = performance.now(); metric('first', t.tAud - t.t0); }
+        await speakOne(s, () => t.my === token && !t.dead);
+      }
+    } finally { t.playing = false; }
+    if (t.done && !t.q.length && !t.dead && t.my === token) finishTurn(t);
+    else if (t.wait && !t.q.length && !t.dead && t.my === token) { t.wait = false; listen({ noSpeechMs: 12000 }); } // menunggu jawaban izin
+  }
+  function finishTurn(t) { if (turn !== t) return; turn = null; setState('idle'); afterIdle(false); }
+  function afterIdle(timeout) {
+    if (!E.active) return;
+    const aw = awake() > 0;
+    if (aw && !timeout) awakeUntil = Date.now() + cfg().wakeWindow * 1000;
+    if (aw || (cfg().auto && !timeout)) setTimeout(() => { if (E.active && E.state === 'idle' && !cfg().muted && !o.isBusy()) listen({ noSpeechMs: Math.min(9000, Math.max(3000, awake() || 9000)) }); }, 350);
+    else o.onTag?.();
+  }
+
+  // ---------- TTS ----------
+  const ttsKind = () => E.status?.tts?.kind || 'browser';
+  function warm(s) { if (ttsKind() === 'browser' || cache.has(s)) return; cache.set(s, fetch('/api/voice/tts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: s }) }).then(async (r) => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `TTS ${r.status}`); return URL.createObjectURL(await r.blob()); })); if (cache.size > 40) cache.delete(cache.keys().next().value); }
+  async function speakOne(s, alive) {
+    if (ttsKind() !== 'browser') {
+      try {
+        warm(s); const url = await cache.get(s); cache.delete(s); if (!alive()) { URL.revokeObjectURL(url); return; }
+        await new Promise((res) => { const a = new Audio(url); audio = a; a.playbackRate = cfg().rate || 1; const end = () => { URL.revokeObjectURL(url); if (audio === a) audio = null; res(); }; a.onended = end; a.onerror = end; a.play().catch(end); });
+        return;
+      } catch (e) { cache.delete(s); o.onNote?.(`Suara server gagal (${e.message}); memakai suara browser.`, true); }
+    }
+    await new Promise((res) => {
+      if (!('speechSynthesis' in window) || !alive()) { res(); return; }
+      const u = new SpeechSynthesisUtterance(s); u.lang = 'id-ID'; u.rate = cfg().rate || 1;
+      const v = speechSynthesis.getVoices(); const pick = (cfg().voiceName && v.find((x) => x.name === cfg().voiceName)) || v.find((x) => /^id/i.test(x.lang) && /google|online|natural/i.test(x.name)) || v.find((x) => /^id/i.test(x.lang)); if (pick) u.voice = pick;
+      u.onend = u.onerror = () => res(); speechSynthesis.speak(u);
+    });
+  }
+  function stopSpeak() { token++; if (turn) { turn.dead = true; turn.q.length = 0; } try { speechSynthesis.cancel(); } catch {} try { audio?.pause(); audio = null; } catch {} }
+  function barge() { metric('barge', (E.metrics.barge || 0) + 1); listenId++; stopSpeak(); turn = null; if (o.isBusy()) o.stopAnswer(); setState('listen'); o.onCaption?.('', 'user'); }
+  E.stopSpeak = stopSpeak;
+  E.cancel = () => { dictCb = null; listenId++; if (Ear.rec) { Ear.rec.done = null; Ear.rec = null; } stopSpeak(); turn = null; if (o.isBusy()) o.stopAnswer(); setState('idle'); };
+  E.interrupt = () => { if (E.state === 'speak' || E.state === 'think') { E.cancel(); } };
+
+  // ---------- siklus hidup ----------
+  E.start = async () => { if (E.active) return; E.active = true; try { E.status = await (await fetch('/api/voice/status')).json(); } catch {} setState('idle'); if (cfg().wake || cfg().bargeIn || cfg().auto) { await ensureMic(); earOpen(); } syncIntent(); };
+  E.stop = () => { E.active = false; E.cancel(); awakeUntil = 0; pttHeld = false; releaseMic(); o.onTag?.(); };
+  E.refreshStatus = async () => { try { E.status = await (await fetch('/api/voice/status')).json(); } catch {} return E.status; };
+  E.pttDown = async () => { if (pttHeld || !E.active) return; pttHeld = true; if (turn) barge(); await listen({ ptt: true }); if (!pttHeld) E.finishListening(); };
+  E.pttUp = () => { if (!pttHeld) return; pttHeld = false; E.finishListening(); };
+  E.tick = () => { if (E.active && cfg().wake && Ear.open) { syncIntent(); o.onTag?.(); } };
+  return E;
+}

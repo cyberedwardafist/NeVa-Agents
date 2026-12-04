@@ -1,0 +1,62 @@
+{
+  "name": "neva-agents",
+  "version": "0.1.0",
+  "description": "NeVa Agents — asisten agen lokal bergaya Claude, model GGUF pilihan sendiri, MCP + skill, akses komputer.",
+  "type": "module",
+  "main": "desktop/main.cjs",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server/index.js --open",
+    "server": "node server/index.js",
+    "desktop": "electron .",
+    "test": "node --test tests/*.test.js",
+    "vendor": "node scripts/vendor.mjs",
+    "dist": "electron-builder"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "adm-zip": "^0.6.1",
+    "dompurify": "^3.5.0",
+    "express": "^5.3.0",
+    "highlight.js": "^11.12.0",
+    "marked": "^18.4.0",
+    "tar": "^8.0.5"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "zod": "^4.6.7"
+  },
+  "build": {
+    "appId": "app.nevaagents.desktop",
+    "productName": "NeVa Agents",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "server/**",
+      "web/**",
+      "desktop/**",
+      "build/icon.png",
+      "package.json"
+    ],
+    "win": {
+      "target": "nsis"
+    },
+    "mac": {
+      "target": "dmg",
+      "category": "public.app-category.developer-tools"
+    },
+    "linux": {
+      "target": "AppImage",
+      "category": "Development"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}

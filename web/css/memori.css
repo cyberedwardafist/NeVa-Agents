@@ -1,0 +1,105 @@
+/* Pengaturan → Memori & penyimpanan (v28). Memakai token glass: --glass, --glass2, --edge, --accent. */
+.st-eyebrow{display:block;font:600 10.5px var(--sans);letter-spacing:.16em;text-transform:uppercase;color:var(--accent);margin-bottom:2px}
+.st-head{display:flex;align-items:flex-end;flex-wrap:wrap;gap:10px 12px;margin-bottom:14px}
+.st-head h3{margin:0;font:500 22px/1.2 var(--serif);display:flex;align-items:center;gap:10px}
+.st-hero,.st-vault,.mm{padding:22px 24px}
+.st-ic{display:grid;place-items:center;width:38px;height:38px;border-radius:13px;background:var(--accent-soft);color:var(--accent);flex:none}
+.st-ic.big{width:48px;height:48px;border-radius:16px}.st-ic.big .i{width:22px;height:22px}
+
+/* meter */
+.st-gauge{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:12px}
+.st-big{display:flex;align-items:baseline;gap:9px}
+.st-big b{font:500 40px/1 var(--serif);letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.st-big span{color:var(--muted);font-size:14px}
+.st-disk{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
+.st-disk b{font:600 15px var(--sans);color:var(--text)}.st-disk em{font-style:normal}
+.st-meter{display:flex;gap:2px;height:16px;padding:2px;border-radius:99px;background:color-mix(in srgb,var(--line2) 55%,transparent);overflow:hidden}
+.st-meter i{display:block;height:100%;border-radius:99px;min-width:4px;transition:width .5s cubic-bezier(.2,.8,.2,1)}
+.st-legend{display:flex;flex-wrap:wrap;gap:6px 18px;margin:12px 0 4px;font-size:12.5px;color:var(--muted)}
+.st-legend span{display:inline-flex;align-items:center;gap:7px}
+.st-legend i{width:9px;height:9px;border-radius:50%}
+.st-legend b{font-weight:600;color:var(--text);font-variant-numeric:tabular-nums}
+.st-root{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:18px;padding:14px 16px;border:1px solid var(--edge);border-radius:18px;background:var(--surface2)}
+.st-root-t{flex:1;min-width:240px;display:flex;flex-direction:column;gap:3px}
+.st-root-t>span{font-size:12.5px;color:var(--muted);line-height:1.45}
+.st-act{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.st-act.col{flex-direction:column;align-items:stretch;min-width:158px}
+.st-path{display:block;max-width:100%;border:0;background:none;padding:0;text-align:left;font:12px var(--mono);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:copy}
+.st-path:hover{color:var(--accent)}
+
+/* kartu jenis data */
+.st-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:14px}
+.st-card{display:flex;flex-direction:column;gap:8px;padding:16px 18px;border:1px solid var(--edge);border-radius:20px;background:var(--glass);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);box-shadow:var(--shadow);transition:transform .15s,background .15s}
+.st-card:hover{background:var(--glass2);transform:translateY(-1px)}
+.st-card-h{display:flex;align-items:center;gap:8px}
+.st-card-h i{width:10px;height:10px;border-radius:50%;background:var(--k);box-shadow:0 0 0 3px color-mix(in srgb,var(--k) 22%,transparent);flex:none}
+.st-card-h b{font-size:14.5px}
+.st-size{margin-left:auto;font:600 13px var(--sans);font-variant-numeric:tabular-nums;color:var(--text)}
+.st-card p{margin:0;font-size:12.5px;line-height:1.45;color:var(--muted)}
+.st-mini{height:4px;border-radius:4px;background:color-mix(in srgb,var(--line2) 55%,transparent);overflow:hidden}
+.st-mini i{display:block;height:100%;border-radius:4px;background:var(--k);transition:width .5s}
+.st-free{font-size:12px;color:var(--faint)}
+.st-card .st-act{margin-top:auto;padding-top:6px}
+
+/* vault */
+.st-vault-t{flex:1;min-width:260px;display:flex;flex-direction:column;gap:8px}
+.st-vault-t h3{margin:0;font:500 20px var(--serif)}
+.st-vault-t p{margin:0;font-size:13px;line-height:1.5;color:var(--muted);max-width:62ch}
+.st-chips{display:flex;flex-wrap:wrap;gap:6px}
+.st-chip{display:inline-flex;align-items:center;gap:6px;padding:2px 11px;border:1px solid var(--edge);border-radius:99px;font-size:12px;color:var(--muted);background:var(--surface2)}
+.st-chip i{width:7px;height:7px;border-radius:50%;background:var(--faint)}
+.st-chip.ok{color:var(--text)}.st-chip.ok i{background:var(--ok)}
+.st-chip:not(.ok):has(i){color:var(--muted)}
+
+/* memori bersama */
+.mm-count{font:500 12px var(--sans);background:var(--accent-soft);color:var(--accent);border-radius:99px;padding:1px 9px}.mm-count:empty{display:none}
+.mm-lead{margin:-4px 0 16px;font-size:13px;line-height:1.5;color:var(--muted);max-width:70ch}
+.mm-search{display:flex;align-items:center;gap:8px;height:34px;padding:0 12px;border:1px solid var(--edge);border-radius:99px;background:var(--glass2);color:var(--muted);width:210px}
+.mm-search:focus-within{border-color:var(--accent2);box-shadow:0 0 0 3px var(--accent-soft)}
+.mm-search input{flex:1;min-width:0;border:0;outline:0;background:none;color:var(--text);font-size:13px}
+.mm-search .i{width:15px;height:15px}
+#main .btn.on{background:var(--accent-soft);border-color:var(--accent2)}
+.mm-add{display:flex;flex-direction:column;gap:8px;margin-bottom:16px;padding:14px;border:1px dashed var(--line2);border-radius:18px;background:var(--surface2)}
+.mm-add textarea{font-family:var(--sans);font-size:13.5px;resize:vertical;min-height:70px}
+.mm-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:14px;align-items:start}
+.mm-grid>.empty{grid-column:1/-1}
+.mm-card{display:flex;flex-direction:column;gap:8px;padding:14px 16px 12px;border:1px solid var(--edge);border-radius:20px;background:var(--surface2);transition:border-color .15s,box-shadow .15s}
+.mm-card:focus-within{border-color:var(--accent2);box-shadow:0 0 0 3px var(--accent-soft)}
+.mm-card.dirty{border-color:var(--warn)}
+.mm-card-h{display:flex;align-items:center;gap:9px}
+.mm-card-h b{font:500 16px var(--serif);word-break:break-word}
+.mm-state{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--faint)}
+.mm-state::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--ok)}
+.mm-card.dirty .mm-state{color:var(--warn)}.mm-card.dirty .mm-state::before{background:var(--warn)}
+.mm-del{width:30px;height:30px;margin-right:-6px}.mm-del:hover{background:var(--danger-soft);color:var(--danger)}
+.mm-card textarea{border:0;background:transparent;padding:0;font:13.5px/1.55 var(--sans);resize:none;overflow:auto;min-height:60px;box-shadow:none;outline:0;border-radius:0}
+.mm-card-f{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:6px;border-top:1px solid var(--edge)}
+.mm-meta{font-size:11.5px;color:var(--faint)}
+
+/* dialog pindah lokasi (storage-ui.js) */
+.st-step{display:flex;align-items:center;gap:12px;padding:12px 14px;border:1px solid var(--edge);border-radius:16px;background:var(--surface2)}
+.st-step+.st-step{margin-top:8px}
+.st-step .grow{flex:1;min-width:0}.st-step b{display:block;font-size:14px}
+.st-step .to{display:block;font:11.5px var(--mono);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.st-step .to.new{color:var(--accent)}
+.st-opts{display:flex;flex-direction:column;gap:8px;margin-top:14px}
+.st-opt{display:flex;gap:12px;align-items:flex-start;padding:12px 14px;border:1px solid var(--edge);border-radius:16px;background:var(--surface2);cursor:pointer;transition:border-color .15s,background .15s}
+.st-opt:has(input:checked){border-color:var(--accent);background:var(--accent-soft)}
+.st-opt input{margin-top:3px;accent-color:var(--accent)}
+.st-opt b{display:block;font-size:14px}.st-opt span{display:block;font-size:12.5px;color:var(--muted);line-height:1.45;margin-top:2px}
+.st-prog{height:10px;border-radius:99px;background:color-mix(in srgb,var(--line2) 55%,transparent);overflow:hidden;margin:14px 0 8px}
+.st-prog i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,var(--accent2),var(--accent));transition:width .3s}
+
+@media (max-width:820px){
+  .st-hero,.st-vault,.mm{padding:16px}
+  .st-big b{font-size:32px}
+  .st-act.col{flex-direction:row;min-width:0}
+  .mm-grid{grid-template-columns:1fr}.mm-search{width:100%;order:5}
+}
+@media (prefers-reduced-motion:reduce){.st-card,.st-meter i,.st-mini i{transition:none}}
+/* .tile.w12 di glass.css berupa grid auto-fit; bagian ini memakai tata letaknya sendiri */
+.tile.w12.st-hero,.tile.w12.mm{display:block}
+.tile.w12.st-vault{display:block}
+.st-vault-in{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:18px}
+.st-vault-t{min-width:0}
+@media (max-width:820px){.st-vault-in{grid-template-columns:auto minmax(0,1fr)}.st-vault-in .st-act.col{grid-column:1/-1}}
