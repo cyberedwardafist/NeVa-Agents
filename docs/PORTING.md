@@ -7,8 +7,10 @@ Rute yang belum dipindah membalas `501 {"code":"NOT_PORTED"}`.
 |---|---|---|---|
 | 1 | Lokasi penyimpanan, token, keamanan Host/Origin/CSP, pengaturan, memori bersama, unggah/berkas, penelusur folder, UI tertanam, jendela WebView2 | `home.cjs`, `config.js`, `storage.js` (sebagian), `index.js` (sebagian), `models/local.js` (browse) | **ditulis, belum dikompilasi** |
 | 1b | Pembaruan otomatis dari GitHub Releases (`updater.rs`, spanduk di `web/js/update.js`) | baru | **ditulis, belum dikompilasi** |
-| 2 | Rencana & pemindahan lokasi (`/api/storage/plan`, `/apply`), penyimpanan chat (`store.js`), SSE chat | `storage.js`, `store.js`, `agent/runs.js` | belum |
-| 3 | Mesin & model: registry, Hugging Face, pengunduh (jeda/lanjut, 4 koneksi), pemasang llama.cpp, llama-server, Ollama, model API | `models/*`, `engine/*` | belum |
+| 2a | Penyimpanan chat, daftar/cari/ubah/hapus chat, manajer run + SSE dengan replay, loop jawaban streaming (tanpa tools), pemisah `<think>` | `store.js`, `agent/runs.js`, `agent/loop.js` (sebagian), `agent/prompt.js` (ringkas) | **ditulis, belum dikompilasi** |
+| 2b | Rencana & pemindahan lokasi (`/api/storage/plan`, `/apply`) | `storage.js` | belum |
+| 3a | Registry model, impor berkas .gguf lokal (dipakai di tempat), pengelola llama-server (cari mesin terbundel/terpasang/PATH, muat, ganti, bongkar), klien stream OpenAI-compatible, model API & Ollama-bawaan (tanpa gerbang keamanan) | `models/registry.js`, `models/local.js`, `engine/llama.js`, `engine/stream.js` | **ditulis, belum dikompilasi** |
+| 3b | Hugging Face + pengunduh (jeda/lanjut), job SSE, pemasang llama.cpp/Ollama, impor mode salin, Ollama untuk model berkas | `models/hf.js`, `downloader.js`, `installer.js`, `engine/runtime.js`, `engine/ollama.js` | belum |
 | 4 | Agen: loop, prompt, izin, alat (fs, shell, web, komputer, pengetahuan) | `agent/*`, `tools/*` | belum |
 | 5 | Vault Obsidian + graf + graphify | `vault/*` | belum |
 | 6 | MCP (klien stdio/HTTP), skill GitHub, konektor/katalog, **pemindai keamanan** | `mcp/*`, `skills/*`, `connectors/*`, `catalog.js`, `apps.js`, `safety.js` | belum |

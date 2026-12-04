@@ -33,4 +33,3 @@ web/        UI (HTML/CSS/JS), ditanam ke .exe saat build
 installer/  skrip Inno Setup
 legacy/     server Node asli (acuan porting)
 ```
-# NeVa-Agents

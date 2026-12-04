@@ -8,3 +8,4 @@ data/
 .neva-boot/
 neva-lokasi.json
 node_modules/
+build-log.txt

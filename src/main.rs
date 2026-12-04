@@ -3,7 +3,14 @@
 
 #![recursion_limit = "256"]
 
+mod agent;
+mod chatstream;
 mod config;
+mod engine;
+mod models;
+mod registry;
+mod runs;
+mod store;
 mod error;
 mod fsbrowse;
 mod home;

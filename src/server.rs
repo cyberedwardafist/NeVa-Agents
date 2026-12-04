@@ -21,11 +21,13 @@ use futures_util::StreamExt;
 use rust_embed::RustEmbed;
 use serde_json::{json, Map, Value};
 use tokio::net::TcpListener;
+use tokio::sync::broadcast;
+use tokio_stream::wrappers::BroadcastStream;
 
 use crate::config::Store;
 use crate::error::{json_error, ApiError};
 use crate::home::{self, resolve, s};
-use crate::{fsbrowse, storage, updater};
+use crate::{engine, fsbrowse, models, registry, runs, storage, store, updater};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MASK: &str = "••••••••";
@@ -47,6 +49,10 @@ struct Web;
 pub struct Inner {
     pub store: Store,
     pub port: u16,
+    pub llama: engine::Llama,
+    pub runs: runs::Runs,
+    /// Kanal SSE global (job, engine, ...): (nama kejadian, data).
+    pub bus: engine::Bus,
 }
 
 #[derive(Clone)]
@@ -289,7 +295,25 @@ async fn state(State(st): State<AppState>) -> Res {
     if let Some(o) = storage_v.as_object_mut() {
         o.insert("job".into(), Value::Null);
     }
-    // FASE 1: model, unduhan, mesin, skill, MCP, dan run belum dipindah — bentuknya dijaga supaya UI bisa tampil.
+    let models: Vec<Value> = models_dir
+        .as_deref()
+        .map(|d| registry::list(d))
+        .unwrap_or_default()
+        .iter()
+        .map(|m| {
+            let id = m["id"].as_str().unwrap_or("");
+            let loaded = models::via_of(m, &settings) == "llama.cpp" && st.llama.is_ready(id);
+            models::public_model(m, &settings, loaded)
+        })
+        .collect();
+    let bin = engine::find_binary(&settings, &loc.app_root, loc.dir("engine").as_deref());
+    let mut eng = st.llama.status();
+    eng["kind"] = settings["engine"]["kind"].clone();
+    eng["ollamaModelId"] = Value::Null;
+    eng["binary"] = bin.as_ref().map(|b| json!(s(b))).unwrap_or(Value::Null);
+    eng["nvidia"] = json!(false);
+    eng["disk"] = json!(models_dir.as_deref().and_then(storage::disk_free));
+    // FASE 2: unduhan/job, skill, dan MCP belum dipindah — bentuknya dijaga supaya UI bisa tampil.
     Ok(Json(json!({
         "version": VERSION,
         "home": loc.root.as_ref().map(|r| s(r)),
@@ -299,17 +323,12 @@ async fn state(State(st): State<AppState>) -> Res {
         "ollamaDir": loc.dir("ollamaGguf").map(|p| s(&p)),
         "storage": storage_v,
         "vault": { "path": loc.dir("vault").map(|p| s(&p)) },
-        "models": [],
+        "models": models,
         "jobs": [],
-        "engine": {
-            "kind": settings["engine"]["kind"], "ollamaModelId": null,
-            "state": "idle", "modelId": null, "port": null, "pid": null, "binary": null,
-            "nvidia": false,
-            "disk": models_dir.as_deref().and_then(storage::disk_free),
-        },
+        "engine": eng,
         "skills": [],
         "mcp": [],
-        "runs": [],
+        "runs": st.runs.active(),
     })))
 }
 
@@ -411,11 +430,14 @@ async fn open_home(State(st): State<AppState>) -> Res {
     Ok(Json(json!({ "ok": true })))
 }
 
-/// SSE global. FASE 1: hanya "hello" + detak; kanal job/engine/mcp/storage menyusul.
-async fn events() -> Sse<impl futures_util::stream::Stream<Item = Result<Event, Infallible>>> {
+/// SSE global: "hello" + kejadian dari bus (engine, job, ...).
+async fn events(State(st): State<AppState>) -> Response {
+    let rx = st.bus.subscribe();
     let hello = futures_util::stream::once(async { Ok::<Event, Infallible>(Event::default().event("hello").data(r#"{"ok":true}"#)) });
-    let rest = futures_util::stream::pending::<Result<Event, Infallible>>();
-    Sse::new(hello.chain(rest)).keep_alive(KeepAlive::new().interval(Duration::from_secs(20)).text("hb"))
+    let live = BroadcastStream::new(rx).filter_map(|r| async move {
+        r.ok().map(|(name, data)| Ok::<Event, Infallible>(Event::default().event(name).data(data.to_string())))
+    });
+    Sse::new(hello.chain(live)).keep_alive(KeepAlive::new().interval(Duration::from_secs(20)).text("hb")).into_response()
 }
 
 // ---------------------------------------------------------------- pembaruan (GitHub Releases)
@@ -590,6 +612,293 @@ async fn fallback(uri: Uri) -> Response {
     }
 }
 
+// ---------------------------------------------------------------- chat
+
+type ResR = Result<Response, ApiError>;
+
+fn chats_dir(st: &AppState) -> Result<PathBuf, ApiError> {
+    st.store.dir("chats").ok_or_else(|| ApiError::bad("Pilih lokasi penyimpanan dulu."))
+}
+
+fn models_dir(st: &AppState) -> Result<PathBuf, ApiError> {
+    st.store.dir("models").ok_or_else(|| ApiError::bad("Pilih lokasi penyimpanan dulu."))
+}
+
+fn not_found(msg: &str) -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, msg)
+}
+
+fn accepted(v: Value) -> Response {
+    (StatusCode::ACCEPTED, Json(v)).into_response()
+}
+
+async fn chats_list(State(st): State<AppState>) -> Res {
+    Ok(Json(Value::Array(store::list_chats(&chats_dir(&st)?))))
+}
+
+async fn chats_search(State(st): State<AppState>, Query(q): Query<HashMap<String, String>>) -> Res {
+    let needle = q.get("q").cloned().unwrap_or_default();
+    Ok(Json(Value::Array(store::search_chats(&chats_dir(&st)?, &needle))))
+}
+
+async fn chats_create(State(st): State<AppState>, body: Bytes) -> Res {
+    let b = parse(&body);
+    let settings = st.store.load_settings();
+    let model_id = match b["modelId"].as_str().filter(|m| !m.is_empty()) {
+        Some(m) => json!(m),
+        None => settings["activeModel"].clone(),
+    };
+    let cwd = match b["cwd"].as_str().filter(|c| !c.is_empty()) {
+        Some(c) => json!(c),
+        None => settings["workspaces"][0].clone(),
+    };
+    Ok(Json(store::create_chat(&chats_dir(&st)?, model_id, cwd)))
+}
+
+async fn chat_get(State(st): State<AppState>, Path(id): Path<String>) -> Res {
+    let mut c = store::get_chat(&chats_dir(&st)?, &id).ok_or_else(|| not_found("Tidak ada."))?;
+    c["run"] = st
+        .runs
+        .get(&id)
+        .filter(|r| r.state() != "finished")
+        .map(|r| json!({ "state": r.state(), "seq": r.seq() }))
+        .unwrap_or(Value::Null);
+    Ok(Json(c))
+}
+
+async fn chat_patch(State(st): State<AppState>, Path(id): Path<String>, body: Bytes) -> Res {
+    let dir = chats_dir(&st)?;
+    let mut c = store::get_chat(&dir, &id).ok_or_else(|| not_found("Tidak ada."))?;
+    let b = parse(&body);
+    for k in ["title", "pinned", "modelId", "cwd"] {
+        if let Some(v) = b.get(k) {
+            c[k] = v.clone();
+        }
+    }
+    store::save(&dir, &mut c)?;
+    Ok(Json(c))
+}
+
+async fn chat_delete(State(st): State<AppState>, Path(id): Path<String>) -> Res {
+    st.runs.stop(&id);
+    let ok = store::delete_chat(&chats_dir(&st)?, &id);
+    Ok(Json(json!({ "ok": ok })))
+}
+
+fn opt_str(v: &Value) -> Option<String> {
+    v.as_str().map(String::from)
+}
+
+async fn chat_run(State(st): State<AppState>, Path(id): Path<String>, body: Bytes) -> ResR {
+    let b = parse(&body);
+    let out = runs::start_run(
+        &st,
+        &id,
+        runs::StartArgs { text: opt_str(&b["text"]), model_id: opt_str(&b["modelId"]), cwd: opt_str(&b["cwd"]), mode: opt_str(&b["mode"]) },
+    )?;
+    Ok(accepted(out))
+}
+
+async fn chat_retry(State(st): State<AppState>, Path(id): Path<String>, body: Bytes) -> ResR {
+    let dir = chats_dir(&st)?;
+    let mut c = store::get_chat(&dir, &id).ok_or_else(|| not_found("Tidak ada."))?;
+    if let Some(a) = c["messages"].as_array_mut() {
+        while a.last().map(|m| m["role"].as_str() != Some("user")).unwrap_or(false) {
+            a.pop();
+        }
+    }
+    store::save(&dir, &mut c)?;
+    let b = parse(&body);
+    let out = runs::start_run(&st, &id, runs::StartArgs { model_id: opt_str(&b["modelId"]), ..Default::default() })?;
+    Ok(accepted(out))
+}
+
+async fn chat_stop(State(st): State<AppState>, Path(id): Path<String>) -> Res {
+    Ok(Json(json!({ "ok": st.runs.stop(&id) })))
+}
+
+async fn chat_approve() -> Res {
+    // Persetujuan tool menyusul di fase agen.
+    Ok(Json(json!({ "ok": false })))
+}
+
+async fn chat_events(State(st): State<AppState>, Path(id): Path<String>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    let last: u64 = headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok())
+        .or_else(|| q.get("last").and_then(|v| v.parse().ok()))
+        .unwrap_or(0);
+    let Some(run) = st.runs.get(&id) else {
+        let none = futures_util::stream::once(async { Ok::<Event, Infallible>(Event::default().event("none").data("{}")) });
+        return Sse::new(none).into_response();
+    };
+    let (replay, rx) = run.subscribe(last);
+    let top = replay.last().and_then(|e| e["seq"].as_u64()).unwrap_or(last);
+    let to_ev = |e: Value| -> Result<Event, Infallible> {
+        Ok(Event::default().id(e["seq"].to_string()).event("ev").data(e.to_string()))
+    };
+    let replay_s = futures_util::stream::iter(replay.into_iter().map(to_ev));
+    let live = BroadcastStream::new(rx).filter_map(move |r| async move {
+        match r {
+            Ok(e) if e["seq"].as_u64().unwrap_or(0) > top => Some(to_ev(e)),
+            _ => None,
+        }
+    });
+    Sse::new(replay_s.chain(live)).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("hb")).into_response()
+}
+
+// ---------------------------------------------------------------- model + mesin
+
+async fn models_inspect_local(State(st): State<AppState>, body: Bytes) -> Res {
+    let b = parse(&body);
+    let mdir = models_dir(&st)?;
+    let mut info = models::inspect_local(b["path"].as_str().unwrap_or(""))?;
+    let size = info["size"].as_u64().unwrap_or(0);
+    let first = info["parts"][0]["path"].as_str().unwrap_or("").to_string();
+    let same = resolve(&first).components().next() == resolve(&mdir).components().next();
+    info["sizePretty"] = json!(models::pretty_size(size));
+    info["freeBytes"] = json!(storage::disk_free(&mdir));
+    info["suggestedName"] = info["name"].clone();
+    info["sameVolume"] = json!(same);
+    Ok(Json(info))
+}
+
+async fn models_import_local(State(st): State<AppState>, body: Bytes) -> Res {
+    let b = parse(&body);
+    let mdir = models_dir(&st)?;
+    let info = models::inspect_local(b["path"].as_str().unwrap_or(""))?;
+    if info["complete"].as_bool() != Some(true) {
+        let miss: Vec<&str> = info["missing"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        return Err(ApiError::bad(format!("Pecahan model tidak lengkap, kurang: {}", miss.join(", "))));
+    }
+    if b["via"].as_str() == Some("ollama") {
+        return Err(ApiError::bad("Impor lewat Ollama belum didukung di versi Rust (fase 3). Pakai mesin llama.cpp."));
+    }
+    let base = |p: &str| FsPath::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let part_names: Vec<String> = info["parts"].as_array().into_iter().flatten().filter_map(|p| p["path"].as_str()).map(|p| base(p)).collect();
+    if b["force"].as_bool() != Some(true) {
+        if let Some(dup) = registry::list(&mdir).into_iter().find(|m| {
+            m["source"].as_str() == Some("local")
+                && m["files"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|f| part_names.contains(&base(f)))
+        }) {
+            return Err(ApiError::bad(format!("Model dengan berkas yang sama sudah terpasang sebagai \"{}\".", dup["name"].as_str().unwrap_or(""))).with_code("DUPLICATE"));
+        }
+    }
+    // FASE 2: berkas selalu dipakai di tempat (link); menyalin ke folder model menyusul bersama pengunduh (fase 3).
+    let files: Vec<Value> = info["parts"].as_array().into_iter().flatten().filter_map(|p| p["path"].as_str()).map(|p| json!(p)).collect();
+    let name = b["name"].as_str().map(str::trim).filter(|n| !n.is_empty()).or_else(|| info["name"].as_str()).unwrap_or("model").to_string();
+    let total = info["size"].as_u64().unwrap_or(0);
+    let mut entry = json!({
+        "name": name, "source": "local", "repo": null, "quant": info["quant"], "files": files, "mmproj": null,
+        "linked": true, "localSource": true, "size": total,
+        "ctx": b["ctx"].as_u64().unwrap_or(8192), "gpuLayers": b["gpuLayers"].as_i64(),
+    });
+    if b["via"].as_str() == Some("llama.cpp") {
+        entry["via"] = json!("llama.cpp");
+    }
+    let model = registry::add(&mdir, entry)?;
+    let id = model["id"].as_str().unwrap_or("").to_string();
+    if b["makeActive"].as_bool() != Some(false) {
+        st.store.save_settings(&json!({ "activeModel": id }))?;
+    }
+    let job = json!({
+        "id": store::uid("j_"), "kind": "model", "name": name, "repo": null, "quant": info["quant"],
+        "files": files.iter().map(|f| json!({ "name": base(f.as_str().unwrap_or("")), "src": f, "size": 0, "done": 0 })).collect::<Vec<_>>(),
+        "local": { "mode": "link" }, "total": total, "done": total, "speed": 0, "eta": null,
+        "stages": ["verifikasi", "siapkan", "muat", "siap"], "stage": "siap", "state": "done",
+        "error": null, "note": "Berkas dipakai di tempat.", "modelId": id, "createdAt": store::now_ms(),
+    });
+    let _ = st.bus.send(("job".into(), job.clone()));
+    if let Some(cid) = b["continuation"]["chatId"].as_str() {
+        let text = opt_str(&b["continuation"]["text"]);
+        let _ = runs::start_run(&st, cid, runs::StartArgs { text, model_id: Some(id.clone()), ..Default::default() });
+    }
+    Ok(Json(job))
+}
+
+async fn models_patch(State(st): State<AppState>, Path(id): Path<String>, body: Bytes) -> Res {
+    let mdir = models_dir(&st)?;
+    let b = parse(&body);
+    let mut patch = serde_json::Map::new();
+    for k in ["name", "ctx", "gpuLayers", "extraArgs"] {
+        if let Some(v) = b.get(k) {
+            patch.insert(k.to_string(), v.clone());
+        }
+    }
+    // Pengaturan model API (alamat/kunci) menunggu gerbang keamanan di fase 6.
+    if let Some(v) = b.get("via") {
+        if !matches!(v.as_str(), Some("llama.cpp" | "ollama")) {
+            return Err(ApiError::bad("Mesin tidak valid."));
+        }
+        patch.insert("via".into(), v.clone());
+    }
+    let affects = ["ctx", "gpuLayers", "extraArgs", "via"].iter().any(|k| patch.contains_key(*k));
+    let m = registry::update(&mdir, &id, &Value::Object(patch))?.ok_or_else(|| not_found("Model tidak ada."))?;
+    if affects && st.llama.model_id().as_deref() == Some(id.as_str()) {
+        st.llama.stop().await;
+    }
+    let settings = st.store.load_settings();
+    let loaded = models::via_of(&m, &settings) == "llama.cpp" && st.llama.is_ready(&id);
+    Ok(Json(models::public_model(&m, &settings, loaded)))
+}
+
+async fn models_delete(State(st): State<AppState>, Path(id): Path<String>, Query(q): Query<HashMap<String, String>>) -> Res {
+    let mdir = models_dir(&st)?;
+    if st.llama.model_id().as_deref() == Some(id.as_str()) {
+        st.llama.stop().await;
+    }
+    let ok = registry::remove(&mdir, &id, q.get("files").map(String::as_str) != Some("0"));
+    if st.store.load_settings()["activeModel"].as_str() == Some(id.as_str()) {
+        let next = registry::list(&mdir).first().map(|m| m["id"].clone()).unwrap_or(Value::Null);
+        st.store.save_settings(&json!({ "activeModel": next }))?;
+    }
+    Ok(Json(json!({ "ok": ok })))
+}
+
+async fn models_activate(State(st): State<AppState>, Path(id): Path<String>) -> Res {
+    if registry::get(&models_dir(&st)?, &id).is_none() {
+        return Err(not_found("Model tidak ada."));
+    }
+    st.store.save_settings(&json!({ "activeModel": id }))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn models_load(State(st): State<AppState>, Path(id): Path<String>) -> Res {
+    let m = registry::get(&models_dir(&st)?, &id).ok_or_else(|| not_found("Model tidak ada."))?;
+    let settings = st.store.load_settings();
+    let loc = st.store.locations();
+    let bin = engine::find_binary(&settings, &loc.app_root, loc.dir("engine").as_deref());
+    let nop = |_: &str| {};
+    match st.llama.ensure(&m, &settings, bin, &nop).await {
+        Ok(_) => Ok(Json(json!({ "ok": true }))),
+        Err(e) if e == engine::MISSING => Err(ApiError::bad("Mesin llama.cpp tidak ditemukan. Pasang ulang NeVa Agents atau isi lokasi llama-server di Pengaturan → Mesin.")),
+        Err(e) => Err(ApiError::bad(e)),
+    }
+}
+
+async fn engine_unload(State(st): State<AppState>) -> Res {
+    st.llama.stop().await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn open_models_dir(State(st): State<AppState>, body: Bytes) -> Res {
+    let which = parse(&body)["which"].as_str().unwrap_or("").to_string();
+    let dir = if which == "ollama" { st.store.dir("ollamaGguf") } else { st.store.dir("models") };
+    let p = dir.ok_or_else(|| ApiError::bad("Pilih lokasi penyimpanan dulu."))?;
+    std::fs::create_dir_all(&p)?;
+    open_target(s(&p)).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn jobs_list() -> Res {
+    Ok(Json(json!([])))
+}
+
+async fn job_action() -> Res {
+    Ok(Json(json!({ "ok": true })))
+}
+
 // ---------------------------------------------------------------- start
 
 pub async fn start() -> io::Result<Running> {
@@ -609,7 +918,8 @@ pub async fn start() -> io::Result<Running> {
         return Err(io::Error::new(io::ErrorKind::AddrInUse, "Port 8777–8797 sudah dipakai semua."));
     };
 
-    let st = AppState(Arc::new(Inner { store: Store::new(), port }));
+    let (bus, _) = broadcast::channel::<(String, Value)>(256);
+    let st = AppState(Arc::new(Inner { store: Store::new(), port, llama: engine::Llama::new(bus.clone()), runs: runs::Runs::default(), bus }));
     let token = st.store.token();
 
     let app = Router::new()
@@ -624,6 +934,23 @@ pub async fn start() -> io::Result<Running> {
         .route("/api/open-dir", post(open_dir))
         .route("/api/open-home", post(open_home))
         .route("/api/events", get(events))
+        .route("/api/chats", get(chats_list).post(chats_create))
+        .route("/api/search", get(chats_search))
+        .route("/api/chats/:id", get(chat_get).patch(chat_patch).delete(chat_delete))
+        .route("/api/chats/:id/run", post(chat_run))
+        .route("/api/chats/:id/retry", post(chat_retry))
+        .route("/api/chats/:id/stop", post(chat_stop))
+        .route("/api/chats/:id/approve", post(chat_approve))
+        .route("/api/chats/:id/events", get(chat_events))
+        .route("/api/models/inspect-local", post(models_inspect_local))
+        .route("/api/models/import-local", post(models_import_local))
+        .route("/api/models/:id", axum::routing::patch(models_patch).delete(models_delete))
+        .route("/api/models/:id/activate", post(models_activate))
+        .route("/api/models/:id/load", post(models_load))
+        .route("/api/engine/unload", post(engine_unload))
+        .route("/api/open-models-dir", post(open_models_dir))
+        .route("/api/jobs", get(jobs_list))
+        .route("/api/jobs/:id/:act", post(job_action))
         .route("/api/update/check", get(update_check))
         .route("/api/update/apply", post(update_apply))
         .route("/api/memory", get(mem_list))
