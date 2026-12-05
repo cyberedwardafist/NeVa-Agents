@@ -12,7 +12,8 @@ Rute yang belum dipindah membalas `501 {"code":"NOT_PORTED"}`.
 | 3a | Registry model, impor berkas .gguf lokal (dipakai di tempat), pengelola llama-server (cari mesin terbundel/terpasang/PATH, muat, ganti, bongkar), klien stream OpenAI-compatible, model API & Ollama-bawaan (tanpa gerbang keamanan) | `models/registry.js`, `models/local.js`, `engine/llama.js`, `engine/stream.js` | **ditulis, belum dikompilasi** |
 | 3b | Hugging Face (tautan/repo/varian), pengunduh satu koneksi yang bisa dijeda/dilanjutkan (Range + .part), verifikasi SHA256 + header GGUF, job + progres lewat SSE, impor lokal mode salin/pindah/pakai-di-tempat, pemasang llama.cpp (CPU/Vulkan/CUDA) | `models/hf.js`, `downloader.js`, `installer.js`, `engine/runtime.js` | **ditulis, belum dikompilasi** |
 | 3c | Ollama (pasang, impor model berkas, daftar model), unduhan multi-segmen 4 koneksi | `engine/ollama.js`, `downloader.js` | belum |
-| 4 | Agen: loop, prompt, izin, alat (fs, shell, web, komputer, pengetahuan) | `agent/*`, `tools/*` | belum |
+| 4a | Loop agen dengan tool-calling (native + cadangan `<tool_call>`), izin & persetujuan lewat SSE, tools: read/write/edit file, list_dir, search_files, run_command (foreground/background), web_search, web_fetch, update_tasks, memory_save/read | `agent/*`, `tools/{fs,shell,web,misc}.js` | **ditulis, belum dikompilasi** |
+| 4b | Tools komputer (buka aplikasi, tangkapan layar, kendali UI) dan tools pengetahuan | `tools/computer.js`, `tools/knowledge.js` | belum |
 | 5 | Vault Obsidian + graf + graphify | `vault/*` | belum |
 | 6 | MCP (klien stdio/HTTP), skill GitHub, konektor/katalog, **pemindai keamanan** | `mcp/*`, `skills/*`, `connectors/*`, `catalog.js`, `apps.js`, `safety.js` | belum |
 | 7 | Suara: whisper.cpp, Piper, sidecar F5-TTS (Python), live/standby | `voice/*` | belum |

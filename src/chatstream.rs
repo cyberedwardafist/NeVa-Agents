@@ -12,47 +12,108 @@ use crate::engine::Target;
 /// Penanda galat bahwa pengguna membatalkan.
 pub const ABORTED: &str = "__ABORTED__";
 
+/// Pemanggilan tool mentah dari model (argumen masih berupa teks JSON).
+#[derive(Debug, Clone, Default)]
+pub struct RawCall {
+    pub id: String,
+    pub name: String,
+    pub args: String,
+}
+
 pub enum Ev {
     Thinking(String),
     Text(String),
+    ToolCalls(Vec<RawCall>),
     Done { finish: Option<String>, usage: Value },
 }
 
-/// Memisahkan aliran teks menjadi teks biasa dan <think>…</think>.
-#[derive(Default)]
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Text,
+    Think,
+    Tool,
+}
+
+fn tags_of(m: Mode) -> &'static [&'static str] {
+    match m {
+        Mode::Text => &["<think>", "<tool_call>"],
+        Mode::Think => &["</think>"],
+        Mode::Tool => &["</tool_call>"],
+    }
+}
+
+/// Memisahkan aliran teks menjadi teks biasa, <think>…</think>, dan <tool_call>…</tool_call>
+/// (cadangan bila mesin tidak mengurai tool-call sendiri).
 pub struct Splitter {
-    think: bool,
+    mode: Mode,
     buf: String,
+    tool_buf: String,
+    pub tool_texts: Vec<String>,
+}
+
+impl Default for Splitter {
+    fn default() -> Self {
+        Splitter { mode: Mode::Text, buf: String::new(), tool_buf: String::new(), tool_texts: Vec::new() }
+    }
 }
 
 impl Splitter {
+    fn emit(&mut self, text: String, out: &mut Vec<(bool, String)>) {
+        if text.is_empty() {
+            return;
+        }
+        match self.mode {
+            Mode::Text => out.push((false, text)),
+            Mode::Think => out.push((true, text)),
+            Mode::Tool => self.tool_buf.push_str(&text),
+        }
+    }
+
     /// Hasil: (apakah_penalaran, teks)
     pub fn push(&mut self, chunk: &str) -> Vec<(bool, String)> {
         self.buf.push_str(chunk);
         let mut out = Vec::new();
         loop {
-            let tag = if self.think { "</think>" } else { "<think>" };
-            if let Some(i) = self.buf.find(tag) {
-                let head: String = self.buf[..i].to_string();
-                if !head.is_empty() {
-                    out.push((self.think, head));
+            let tags = tags_of(self.mode);
+            let mut found: Option<(usize, &'static str)> = None;
+            for t in tags {
+                if let Some(i) = self.buf.find(t) {
+                    if found.map(|f| i < f.0).unwrap_or(true) {
+                        found = Some((i, *t));
+                    }
                 }
+            }
+            if let Some((i, tag)) = found {
+                let head = self.buf[..i].to_string();
+                self.emit(head, &mut out);
                 self.buf = self.buf[i + tag.len()..].to_string();
-                self.think = !self.think;
+                match tag {
+                    "<think>" => self.mode = Mode::Think,
+                    "</think>" => self.mode = Mode::Text,
+                    "<tool_call>" => {
+                        self.mode = Mode::Tool;
+                        self.tool_buf.clear();
+                    }
+                    _ => {
+                        let tb = std::mem::take(&mut self.tool_buf);
+                        self.tool_texts.push(tb);
+                        self.mode = Mode::Text;
+                    }
+                }
                 continue;
             }
             let mut keep = 0;
-            for k in (1..tag.len()).rev() {
-                if self.buf.ends_with(&tag[..k]) {
-                    keep = k;
-                    break;
+            for t in tags {
+                for k in (1..t.len()).rev() {
+                    if k <= self.buf.len() && self.buf.ends_with(&t[..k]) {
+                        keep = keep.max(k);
+                        break;
+                    }
                 }
             }
             let cut = self.buf.len() - keep;
-            let head: String = self.buf[..cut].to_string();
-            if !head.is_empty() {
-                out.push((self.think, head));
-            }
+            let head = self.buf[..cut].to_string();
+            self.emit(head, &mut out);
             self.buf = self.buf[cut..].to_string();
             break;
         }
@@ -60,11 +121,53 @@ impl Splitter {
     }
 
     pub fn flush(&mut self) -> Vec<(bool, String)> {
-        if self.buf.is_empty() {
-            return vec![];
+        let mut out = Vec::new();
+        let rest = std::mem::take(&mut self.buf);
+        self.emit(rest, &mut out);
+        if self.mode == Mode::Tool && !self.tool_buf.trim().is_empty() {
+            let tb = std::mem::take(&mut self.tool_buf);
+            self.tool_texts.push(tb);
         }
-        vec![(self.think, std::mem::take(&mut self.buf))]
+        self.mode = Mode::Text;
+        out
     }
+}
+
+/// Urai teks <tool_call>: {"name":..,"arguments":{..}} atau <function=x><parameter=k>v</parameter></function>.
+pub fn parse_tool_text(t: &str) -> Vec<(String, String)> {
+    let s = t.trim();
+    if let Ok(j) = serde_json::from_str::<Value>(s) {
+        let items: Vec<Value> = match j {
+            Value::Array(a) => a,
+            other => vec![other],
+        };
+        return items
+            .iter()
+            .filter(|x| x["name"].as_str().is_some())
+            .map(|x| {
+                let args = match &x["arguments"] {
+                    Value::String(a) => a.clone(),
+                    Value::Null => {
+                        if x["parameters"].is_null() { "{}".to_string() } else { x["parameters"].to_string() }
+                    }
+                    other => other.to_string(),
+                };
+                (x["name"].as_str().unwrap_or("").to_string(), args)
+            })
+            .collect();
+    }
+    let f = Regex::new(r"(?s)<function=([\w.-]+)>(.*?)</function>").unwrap();
+    if let Some(m) = f.captures(s) {
+        let mut args = serde_json::Map::new();
+        let p = Regex::new(r"(?s)<parameter=([\w.-]+)>\s*(.*?)\s*</parameter>").unwrap();
+        for c in p.captures_iter(&m[2]) {
+            let raw = c[2].to_string();
+            let v = serde_json::from_str::<Value>(&raw).unwrap_or(Value::String(raw));
+            args.insert(c[1].to_string(), v);
+        }
+        return vec![(m[1].to_string(), Value::Object(args).to_string())];
+    }
+    vec![]
 }
 
 fn host_of(u: &str) -> String {
@@ -122,7 +225,7 @@ pub async fn wait_abort(rx: &mut watch::Receiver<bool>) {
     }
 }
 
-fn handle_line(line: &str, host: &str, finish: &mut Option<String>, usage: &mut Value, on: &mut (dyn FnMut(Ev) + Send)) -> Result<(), String> {
+fn handle_line(line: &str, host: &str, finish: &mut Option<String>, usage: &mut Value, calls: &mut Vec<RawCall>, on: &mut (dyn FnMut(Ev) + Send)) -> Result<(), String> {
     let line = line.trim();
     let Some(data) = line.strip_prefix("data:") else { return Ok(()) };
     let data = data.trim();
@@ -149,6 +252,24 @@ fn handle_line(line: &str, host: &str, finish: &mut Option<String>, usage: &mut 
     if let Some(c) = d["content"].as_str().filter(|c| !c.is_empty()) {
         on(Ev::Text(c.to_string()));
     }
+    if let Some(tcs) = d["tool_calls"].as_array() {
+        for tc in tcs {
+            let idx = tc["index"].as_u64().unwrap_or(0) as usize;
+            while calls.len() <= idx {
+                calls.push(RawCall::default());
+            }
+            let c = &mut calls[idx];
+            if let Some(id) = tc["id"].as_str().filter(|x| !x.is_empty()) {
+                c.id = id.to_string();
+            }
+            if let Some(n) = tc["function"]["name"].as_str() {
+                c.name.push_str(n);
+            }
+            if let Some(a) = tc["function"]["arguments"].as_str() {
+                c.args.push_str(a);
+            }
+        }
+    }
     if let Some(f) = ch["finish_reason"].as_str() {
         *finish = Some(f.to_string());
     }
@@ -158,6 +279,7 @@ fn handle_line(line: &str, host: &str, finish: &mut Option<String>, usage: &mut 
 pub async fn chat_stream(
     t: &Target,
     messages: &[Value],
+    tools: &Value,
     temperature: f64,
     abort: &mut watch::Receiver<bool>,
     on: &mut (dyn FnMut(Ev) + Send),
@@ -171,6 +293,9 @@ pub async fn chat_stream(
         let mut body = json!({ "model": t.api_model, "messages": messages, "stream": true, "temperature": temperature });
         if with_usage {
             body["stream_options"] = json!({ "include_usage": true });
+        }
+        if tools.as_array().map(|a| !a.is_empty()).unwrap_or(false) {
+            body["tools"] = tools.clone();
         }
         let mut rb = client.post(format!("{}/chat/completions", t.base_url)).json(&body);
         if let Some(b) = &t.bearer {
@@ -197,6 +322,7 @@ pub async fn chat_stream(
     let mut buf: Vec<u8> = Vec::new();
     let mut finish: Option<String> = None;
     let mut usage = Value::Null;
+    let mut calls: Vec<RawCall> = Vec::new();
     loop {
         let chunk = tokio::select! {
             c = tokio::time::timeout(Duration::from_secs(120), resp.chunk()) => match c {
@@ -211,16 +337,20 @@ pub async fn chat_stream(
                 buf.extend_from_slice(&b);
                 while let Some(i) = buf.iter().position(|&c| c == b'\n') {
                     let line: Vec<u8> = buf.drain(..=i).collect();
-                    handle_line(&String::from_utf8_lossy(&line), &host, &mut finish, &mut usage, on)?;
+                    handle_line(&String::from_utf8_lossy(&line), &host, &mut finish, &mut usage, &mut calls, on)?;
                 }
             }
             None => {
                 if !buf.is_empty() {
-                    handle_line(&String::from_utf8_lossy(&buf), &host, &mut finish, &mut usage, on)?;
+                    handle_line(&String::from_utf8_lossy(&buf), &host, &mut finish, &mut usage, &mut calls, on)?;
                 }
                 break;
             }
         }
+    }
+    let done: Vec<RawCall> = calls.into_iter().filter(|c| !c.name.is_empty()).collect();
+    if !done.is_empty() {
+        on(Ev::ToolCalls(done));
     }
     on(Ev::Done { finish, usage });
     Ok(())

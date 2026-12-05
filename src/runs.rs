@@ -7,10 +7,10 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use serde_json::{json, Value};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, oneshot, watch};
 
 use crate::agent;
-use crate::chatstream::ABORTED;
+use crate::chatstream::{wait_abort, ABORTED};
 use crate::engine::{self, Target};
 use crate::error::ApiError;
 use crate::home::s;
@@ -31,6 +31,7 @@ pub struct Run {
     inner: Mutex<RunInner>,
     tx: broadcast::Sender<Value>,
     abort: watch::Sender<bool>,
+    approvals: Mutex<HashMap<String, oneshot::Sender<String>>>,
 }
 
 impl Run {
@@ -56,6 +57,32 @@ impl Run {
 
     fn set_state(&self, st: &str) {
         self.inner.lock().unwrap().state = st.to_string();
+    }
+
+    /// Minta persetujuan pengguna untuk sebuah tool. Mengembalikan "allow" | "always" | "deny".
+    pub async fn ask_approval(&self, mut req: Value, abort: &mut watch::Receiver<bool>) -> String {
+        let id = uid("ap_");
+        let (tx, rx) = oneshot::channel::<String>();
+        self.approvals.lock().unwrap().insert(id.clone(), tx);
+        self.set_state("waiting_approval");
+        req["type"] = json!("approval");
+        req["id"] = json!(id);
+        self.push(req);
+        let ans = tokio::select! {
+            r = rx => r.unwrap_or_else(|_| "deny".to_string()),
+            _ = wait_abort(abort) => "deny".to_string(),
+        };
+        self.approvals.lock().unwrap().remove(&id);
+        self.set_state("running");
+        ans
+    }
+
+    pub fn answer_approval(&self, id: &str, decision: &str) -> bool {
+        let tx = self.approvals.lock().unwrap().remove(id);
+        match tx {
+            Some(t) => t.send(decision.to_string()).is_ok(),
+            None => false,
+        }
     }
 
     /// (kejadian yang terlewat setelah `last`, penerima langsung). Tanpa celah dan tanpa duplikat.
@@ -85,6 +112,10 @@ impl Runs {
             .filter(|r| r.state() != "finished")
             .map(|r| json!({ "chatId": r.chat_id, "state": r.state() }))
             .collect()
+    }
+
+    pub fn answer(&self, chat_id: &str, approval_id: &str, decision: &str) -> bool {
+        self.get(chat_id).map(|r| r.answer_approval(approval_id, decision)).unwrap_or(false)
     }
 
     pub fn stop(&self, chat_id: &str) -> bool {
@@ -159,6 +190,7 @@ pub fn start_run(app: &AppState, chat_id: &str, args: StartArgs) -> Result<Value
         inner: Mutex::new(RunInner { state: "running".into(), seq: 0, events: vec![] }),
         tx,
         abort,
+        approvals: Mutex::new(HashMap::new()),
     });
     app.runs.map.lock().unwrap().insert(chat_id.to_string(), run.clone());
     run.push(json!({ "type": "run_start", "model": model["id"] }));
@@ -219,9 +251,20 @@ async fn execute(app: AppState, run: Arc<Run>, mut chat: Value, model: Value, mo
             let home = loc.root.as_ref().map(|r| s(r)).unwrap_or_default();
             let vault = loc.dir("vault").map(|v| s(&v)).unwrap_or_default();
             let default_cwd = settings["workspaces"][0].as_str().unwrap_or("").to_string();
-            let user_prompt = settings["systemPrompt"].as_str().unwrap_or("").to_string();
             let rx = run.abort.subscribe();
-            match agent::run_agent(&run, &chats_dir, &mut chat, &model, &target, &mode, rx, &home, &vault, &user_prompt, &default_cwd).await {
+            let cx = agent::AgentCtx {
+                app: &app,
+                run: run.clone(),
+                chats_dir: &chats_dir,
+                model: &model,
+                target: &target,
+                mode: &mode,
+                abort: rx,
+                home: &home,
+                vault: &vault,
+                default_cwd: &default_cwd,
+            };
+            match agent::run_agent(cx, &mut chat).await {
                 Ok(o) => (o.to_string(), None),
                 Err(e) if e == ABORTED => ("aborted".to_string(), None),
                 Err(e) => ("error".to_string(), Some(e)),

@@ -459,7 +459,7 @@ async fn update_apply() -> Res {
 
 // ---------------------------------------------------------------- memori bersama
 
-fn mem_file(dir: &FsPath, topic: &str) -> PathBuf {
+pub fn mem_file(dir: &FsPath, topic: &str) -> PathBuf {
     let mut out = String::new();
     let mut last_invalid = false;
     for ch in topic.to_lowercase().chars() {
@@ -718,9 +718,10 @@ async fn chat_stop(State(st): State<AppState>, Path(id): Path<String>) -> Res {
     Ok(Json(json!({ "ok": st.runs.stop(&id) })))
 }
 
-async fn chat_approve() -> Res {
-    // Persetujuan tool menyusul di fase agen.
-    Ok(Json(json!({ "ok": false })))
+async fn chat_approve(State(st): State<AppState>, Path(id): Path<String>, body: Bytes) -> Res {
+    let b = parse(&body);
+    let ok = st.runs.answer(&id, b["id"].as_str().unwrap_or(""), b["decision"].as_str().unwrap_or("deny"));
+    Ok(Json(json!({ "ok": ok })))
 }
 
 async fn chat_events(State(st): State<AppState>, Path(id): Path<String>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {

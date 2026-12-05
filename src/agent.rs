@@ -1,18 +1,28 @@
-//! Loop agen — FASE 2: percakapan streaming tanpa tools (model → jawaban).
-//! Port dari `server/agent/loop.js` + `prompt.js`. Tool-calling, izin, dan konteks vault menyusul di fase 4–5.
+//! Loop agen: model → (tool-call → izin → eksekusi → hasil)* → jawaban (port dari `server/agent/loop.js` + `prompt.js`).
+//! Belum dipindah: gambar/vision, skill, vault/pengetahuan, MCP, tools komputer.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
 
 use chrono::{Datelike, Local, Timelike};
+use regex::Regex;
 use serde_json::{json, Value};
 use tokio::sync::watch;
 
-use crate::chatstream::{self, Ev, Splitter, ABORTED};
+use crate::chatstream::{self, parse_tool_text, Ev, RawCall, Splitter, ABORTED};
 use crate::engine::Target;
 use crate::home::s;
 use crate::models::ctx_of;
+use crate::permissions;
 use crate::runs::Run;
+use crate::server::AppState;
 use crate::store::{now_ms, save, uid};
+use crate::tools::{self, ToolCtx, ToolDef};
+
+const MAX_STEPS: usize = 40;
+const MODEL_RESULT_CAP: usize = 12_000;
 
 pub fn est_tokens(t: &str) -> usize {
     (t.chars().count() as f64 / 3.2).ceil() as usize
@@ -22,7 +32,7 @@ fn content_tokens(v: &Value) -> usize {
     v.as_str().map(est_tokens).unwrap_or(0)
 }
 
-/// Pesan tersimpan -> format OpenAI (fase ini: tanpa gambar dan tool-call).
+/// Pesan tersimpan -> format OpenAI (dengan tool_calls dan hasil tool).
 pub fn to_openai(messages: &[Value]) -> Vec<Value> {
     let mut out = Vec::new();
     for m in messages {
@@ -37,30 +47,78 @@ pub fn to_openai(messages: &[Value]) -> Vec<Value> {
                 };
                 out.push(json!({ "role": "user", "content": content }));
             }
-            Some("assistant") => out.push(json!({ "role": "assistant", "content": m["content"].as_str().unwrap_or("") })),
+            Some("assistant") => {
+                let calls: Vec<Value> = m["toolCalls"].as_array().cloned().unwrap_or_default();
+                let content = m["content"].as_str().unwrap_or("");
+                let mut msg = json!({ "role": "assistant", "content": if content.is_empty() && !calls.is_empty() { Value::Null } else { json!(content) } });
+                if !calls.is_empty() {
+                    let tc: Vec<Value> = calls
+                        .iter()
+                        .map(|c| {
+                            let args = c["args"].as_str().map(String::from).unwrap_or_else(|| c["args"].to_string());
+                            json!({ "id": c["id"], "type": "function", "function": { "name": c["name"], "arguments": args } })
+                        })
+                        .collect();
+                    msg["tool_calls"] = Value::Array(tc);
+                }
+                out.push(msg);
+                for c in &calls {
+                    let text = match c["result"]["text"].as_str() {
+                        Some(t) => t.chars().take(MODEL_RESULT_CAP).collect::<String>(),
+                        None => "(dibatalkan sebelum selesai)".to_string(),
+                    };
+                    out.push(json!({ "role": "tool", "tool_call_id": c["id"], "content": text }));
+                }
+            }
             _ => {}
         }
     }
     out
 }
 
-/// Pangkas riwayat agar muat konteks: buang giliran tertua, sisakan prompt sistem dan 3 pesan terakhir.
-pub fn fit_context(mut msgs: Vec<Value>, budget: usize) -> Vec<Value> {
-    let total = |m: &[Value]| -> usize { m.iter().map(|x| content_tokens(&x["content"]) + 4).sum() };
+fn msg_tokens(m: &Value) -> usize {
+    let calls = if m["tool_calls"].is_null() { 0 } else { est_tokens(&m["tool_calls"].to_string()) };
+    content_tokens(&m["content"]) + calls + 4
+}
+
+fn total(m: &[Value]) -> usize {
+    m.iter().map(msg_tokens).sum()
+}
+
+/// Pangkas riwayat agar muat konteks: potong keluaran tool lama dulu, lalu buang giliran tertua.
+pub fn fit_context(msgs: Vec<Value>, budget: usize) -> Vec<Value> {
     if total(&msgs) <= budget {
         return msgs;
     }
-    let sys = if msgs.first().map(|m| m["role"] == "system").unwrap_or(false) { 1 } else { 0 };
-    while total(&msgs) > budget && msgs.len() - sys > 3 {
-        msgs.remove(sys);
+    let mut out = msgs;
+    let sys = if out.first().map(|m| m["role"] == "system").unwrap_or(false) { 1 } else { 0 };
+    let n = out.len();
+    let mut i = sys;
+    while i + 6 < n && total(&out) > budget {
+        if out[i]["role"] == "tool" {
+            if let Some(c) = out[i]["content"].as_str() {
+                if c.chars().count() > 500 {
+                    let short: String = c.chars().take(400).collect();
+                    out[i]["content"] = json!(format!("{short}\n… (keluaran lama dipotong untuk menghemat konteks)"));
+                }
+            }
+        }
+        i += 1;
     }
-    if msgs.get(sys).map(|m| m["role"] != "user").unwrap_or(false) {
-        msgs.insert(sys, json!({ "role": "user", "content": "(riwayat awal dipangkas agar muat konteks)" }));
+    while total(&out) > budget && out.len() - sys > 3 {
+        out.remove(sys);
+        // jangan tinggalkan hasil tool tanpa pasangannya
+        while out.get(sys).map(|m| m["role"] == "tool" || (m["role"] == "assistant" && !m["tool_calls"].is_null())).unwrap_or(false) {
+            out.remove(sys);
+        }
     }
-    msgs
+    if out.get(sys).map(|m| m["role"] != "user").unwrap_or(false) {
+        out.insert(sys, json!({ "role": "user", "content": "(riwayat awal dipangkas agar muat konteks)" }));
+    }
+    out
 }
 
-pub fn build_system_prompt(cwd: &str, home: &str, vault: &str, user_prompt: &str, mode: &str) -> String {
+pub fn build_system_prompt(cwd: &str, home: &str, vault: &str, user_prompt: &str, mode: &str, memory: &str) -> String {
     let os_name = if cfg!(windows) { "Windows" } else if cfg!(target_os = "macos") { "macOS" } else { "Linux" };
     let shell = if cfg!(windows) { "PowerShell" } else { "bash" };
     let now = Local::now();
@@ -73,10 +131,13 @@ pub fn build_system_prompt(cwd: &str, home: &str, vault: &str, user_prompt: &str
             "## Lingkungan\n- Sistem: {os_name} ({}), shell bawaan: {shell}\n- Tanggal sekarang: {hari}, {} {bulan} {}, {:02}.{:02}.{:02}\n- Folder kerja saat ini: {cwd}\n- Folder rumah pengguna: {user_home}\n- Penyimpanan NeVa: {home}\n- Vault Obsidian: {vault}",
             std::env::consts::ARCH, now.day(), now.year(), now.hour(), now.minute(), now.second()
         ),
-        "## Cara bekerja\n- Pada versi ini kamu BELUM punya akses tools (berkas, perintah, web, aplikasi). Jangan berpura-pura menjalankan tool atau mengarang keluarannya.\n- Bila pengguna meminta sesuatu yang membutuhkan tools, jelaskan dengan jujur bahwa itu belum tersedia dan bantu sebisanya lewat penjelasan atau kode yang bisa mereka jalankan sendiri.\n- Jangan pernah mengarang path, fakta, atau hasil. Bila tidak tahu, katakan tidak tahu.".to_string(),
+        "## Cara bekerja\n- Kamu punya tools untuk membaca/menulis berkas, menjalankan perintah, dan mencari di web. Pakai tool saat itu membuat jawaban lebih benar; jangan menebak isi berkas atau hasil perintah.\n- Baca dulu sebelum mengubah. Ubah seperlunya (edit_file untuk perubahan kecil). Setelah mengubah kode, jalankan tes/build bila ada untuk membuktikannya.\n- Untuk pekerjaan multi-langkah, panggil update_tasks agar pengguna melihat kemajuan. Kerjakan satu langkah, periksa hasilnya, baru lanjut.\n- Tool bisa ditolak pengguna. Bila ditolak, jangan memaksa atau mengakali; tanyakan alternatif.\n- Jangan pernah mengarang keluaran tool, path, atau fakta. Bila tool gagal, baca galatnya, perbaiki, coba lagi (maks. 2 kali dengan cara berbeda), lalu laporkan apa adanya.\n- Tindakan yang merusak atau tidak bisa dibatalkan (menghapus banyak berkas, git push --force, format) harus dikonfirmasi dulu lewat pertanyaan singkat, kecuali pengguna sudah memintanya jelas.\n- Jangan menjalankan perintah yang meminta masukan interaktif; gunakan flag non-interaktif.\n- Setelah selesai, beri ringkasan singkat: apa yang dilakukan, hasilnya, dan path berkas penting. Jangan mengulang seluruh langkah.\n- Pengguna hanya melihat Markdown biasa. Sebut path berkas dengan format `kode`.\n- Belum tersedia di versi ini: mengendalikan aplikasi/layar, skill, server MCP, dan catatan vault. Jangan berpura-pura memilikinya.".to_string(),
     ];
     if mode != "chat" {
         parts.push("## Mode suara\nJawabanmu akan DIBACAKAN dengan suara: jawab seperti bicara, kalimat pendek dan alami (biasanya 1–4 kalimat), tanpa tabel, daftar panjang, emoji, atau tautan mentah.".to_string());
+    }
+    if !memory.trim().is_empty() {
+        parts.push(format!("## Memori tentang pengguna (dibagikan ke semua percakapan)\n{memory}\nSimpan fakta tahan-lama baru dengan memory_save bila pengguna menyebutkannya atau memintanya."));
     }
     if !user_prompt.trim().is_empty() {
         parts.push(format!("## Instruksi dari pengguna\n{}", user_prompt.trim()));
@@ -84,110 +145,285 @@ pub fn build_system_prompt(cwd: &str, home: &str, vault: &str, user_prompt: &str
     parts.join("\n\n")
 }
 
-fn tidy(s: &str) -> String {
-    let mut t = s.to_string();
+fn tidy(t: &str) -> String {
+    let mut t = t.to_string();
     while t.contains("\n\n\n") {
         t = t.replace("\n\n\n", "\n\n");
     }
     t.trim_end().to_string()
 }
 
-/// Satu giliran jawaban. Mengembalikan hasil: "done" | "length" | "aborted".
-pub async fn run_agent(
-    run: &Run,
-    chats_dir: &Path,
-    chat: &mut Value,
-    model: &Value,
-    target: &Target,
-    mode: &str,
-    mut abort: watch::Receiver<bool>,
-    home: &str,
-    vault: &str,
-    user_prompt: &str,
-    default_cwd: &str,
-) -> Result<&'static str, String> {
-    let cwd = chat["cwd"].as_str().filter(|c| !c.is_empty()).unwrap_or(default_cwd).to_string();
-    let sys = json!({ "role": "system", "content": build_system_prompt(&cwd, home, vault, user_prompt, mode) });
-    let budget = ((ctx_of(model) as f64 * 0.8) as usize).saturating_sub(600).max(1500);
-    let history = to_openai(chat["messages"].as_array().map(|v| v.as_slice()).unwrap_or(&[]));
-    let mut all = vec![sys];
-    all.extend(history);
-    let messages = fit_context(all, budget);
-
-    let msg_id = uid("m_");
-    let t0 = now_ms();
-    if let Some(a) = chat["messages"].as_array_mut() {
-        a.push(json!({ "id": msg_id, "role": "assistant", "content": "", "thinking": "", "toolCalls": [], "ts": t0, "model": model["id"] }));
+fn safe_parse(raw: &str) -> Option<Value> {
+    if raw.trim().is_empty() {
+        return Some(json!({}));
     }
-    run.push(json!({ "type": "assistant_start", "id": msg_id }));
+    if let Ok(v) = serde_json::from_str::<Value>(raw) {
+        return if v.is_object() { Some(v) } else { None };
+    }
+    let fixed = Regex::new(r",\s*([}\]])").unwrap().replace_all(raw, "$1").into_owned();
+    serde_json::from_str::<Value>(&fixed).ok().filter(|v| v.is_object())
+}
 
-    let mut split = Splitter::default();
-    let mut content = String::new();
-    let mut thinking = String::new();
-    let mut usage = Value::Null;
-    let mut finish: Option<String> = None;
+pub struct AgentCtx<'a> {
+    pub app: &'a AppState,
+    pub run: Arc<Run>,
+    pub chats_dir: &'a Path,
+    pub model: &'a Value,
+    pub target: &'a Target,
+    pub mode: &'a str,
+    pub abort: watch::Receiver<bool>,
+    pub home: &'a str,
+    pub vault: &'a str,
+    pub default_cwd: &'a str,
+}
 
-    let result = {
-        let mut on = |ev: Ev| match ev {
-            Ev::Text(d) => {
-                for (think, t) in split.push(&d) {
-                    if think {
-                        thinking.push_str(&t);
-                        run.push(json!({ "type": "thinking", "id": msg_id, "delta": t }));
-                    } else {
-                        content.push_str(&t);
-                        run.push(json!({ "type": "text", "id": msg_id, "delta": t }));
+struct Env {
+    cwd: PathBuf,
+    defs: Vec<ToolDef>,
+    memory_dir: Option<PathBuf>,
+    logs_dir: Option<PathBuf>,
+}
+
+fn text_cap(v: &Value, n: usize) -> String {
+    v.as_str().unwrap_or("").chars().take(n).collect()
+}
+
+fn set_result(run: &Run, chat: &mut Value, mi: usize, ci: usize, id: &str, status: &str, text: String, is_error: bool, started: Instant) {
+    let result = json!({ "text": text, "isError": is_error || status != "done", "images": [], "ms": started.elapsed().as_millis() as u64 });
+    chat["messages"][mi]["toolCalls"][ci]["status"] = json!(status);
+    chat["messages"][mi]["toolCalls"][ci]["result"] = result.clone();
+    let mut shown = result;
+    shown["text"] = json!(text_cap(&shown["text"], 20_000));
+    run.push(json!({ "type": "tool_result", "callId": id, "status": status, "result": shown }));
+}
+
+/// Satu giliran jawaban (dengan sebanyak mungkin langkah tool). Hasil: "done" | "length" | "aborted" | "max_steps".
+pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'static str, String> {
+    let cwd = chat["cwd"].as_str().filter(|c| !c.is_empty()).unwrap_or(cx.default_cwd).to_string();
+    let loc = cx.app.store.locations();
+    let env = Env { cwd: PathBuf::from(&cwd), defs: tools::definitions(), memory_dir: loc.dir("memory"), logs_dir: loc.dir("logs") };
+    let specs = tools::specs(&env.defs);
+    let mut seen: HashMap<String, u32> = HashMap::new();
+    let run = cx.run.clone();
+
+    for _step in 0..MAX_STEPS {
+        if *cx.abort.borrow() {
+            return Ok("aborted");
+        }
+        let settings = cx.app.store.load_settings();
+        let user_prompt = settings["systemPrompt"].as_str().unwrap_or("").to_string();
+        let memory = env.memory_dir.as_deref().map(tools::memory_index).unwrap_or_default();
+        let sys = json!({ "role": "system", "content": build_system_prompt(&cwd, cx.home, cx.vault, &user_prompt, cx.mode, &memory) });
+        let budget = ((ctx_of(cx.model) as f64 * 0.8) as usize).saturating_sub(est_tokens(&specs.to_string())).saturating_sub(600).max(1500);
+        let history = to_openai(chat["messages"].as_array().map(|v| v.as_slice()).unwrap_or(&[]));
+        let mut all = vec![sys];
+        all.extend(history);
+        let messages = fit_context(all, budget);
+
+        let msg_id = uid("m_");
+        let t0 = now_ms();
+        let mi = chat["messages"].as_array().map(|a| a.len()).unwrap_or(0);
+        if let Some(a) = chat["messages"].as_array_mut() {
+            a.push(json!({ "id": msg_id, "role": "assistant", "content": "", "thinking": "", "toolCalls": [], "ts": t0, "model": cx.model["id"] }));
+        }
+        run.push(json!({ "type": "assistant_start", "id": msg_id }));
+
+        let mut split = Splitter::default();
+        let mut content = String::new();
+        let mut thinking = String::new();
+        let mut usage = Value::Null;
+        let mut finish: Option<String> = None;
+        let mut native: Option<Vec<RawCall>> = None;
+
+        let result = {
+            let mut on = |ev: Ev| match ev {
+                Ev::Text(d) => {
+                    for (think, t) in split.push(&d) {
+                        if think {
+                            thinking.push_str(&t);
+                            run.push(json!({ "type": "thinking", "id": msg_id, "delta": t }));
+                        } else {
+                            content.push_str(&t);
+                            run.push(json!({ "type": "text", "id": msg_id, "delta": t }));
+                        }
                     }
                 }
-            }
-            Ev::Thinking(d) => {
-                thinking.push_str(&d);
-                run.push(json!({ "type": "thinking", "id": msg_id, "delta": d }));
-            }
-            Ev::Done { finish: f, usage: u } => {
-                finish = f;
-                usage = u;
-            }
+                Ev::Thinking(d) => {
+                    thinking.push_str(&d);
+                    run.push(json!({ "type": "thinking", "id": msg_id, "delta": d }));
+                }
+                Ev::ToolCalls(c) => native = Some(c),
+                Ev::Done { finish: f, usage: u } => {
+                    finish = f;
+                    usage = u;
+                }
+            };
+            chatstream::chat_stream(cx.target, &messages, &specs, 0.6, &mut cx.abort, &mut on).await
         };
-        chatstream::chat_stream(target, &messages, 0.6, &mut abort, &mut on).await
+        for (think, t) in split.flush() {
+            if think {
+                thinking.push_str(&t);
+                run.push(json!({ "type": "thinking", "id": msg_id, "delta": t }));
+            } else {
+                content.push_str(&t);
+                run.push(json!({ "type": "text", "id": msg_id, "delta": t }));
+            }
+        }
+
+        let content = tidy(&content);
+        let est = est_tokens(&format!("{content}{thinking}"));
+        let stats = json!({
+            "ms": now_ms().saturating_sub(t0),
+            "tokens": usage["completion_tokens"].as_u64().unwrap_or(est as u64),
+            "promptTokens": usage["prompt_tokens"],
+            "finish": finish,
+        });
+
+        // pemanggilan tool: bawaan mesin, atau diurai dari teks <tool_call> sebagai cadangan
+        let mut calls: Vec<(String, String, String)> = native
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| (if c.id.is_empty() { uid("t_") } else { c.id }, c.name, c.args))
+            .collect();
+        if calls.is_empty() && !split.tool_texts.is_empty() {
+            for tt in &split.tool_texts {
+                for (name, args) in parse_tool_text(tt) {
+                    calls.push((uid("t_"), name, args));
+                }
+            }
+        }
+
+        // None = lancar; Some(None) = dibatalkan; Some(Some(e)) = galat
+        let failure: Option<Option<String>> = match &result {
+            Err(e) if e == ABORTED => Some(None),
+            Err(e) => Some(Some(e.clone())),
+            Ok(()) => None,
+        };
+        if let Some(last) = chat["messages"].as_array_mut().and_then(|a| a.get_mut(mi)) {
+            last["content"] = json!(content);
+            last["thinking"] = json!(thinking);
+            last["stats"] = stats.clone();
+            if let Some(Some(e)) = &failure {
+                last["error"] = json!(e);
+            }
+            if failure.is_none() {
+                last["toolCalls"] = Value::Array(
+                    calls.iter().map(|(id, name, args)| json!({ "id": id, "name": name, "args": args, "status": "pending", "result": null })).collect(),
+                );
+            }
+        }
+        run.push(json!({ "type": "assistant_end", "id": msg_id, "stats": stats }));
+        let _ = save(cx.chats_dir, chat);
+
+        match failure {
+            Some(None) => return Ok("aborted"),
+            Some(Some(e)) => return Err(e),
+            None => {}
+        }
+        if calls.is_empty() {
+            return Ok(if finish.as_deref() == Some("length") { "length" } else { "done" });
+        }
+        for ci in 0..calls.len() {
+            if *cx.abort.borrow() {
+                return Ok("aborted");
+            }
+            exec_call(&mut cx, &env, chat, mi, ci, &mut seen).await;
+        }
+        let _ = save(cx.chats_dir, chat);
+    }
+    Ok("max_steps")
+}
+
+async fn exec_call(cx: &mut AgentCtx<'_>, env: &Env, chat: &mut Value, mi: usize, ci: usize, seen: &mut HashMap<String, u32>) {
+    let call = chat["messages"][mi]["toolCalls"][ci].clone();
+    let id = call["id"].as_str().unwrap_or("").to_string();
+    let name = call["name"].as_str().unwrap_or("").to_string();
+    let args_s = call["args"].as_str().unwrap_or("").to_string();
+    let started = Instant::now();
+    let run = cx.run.clone();
+    let tool = env.defs.iter().find(|t| t.name == name);
+    let parsed = safe_parse(&args_s);
+    let args_obj = parsed.clone().unwrap_or_else(|| json!({}));
+    let desc = tool.and_then(|_| tools::describe(&name, &args_obj));
+    chat["messages"][mi]["toolCalls"][ci]["desc"] = json!(desc);
+    run.push(json!({ "type": "tool_call", "callId": id, "name": name, "args": args_obj, "desc": desc, "risk": tool.map(|t| t.risk) }));
+
+    let Some(tool) = tool else {
+        let prefix: String = name.chars().take(5).collect();
+        let near: Vec<&str> = env.defs.iter().map(|t| t.name).filter(|n| n.contains(prefix.as_str())).take(5).collect();
+        let hint = if near.is_empty() { String::new() } else { format!(" Mungkin maksudmu: {}", near.join(", ")) };
+        set_result(&run, chat, mi, ci, &id, "error", format!("Tool \"{name}\" tidak ada.{hint}"), true, started);
+        return;
     };
-    // sisa buffer pemisah
-    for (think, t) in split.flush() {
-        if think {
-            thinking.push_str(&t);
-            run.push(json!({ "type": "thinking", "id": msg_id, "delta": t }));
-        } else {
-            content.push_str(&t);
-            run.push(json!({ "type": "text", "id": msg_id, "delta": t }));
+    if parsed.is_none() {
+        let sample: String = args_s.chars().take(200).collect();
+        set_result(&run, chat, mi, ci, &id, "error", format!("Argumen bukan JSON valid: {sample}. Kirim ulang dengan JSON yang benar."), true, started);
+        return;
+    }
+
+    let key = format!("{name}:{args_obj}");
+    let n = {
+        let e = seen.entry(key).or_insert(0);
+        *e += 1;
+        *e
+    };
+    if n >= 3 && tool.risk != "meta" {
+        set_result(&run, chat, mi, ci, &id, "error", "Panggilan identik sudah diulang 3 kali tanpa kemajuan. Ubah pendekatan atau tanyakan pengguna.".into(), true, started);
+        return;
+    }
+
+    let settings = cx.app.store.load_settings();
+    let loc = cx.app.store.locations();
+    let verdict = permissions::decide(&settings, &loc, tool, &args_obj, &env.cwd);
+    if verdict.decision == "deny" {
+        let why = verdict.reason.clone().unwrap_or_default();
+        set_result(&run, chat, mi, ci, &id, "denied", format!("Ditolak oleh kebijakan keamanan: {why}"), true, started);
+        return;
+    }
+    if verdict.decision == "ask" {
+        chat["messages"][mi]["toolCalls"][ci]["status"] = json!("waiting");
+        run.push(json!({ "type": "tool_waiting", "callId": id }));
+        let req = json!({ "callId": id, "name": name, "args": args_obj, "desc": desc, "reason": verdict.reason, "danger": verdict.danger, "risk": tool.risk });
+        let ans = run.ask_approval(req, &mut cx.abort).await;
+        if *cx.abort.borrow() {
+            set_result(&run, chat, mi, ci, &id, "denied", "Dibatalkan.".into(), true, started);
+            return;
+        }
+        if ans == "deny" {
+            set_result(&run, chat, mi, ci, &id, "denied", "Pengguna menolak tindakan ini. Jangan ulangi; tanyakan apa yang diinginkan.".into(), true, started);
+            return;
+        }
+        if ans == "always" && !verdict.danger && name != "run_command" {
+            let mut cur: Vec<Value> = settings["alwaysAllow"].as_array().cloned().unwrap_or_default();
+            if !cur.iter().any(|x| x.as_str() == Some(name.as_str())) {
+                cur.push(json!(name));
+                let _ = cx.app.store.save_settings(&json!({ "alwaysAllow": cur }));
+            }
         }
     }
 
-    let content = tidy(&content);
-    let est = est_tokens(&format!("{content}{thinking}"));
-    let stats = json!({
-        "ms": now_ms().saturating_sub(t0),
-        "tokens": usage["completion_tokens"].as_u64().unwrap_or(est as u64),
-        "promptTokens": usage["prompt_tokens"],
-        "finish": finish,
-    });
-    let err_text = match &result {
-        Err(e) if e != ABORTED => Some(e.clone()),
-        _ => None,
+    chat["messages"][mi]["toolCalls"][ci]["status"] = json!("running");
+    run.push(json!({ "type": "tool_running", "callId": id }));
+    let mut tctx = ToolCtx {
+        cwd: env.cwd.clone(),
+        abort: cx.abort.clone(),
+        run: run.clone(),
+        call_id: id.clone(),
+        memory_dir: env.memory_dir.clone(),
+        logs_dir: env.logs_dir.clone(),
     };
-    if let Some(last) = chat["messages"].as_array_mut().and_then(|a| a.last_mut()) {
-        last["content"] = json!(content);
-        last["thinking"] = json!(thinking);
-        last["stats"] = stats.clone();
-        if let Some(e) = &err_text {
-            last["error"] = json!(e);
+    match tools::run(&name, &args_obj, &mut tctx).await {
+        Ok(out) => {
+            if let Some(t) = out.tasks {
+                chat["tasks"] = t.clone();
+                run.push(json!({ "type": "tasks", "tasks": t }));
+            }
+            let st = if out.is_error { "error" } else { "done" };
+            set_result(&run, chat, mi, ci, &id, st, out.text, out.is_error, started);
         }
-    }
-    run.push(json!({ "type": "assistant_end", "id": msg_id, "stats": stats }));
-    let _ = save(chats_dir, chat);
-
-    match result {
-        Ok(()) => Ok(if finish.as_deref() == Some("length") { "length" } else { "done" }),
-        Err(e) if e == ABORTED => Ok("aborted"),
-        Err(e) => Err(e),
+        Err(e) => {
+            let st = if *cx.abort.borrow() { "denied" } else { "error" };
+            set_result(&run, chat, mi, ci, &id, st, format!("Galat: {e}"), true, started);
+        }
     }
 }
