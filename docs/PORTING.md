@@ -14,7 +14,8 @@ Rute yang belum dipindah membalas `501 {"code":"NOT_PORTED"}`.
 | 3c | Ollama (pasang, impor model berkas, daftar model), unduhan multi-segmen 4 koneksi | `engine/ollama.js`, `downloader.js` | belum |
 | 4a | Loop agen dengan tool-calling (native + cadangan `<tool_call>`), izin & persetujuan lewat SSE, tools: read/write/edit file, list_dir, search_files, run_command (foreground/background), web_search, web_fetch, update_tasks, memory_save/read | `agent/*`, `tools/{fs,shell,web,misc}.js` | **ditulis, belum dikompilasi** |
 | 4b | Tools komputer (buka aplikasi, tangkapan layar, kendali UI) dan tools pengetahuan | `tools/computer.js`, `tools/knowledge.js` | belum |
-| 5 | Vault Obsidian + graf + graphify | `vault/*` | belum |
+| 5a | Vault Obsidian: catatan Markdown tiap percakapan/sumber/berkas/model, memori, graf tautan + tag, pencarian, buka di Obsidian; tools note_save/note_search/graph_query | `vault/index.js`, `tools/knowledge.js` | **ditulis, belum dikompilasi** |
+| 5b | graphify (graf konsep berbasis Python) | `vault/graphify.js` | belum |
 | 6 | MCP (klien stdio/HTTP), skill GitHub, konektor/katalog, **pemindai keamanan** | `mcp/*`, `skills/*`, `connectors/*`, `catalog.js`, `apps.js`, `safety.js` | belum |
 | 7 | Suara: whisper.cpp, Piper, sidecar F5-TTS (Python), live/standby | `voice/*` | belum |
 

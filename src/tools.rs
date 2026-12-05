@@ -37,6 +37,7 @@ pub struct ToolCtx {
     pub call_id: String,
     pub memory_dir: Option<PathBuf>,
     pub logs_dir: Option<PathBuf>,
+    pub vault_dir: Option<PathBuf>,
 }
 
 pub struct ToolOut {
@@ -73,6 +74,24 @@ pub fn definitions() -> Vec<ToolDef> {
             risk: "meta",
             description: "Baca memori bersama. Tanpa topic = daftar semua topik.".into(),
             schema: json!({ "type": "object", "properties": { "topic": { "type": "string" } } }),
+        },
+        ToolDef {
+            name: "note_save",
+            risk: "meta",
+            description: "Simpan pengetahuan tahan-lama sebagai catatan di vault Obsidian (folder Pengetahuan). Tulis isi yang berdiri sendiri (fakta, keputusan, cara kerja, ringkasan riset), bukan obrolan. Sebut konsep terkait dengan [[Nama Catatan]] di isi atau lewat links. Beda dengan memory_save: ini untuk pengetahuan/topik; memory_save untuk fakta tentang pengguna.".into(),
+            schema: json!({ "type": "object", "properties": { "title": { "type": "string" }, "content": { "type": "string", "description": "Isi Markdown" }, "links": { "type": "array", "items": { "type": "string" } }, "tags": { "type": "array", "items": { "type": "string" } }, "append": { "type": "boolean" } }, "required": ["title", "content"] }),
+        },
+        ToolDef {
+            name: "note_search",
+            risk: "meta",
+            description: "Cari di seluruh vault Obsidian (percakapan lama, memori, sumber web, berkas, pengetahuan) untuk mengingat apa yang sudah dibahas sebelum menjawab dari nol. Hasil berisi path catatan; baca isinya dengan read_file.".into(),
+            schema: json!({ "type": "object", "properties": { "query": { "type": "string" }, "limit": { "type": "integer" } }, "required": ["query"] }),
+        },
+        ToolDef {
+            name: "graph_query",
+            risk: "meta",
+            description: "Jelajahi graf pengetahuan: nama konsep/catatan → catatan yang terhubung lewat tautan [[wiki]].".into(),
+            schema: json!({ "type": "object", "properties": { "question": { "type": "string" } }, "required": ["question"] }),
         },
         ToolDef {
             name: "read_file",
@@ -187,6 +206,9 @@ pub async fn run(name: &str, a: &Value, ctx: &mut ToolCtx) -> Result<ToolOut, St
         "update_tasks" => update_tasks(a),
         "memory_save" => memory_save(a, ctx),
         "memory_read" => memory_read(a, ctx),
+        "note_save" => note_save(a, ctx),
+        "note_search" => note_search(a, ctx),
+        "graph_query" => graph_query(a, ctx),
         other => Err(format!("Tool \"{other}\" tidak ada.")),
     }
 }
@@ -642,6 +664,32 @@ fn memory_read(a: &Value, ctx: &ToolCtx) -> Result<ToolOut, String> {
             ok(std::fs::read_to_string(f).unwrap_or_else(|_| "(topik belum ada)".into()))
         }
     }
+}
+
+fn vault_of(ctx: &ToolCtx) -> Result<PathBuf, String> {
+    ctx.vault_dir.clone().ok_or_else(|| "Vault belum siap.".to_string())
+}
+
+fn note_save(a: &Value, ctx: &ToolCtx) -> Result<ToolOut, String> {
+    let v = vault_of(ctx)?;
+    let strs = |k: &str| -> Vec<String> { a[k].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect() };
+    let (rel, created) = crate::vault::save_note(&v, a["title"].as_str().unwrap_or(""), a["content"].as_str().unwrap_or(""), &strs("links"), &strs("tags"), a["append"].as_bool() == Some(true))?;
+    ok(format!("{}: {rel}", if created { "Catatan baru" } else { "Catatan diperbarui" }))
+}
+
+fn note_search(a: &Value, ctx: &ToolCtx) -> Result<ToolOut, String> {
+    let v = vault_of(ctx)?;
+    let limit = (a["limit"].as_u64().unwrap_or(8) as usize).min(15);
+    let r = crate::vault::search_notes(&v, a["query"].as_str().unwrap_or(""), limit);
+    if r.is_empty() {
+        return ok("Tidak ada catatan yang cocok.");
+    }
+    ok(r.iter().enumerate().map(|(i, x)| format!("{}. {}  [{}]\n   …{}…", i + 1, x["title"].as_str().unwrap_or(""), x["rel"].as_str().unwrap_or(""), x["snippet"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n"))
+}
+
+fn graph_query(a: &Value, ctx: &ToolCtx) -> Result<ToolOut, String> {
+    let v = vault_of(ctx)?;
+    ok(crate::vault::neighbors_text(&v, a["question"].as_str().unwrap_or("")))
 }
 
 /// Ringkasan memori bersama untuk prompt sistem.

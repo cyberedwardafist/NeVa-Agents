@@ -273,6 +273,7 @@ async fn execute(app: AppState, run: Arc<Run>, mut chat: Value, model: Value, mo
     };
 
     let _ = save(&chats_dir, &mut chat);
+    crate::server::vault_sync(&app, &chat);
     run.set_state("finished");
     run.push(json!({ "type": "done", "outcome": outcome, "error": error }));
 

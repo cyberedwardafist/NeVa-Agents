@@ -27,7 +27,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use crate::config::Store;
 use crate::error::{json_error, ApiError};
 use crate::home::{self, resolve, s};
-use crate::{engine, fsbrowse, hf, jobs, models, registry, runs, storage, store, updater};
+use crate::{engine, fsbrowse, hf, jobs, models, registry, runs, storage, store, updater, vault};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MASK: &str = "••••••••";
@@ -396,6 +396,7 @@ async fn setup_storage(State(st): State<AppState>, body: Bytes) -> Res {
     let loc = storage::first_setup(&input, &cur)?;
     st.store.activate(loc.clone());
     st.store.persist_token();
+    vault_init(&st);
     Ok(Json(json!({ "ok": true, "storage": storage::describe(&loc) })))
 }
 
@@ -677,11 +678,15 @@ async fn chat_patch(State(st): State<AppState>, Path(id): Path<String>, body: By
         }
     }
     store::save(&dir, &mut c)?;
+    vault_sync(&st, &c);
     Ok(Json(c))
 }
 
 async fn chat_delete(State(st): State<AppState>, Path(id): Path<String>) -> Res {
     st.runs.stop(&id);
+    if let Some(v) = st.store.dir("vault") {
+        vault::remove_chat(&v, &id);
+    }
     let ok = store::delete_chat(&chats_dir(&st)?, &id);
     Ok(Json(json!({ "ok": ok })))
 }
@@ -1031,6 +1036,137 @@ async fn engines_detect(State(st): State<AppState>) -> Res {
     })))
 }
 
+// ---------------------------------------------------------------- vault Obsidian
+
+/// Tulis ulang catatan percakapan di vault (dipanggil setelah percakapan berubah).
+pub fn vault_sync(st: &AppState, chat: &Value) {
+    if let Some(v) = st.store.dir("vault") {
+        let md = st.store.dir("models");
+        let _ = vault::sync_chat(&v, md.as_deref(), chat);
+    }
+}
+
+pub fn vault_init(st: &AppState) {
+    if let Some(v) = st.store.dir("vault") {
+        vault::init_vault(&v);
+    }
+}
+
+fn vault_dir(st: &AppState) -> Result<PathBuf, ApiError> {
+    st.store.dir("vault").ok_or_else(|| ApiError::bad("Pilih lokasi penyimpanan dulu."))
+}
+
+fn obsidian_installed() -> bool {
+    if cfg!(windows) {
+        let la = std::env::var("LOCALAPPDATA").unwrap_or_default();
+        return FsPath::new(&la).join("Obsidian").join("Obsidian.exe").exists();
+    }
+    if cfg!(target_os = "macos") {
+        return FsPath::new("/Applications/Obsidian.app").exists();
+    }
+    engine::which_on_path("obsidian").is_some()
+}
+
+async fn vault_status(State(st): State<AppState>) -> Res {
+    let v = vault_dir(&st)?;
+    let settings = st.store.load_settings();
+    let n = tokio::task::spawn_blocking({
+        let v = v.clone();
+        move || vault::count_notes(&v)
+    })
+    .await?;
+    Ok(Json(json!({
+        "path": s(&v), "notes": n, "obsidian": obsidian_installed(),
+        "graphify": { "installed": false, "building": false, "hasGraph": false, "builtAt": null, "error": null },
+        "auto": settings["vault"]["autoGraphify"].as_bool().unwrap_or(false),
+        "mode": settings["vault"]["graphifyMode"].as_str().unwrap_or("llm"),
+        "types": vault::type_map(),
+    })))
+}
+
+async fn vault_graph(State(st): State<AppState>) -> Res {
+    let v = vault_dir(&st)?;
+    let mut g = tokio::task::spawn_blocking({
+        let v = v.clone();
+        move || vault::build_graph(&v)
+    })
+    .await?;
+    g["vault"] = json!(s(&v));
+    g["types"] = vault::type_map();
+    Ok(Json(g))
+}
+
+async fn vault_note(State(st): State<AppState>, Query(q): Query<HashMap<String, String>>) -> Res {
+    let v = vault_dir(&st)?;
+    Ok(Json(vault::read_note(&v, q.get("rel").map(String::as_str).unwrap_or(""))?))
+}
+
+async fn vault_search(State(st): State<AppState>, Query(q): Query<HashMap<String, String>>) -> Res {
+    let v = vault_dir(&st)?;
+    let needle = q.get("q").cloned().unwrap_or_default();
+    let r = tokio::task::spawn_blocking(move || vault::search_notes(&v, &needle, 15)).await?;
+    Ok(Json(Value::Array(r)))
+}
+
+async fn vault_open_obsidian(State(st): State<AppState>, body: Bytes) -> Res {
+    let v = vault_dir(&st)?;
+    let rel = parse(&body)["rel"].as_str().unwrap_or("").to_string();
+    let abs = if rel.is_empty() { v.clone() } else { resolve(v.join(&rel)) };
+    if !storage::inside(&abs, &v) {
+        return Err(ApiError::bad("Di luar vault."));
+    }
+    open_target(format!("obsidian://open?path={}", hf::pct_encode(&s(&abs)))).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn vault_sync_all(State(st): State<AppState>) -> Res {
+    let dir = chats_dir(&st)?;
+    vault_init(&st);
+    let mut n = 0;
+    for m in store::list_chats(&dir) {
+        if let Some(c) = store::get_chat(&dir, m["id"].as_str().unwrap_or("")) {
+            vault_sync(&st, &c);
+            n += 1;
+        }
+    }
+    Ok(Json(json!({ "chats": n })))
+}
+
+async fn vault_settings(State(st): State<AppState>, body: Bytes) -> Res {
+    let b = parse(&body);
+    let mut patch = serde_json::Map::new();
+    if let Some(v) = b.get("autoGraphify") {
+        patch.insert("autoGraphify".into(), json!(v.as_bool().unwrap_or(false)));
+    }
+    if let Some(m) = b["graphifyMode"].as_str().filter(|m| !m.is_empty()) {
+        if m != "llm" && m != "kode" {
+            return Err(ApiError::bad("Mode tidak valid."));
+        }
+        patch.insert("graphifyMode".into(), json!(m));
+    }
+    if let Some(p) = b.get("graphifyPath") {
+        patch.insert("graphifyPath".into(), json!(p.as_str().unwrap_or("")));
+    }
+    st.store.save_settings(&json!({ "vault": Value::Object(patch) }))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn graphify_status() -> Res {
+    Ok(Json(json!({ "installed": false, "building": false, "hasGraph": false, "builtAt": null, "error": null })))
+}
+
+async fn graphify_log() -> Res {
+    Ok(Json(json!({ "lines": [] })))
+}
+
+async fn graphify_unavailable() -> Res {
+    Err(ApiError::bad("graphify (graf konsep berbasis Python) belum tersedia di versi Rust. Graf tautan Obsidian tetap berfungsi."))
+}
+
+async fn graphify_cancel() -> Res {
+    Ok(Json(json!({ "ok": false })))
+}
+
 // ---------------------------------------------------------------- start
 
 pub async fn start() -> io::Result<Running> {
@@ -1053,6 +1189,7 @@ pub async fn start() -> io::Result<Running> {
     let (bus, _) = broadcast::channel::<(String, Value)>(256);
     let st = AppState(Arc::new(Inner { store: Store::new(), port, llama: engine::Llama::new(bus.clone()), runs: runs::Runs::default(), jobs: jobs::Jobs::default(), bus }));
     jobs::restore(&st);
+    vault_init(&st);
     let token = st.store.token();
 
     let app = Router::new()
@@ -1082,6 +1219,18 @@ pub async fn start() -> io::Result<Running> {
         .route("/api/models/:id/load", post(models_load))
         .route("/api/engine/unload", post(engine_unload))
         .route("/api/open-models-dir", post(open_models_dir))
+        .route("/api/vault/status", get(vault_status))
+        .route("/api/vault/graph", get(vault_graph))
+        .route("/api/vault/note", get(vault_note))
+        .route("/api/vault/search", get(vault_search))
+        .route("/api/vault/open-obsidian", post(vault_open_obsidian))
+        .route("/api/vault/sync-all", post(vault_sync_all))
+        .route("/api/vault/settings", put(vault_settings))
+        .route("/api/graphify/status", get(graphify_status))
+        .route("/api/graphify/log", get(graphify_log))
+        .route("/api/graphify/install", post(graphify_unavailable))
+        .route("/api/graphify/build", post(graphify_unavailable))
+        .route("/api/graphify/cancel", post(graphify_cancel))
         .route("/api/jobs", get(jobs_list))
         .route("/api/jobs/:id/:act", post(job_action))
         .route("/api/models/inspect", post(models_inspect))

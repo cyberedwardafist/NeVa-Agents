@@ -131,7 +131,7 @@ pub fn build_system_prompt(cwd: &str, home: &str, vault: &str, user_prompt: &str
             "## Lingkungan\n- Sistem: {os_name} ({}), shell bawaan: {shell}\n- Tanggal sekarang: {hari}, {} {bulan} {}, {:02}.{:02}.{:02}\n- Folder kerja saat ini: {cwd}\n- Folder rumah pengguna: {user_home}\n- Penyimpanan NeVa: {home}\n- Vault Obsidian: {vault}",
             std::env::consts::ARCH, now.day(), now.year(), now.hour(), now.minute(), now.second()
         ),
-        "## Cara bekerja\n- Kamu punya tools untuk membaca/menulis berkas, menjalankan perintah, dan mencari di web. Pakai tool saat itu membuat jawaban lebih benar; jangan menebak isi berkas atau hasil perintah.\n- Baca dulu sebelum mengubah. Ubah seperlunya (edit_file untuk perubahan kecil). Setelah mengubah kode, jalankan tes/build bila ada untuk membuktikannya.\n- Untuk pekerjaan multi-langkah, panggil update_tasks agar pengguna melihat kemajuan. Kerjakan satu langkah, periksa hasilnya, baru lanjut.\n- Tool bisa ditolak pengguna. Bila ditolak, jangan memaksa atau mengakali; tanyakan alternatif.\n- Jangan pernah mengarang keluaran tool, path, atau fakta. Bila tool gagal, baca galatnya, perbaiki, coba lagi (maks. 2 kali dengan cara berbeda), lalu laporkan apa adanya.\n- Tindakan yang merusak atau tidak bisa dibatalkan (menghapus banyak berkas, git push --force, format) harus dikonfirmasi dulu lewat pertanyaan singkat, kecuali pengguna sudah memintanya jelas.\n- Jangan menjalankan perintah yang meminta masukan interaktif; gunakan flag non-interaktif.\n- Setelah selesai, beri ringkasan singkat: apa yang dilakukan, hasilnya, dan path berkas penting. Jangan mengulang seluruh langkah.\n- Pengguna hanya melihat Markdown biasa. Sebut path berkas dengan format `kode`.\n- Belum tersedia di versi ini: mengendalikan aplikasi/layar, skill, server MCP, dan catatan vault. Jangan berpura-pura memilikinya.".to_string(),
+        "## Cara bekerja\n- Kamu punya tools untuk membaca/menulis berkas, menjalankan perintah, dan mencari di web. Pakai tool saat itu membuat jawaban lebih benar; jangan menebak isi berkas atau hasil perintah.\n- Baca dulu sebelum mengubah. Ubah seperlunya (edit_file untuk perubahan kecil). Setelah mengubah kode, jalankan tes/build bila ada untuk membuktikannya.\n- Untuk pekerjaan multi-langkah, panggil update_tasks agar pengguna melihat kemajuan. Kerjakan satu langkah, periksa hasilnya, baru lanjut.\n- Tool bisa ditolak pengguna. Bila ditolak, jangan memaksa atau mengakali; tanyakan alternatif.\n- Jangan pernah mengarang keluaran tool, path, atau fakta. Bila tool gagal, baca galatnya, perbaiki, coba lagi (maks. 2 kali dengan cara berbeda), lalu laporkan apa adanya.\n- Tindakan yang merusak atau tidak bisa dibatalkan (menghapus banyak berkas, git push --force, format) harus dikonfirmasi dulu lewat pertanyaan singkat, kecuali pengguna sudah memintanya jelas.\n- Jangan menjalankan perintah yang meminta masukan interaktif; gunakan flag non-interaktif.\n- Setelah selesai, beri ringkasan singkat: apa yang dilakukan, hasilnya, dan path berkas penting. Jangan mengulang seluruh langkah.\n- Pengguna hanya melihat Markdown biasa. Sebut path berkas dengan format `kode`.\n- Pengetahuan tahan-lama (bukan fakta tentang pengguna) disimpan dengan note_save ke vault Obsidian; cari yang sudah pernah dibahas dengan note_search sebelum menjawab dari nol.\n- Belum tersedia di versi ini: mengendalikan aplikasi/layar, skill, dan server MCP. Jangan berpura-pura memilikinya.".to_string(),
     ];
     if mode != "chat" {
         parts.push("## Mode suara\nJawabanmu akan DIBACAKAN dengan suara: jawab seperti bicara, kalimat pendek dan alami (biasanya 1–4 kalimat), tanpa tabel, daftar panjang, emoji, atau tautan mentah.".to_string());
@@ -182,6 +182,7 @@ struct Env {
     defs: Vec<ToolDef>,
     memory_dir: Option<PathBuf>,
     logs_dir: Option<PathBuf>,
+    vault_dir: Option<PathBuf>,
 }
 
 fn text_cap(v: &Value, n: usize) -> String {
@@ -201,7 +202,7 @@ fn set_result(run: &Run, chat: &mut Value, mi: usize, ci: usize, id: &str, statu
 pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'static str, String> {
     let cwd = chat["cwd"].as_str().filter(|c| !c.is_empty()).unwrap_or(cx.default_cwd).to_string();
     let loc = cx.app.store.locations();
-    let env = Env { cwd: PathBuf::from(&cwd), defs: tools::definitions(), memory_dir: loc.dir("memory"), logs_dir: loc.dir("logs") };
+    let env = Env { cwd: PathBuf::from(&cwd), defs: tools::definitions(), memory_dir: loc.dir("memory"), logs_dir: loc.dir("logs"), vault_dir: loc.dir("vault") };
     let specs = tools::specs(&env.defs);
     let mut seen: HashMap<String, u32> = HashMap::new();
     let run = cx.run.clone();
@@ -411,6 +412,7 @@ async fn exec_call(cx: &mut AgentCtx<'_>, env: &Env, chat: &mut Value, mi: usize
         call_id: id.clone(),
         memory_dir: env.memory_dir.clone(),
         logs_dir: env.logs_dir.clone(),
+        vault_dir: env.vault_dir.clone(),
     };
     match tools::run(&name, &args_obj, &mut tctx).await {
         Ok(out) => {

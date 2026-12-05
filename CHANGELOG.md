@@ -2,6 +2,7 @@
 
 ## 2.0.0 (dalam pengerjaan)
 - Penulisan ulang ke Rust (axum + WebView2 lewat tao/wry), menggantikan Node + Electron.
+- Fase 5a: vault Obsidian (catatan otomatis, graf tautan, pencarian) dan tools note_save/note_search/graph_query.
 - Fase 4a: agen dengan tools (berkas, perintah, web), izin dan persetujuan.
 - Data selalu di folder `data` samping aplikasi (tidak lagi memakai ~/NeVaAgents di drive C secara otomatis).
 - Fase 3b: unduhan Hugging Face dengan jeda/lanjut, job + progres, impor lokal salin/pindah, pemasang llama.cpp.

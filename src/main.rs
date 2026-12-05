@@ -21,6 +21,7 @@ mod jobs;
 mod server;
 mod storage;
 mod updater;
+mod vault;
 mod window;
 
 fn main() {
