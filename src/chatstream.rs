@@ -111,7 +111,7 @@ pub fn describe_http_error(status: u16, text: &str, host: &str) -> String {
     if detail.is_empty() { msg } else { format!("{msg} Detail: {detail}") }
 }
 
-async fn wait_abort(rx: &mut watch::Receiver<bool>) {
+pub async fn wait_abort(rx: &mut watch::Receiver<bool>) {
     loop {
         if *rx.borrow() {
             return;

@@ -10,7 +10,8 @@ Rute yang belum dipindah membalas `501 {"code":"NOT_PORTED"}`.
 | 2a | Penyimpanan chat, daftar/cari/ubah/hapus chat, manajer run + SSE dengan replay, loop jawaban streaming (tanpa tools), pemisah `<think>` | `store.js`, `agent/runs.js`, `agent/loop.js` (sebagian), `agent/prompt.js` (ringkas) | **ditulis, belum dikompilasi** |
 | 2b | Rencana & pemindahan lokasi (`/api/storage/plan`, `/apply`) | `storage.js` | belum |
 | 3a | Registry model, impor berkas .gguf lokal (dipakai di tempat), pengelola llama-server (cari mesin terbundel/terpasang/PATH, muat, ganti, bongkar), klien stream OpenAI-compatible, model API & Ollama-bawaan (tanpa gerbang keamanan) | `models/registry.js`, `models/local.js`, `engine/llama.js`, `engine/stream.js` | **ditulis, belum dikompilasi** |
-| 3b | Hugging Face + pengunduh (jeda/lanjut), job SSE, pemasang llama.cpp/Ollama, impor mode salin, Ollama untuk model berkas | `models/hf.js`, `downloader.js`, `installer.js`, `engine/runtime.js`, `engine/ollama.js` | belum |
+| 3b | Hugging Face (tautan/repo/varian), pengunduh satu koneksi yang bisa dijeda/dilanjutkan (Range + .part), verifikasi SHA256 + header GGUF, job + progres lewat SSE, impor lokal mode salin/pindah/pakai-di-tempat, pemasang llama.cpp (CPU/Vulkan/CUDA) | `models/hf.js`, `downloader.js`, `installer.js`, `engine/runtime.js` | **ditulis, belum dikompilasi** |
+| 3c | Ollama (pasang, impor model berkas, daftar model), unduhan multi-segmen 4 koneksi | `engine/ollama.js`, `downloader.js` | belum |
 | 4 | Agen: loop, prompt, izin, alat (fs, shell, web, komputer, pengetahuan) | `agent/*`, `tools/*` | belum |
 | 5 | Vault Obsidian + graf + graphify | `vault/*` | belum |
 | 6 | MCP (klien stdio/HTTP), skill GitHub, konektor/katalog, **pemindai keamanan** | `mcp/*`, `skills/*`, `connectors/*`, `catalog.js`, `apps.js`, `safety.js` | belum |

@@ -29,6 +29,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 sha2 = "0.10"
 regex = "1"
 tokio-stream = { version = "0.1", features = ["sync"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [target.'cfg(windows)'.build-dependencies]

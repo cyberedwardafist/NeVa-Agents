@@ -40,7 +40,7 @@ pub struct Llama {
     bus: Bus,
 }
 
-fn walk_find(dir: &Path, name: &str, depth: u32) -> Option<PathBuf> {
+pub fn walk_find(dir: &Path, name: &str, depth: u32) -> Option<PathBuf> {
     if depth > 5 {
         return None;
     }
@@ -58,7 +58,7 @@ fn walk_find(dir: &Path, name: &str, depth: u32) -> Option<PathBuf> {
     subdirs.into_iter().find_map(|d| walk_find(&d, name, depth + 1))
 }
 
-fn which_on_path(name: &str) -> Option<PathBuf> {
+pub fn which_on_path(name: &str) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
     std::env::split_paths(&paths).map(|p| p.join(name)).find(|f| f.is_file())
 }

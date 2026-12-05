@@ -27,7 +27,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use crate::config::Store;
 use crate::error::{json_error, ApiError};
 use crate::home::{self, resolve, s};
-use crate::{engine, fsbrowse, models, registry, runs, storage, store, updater};
+use crate::{engine, fsbrowse, hf, jobs, models, registry, runs, storage, store, updater};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MASK: &str = "••••••••";
@@ -51,6 +51,7 @@ pub struct Inner {
     pub port: u16,
     pub llama: engine::Llama,
     pub runs: runs::Runs,
+    pub jobs: jobs::Jobs,
     /// Kanal SSE global (job, engine, ...): (nama kejadian, data).
     pub bus: engine::Bus,
 }
@@ -324,7 +325,7 @@ async fn state(State(st): State<AppState>) -> Res {
         "storage": storage_v,
         "vault": { "path": loc.dir("vault").map(|p| s(&p)) },
         "models": models,
-        "jobs": [],
+        "jobs": st.jobs.list(),
         "engine": eng,
         "skills": [],
         "mcp": [],
@@ -764,6 +765,34 @@ async fn models_inspect_local(State(st): State<AppState>, body: Bytes) -> Res {
     Ok(Json(info))
 }
 
+fn cont_of(st: &AppState, b: &Value) -> Option<(String, String)> {
+    let cid = b["continuation"]["chatId"].as_str()?;
+    let dir = st.store.dir("chats")?;
+    store::get_chat(&dir, cid)?;
+    Some((cid.to_string(), b["continuation"]["text"].as_str().unwrap_or("").to_string()))
+}
+
+fn set_pending(st: &AppState, cont: &Option<(String, String)>, job: &Value) {
+    if let (Some((cid, text)), Some(dir)) = (cont, st.store.dir("chats")) {
+        if let Some(mut c) = store::get_chat(&dir, cid) {
+            c["pending"] = json!({ "text": text, "jobId": job["id"], "ts": store::now_ms() });
+            let _ = store::save(&dir, &mut c);
+        }
+    }
+}
+
+fn base_name(p: &str) -> String {
+    FsPath::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn duplicate_of(mdir: &FsPath, names: &[String], repo: Option<&str>) -> Option<Value> {
+    registry::list(mdir).into_iter().find(|m| {
+        m["source"].as_str() == Some("local")
+            && (repo.is_none() || m["repo"].as_str() == repo)
+            && m["files"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|f| names.contains(&base_name(f)))
+    })
+}
+
 async fn models_import_local(State(st): State<AppState>, body: Bytes) -> Res {
     let b = parse(&body);
     let mdir = models_dir(&st)?;
@@ -773,47 +802,87 @@ async fn models_import_local(State(st): State<AppState>, body: Bytes) -> Res {
         return Err(ApiError::bad(format!("Pecahan model tidak lengkap, kurang: {}", miss.join(", "))));
     }
     if b["via"].as_str() == Some("ollama") {
-        return Err(ApiError::bad("Impor lewat Ollama belum didukung di versi Rust (fase 3). Pakai mesin llama.cpp."));
+        return Err(ApiError::bad("Impor lewat Ollama belum didukung di versi Rust. Pakai mesin llama.cpp."));
     }
-    let base = |p: &str| FsPath::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let part_names: Vec<String> = info["parts"].as_array().into_iter().flatten().filter_map(|p| p["path"].as_str()).map(|p| base(p)).collect();
+    let names: Vec<String> = info["parts"].as_array().into_iter().flatten().filter_map(|p| p["path"].as_str()).map(base_name).collect();
     if b["force"].as_bool() != Some(true) {
-        if let Some(dup) = registry::list(&mdir).into_iter().find(|m| {
-            m["source"].as_str() == Some("local")
-                && m["files"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|f| part_names.contains(&base(f)))
-        }) {
+        if let Some(dup) = duplicate_of(&mdir, &names, None) {
             return Err(ApiError::bad(format!("Model dengan berkas yang sama sudah terpasang sebagai \"{}\".", dup["name"].as_str().unwrap_or(""))).with_code("DUPLICATE"));
         }
     }
-    // FASE 2: berkas selalu dipakai di tempat (link); menyalin ke folder model menyusul bersama pengunduh (fase 3).
-    let files: Vec<Value> = info["parts"].as_array().into_iter().flatten().filter_map(|p| p["path"].as_str()).map(|p| json!(p)).collect();
-    let name = b["name"].as_str().map(str::trim).filter(|n| !n.is_empty()).or_else(|| info["name"].as_str()).unwrap_or("model").to_string();
-    let total = info["size"].as_u64().unwrap_or(0);
-    let mut entry = json!({
-        "name": name, "source": "local", "repo": null, "quant": info["quant"], "files": files, "mmproj": null,
-        "linked": true, "localSource": true, "size": total,
-        "ctx": b["ctx"].as_u64().unwrap_or(8192), "gpuLayers": b["gpuLayers"].as_i64(),
-    });
-    if b["via"].as_str() == Some("llama.cpp") {
-        entry["via"] = json!("llama.cpp");
+    let mode = match b["mode"].as_str() {
+        Some(m @ ("link" | "copy" | "move")) => m.to_string(),
+        _ => "copy".to_string(),
+    };
+    let cont = cont_of(&st, &b);
+    let job = jobs::create_local_job(
+        &st,
+        &info,
+        jobs::LocalOpts {
+            name: opt_str(&b["name"]),
+            mode,
+            ctx: b["ctx"].as_u64(),
+            gpu_layers: b["gpuLayers"].as_i64(),
+            make_active: b["makeActive"].as_bool() != Some(false),
+            continuation: cont.clone(),
+        },
+    )?;
+    set_pending(&st, &cont, &job);
+    Ok(Json(job))
+}
+
+async fn models_inspect(State(st): State<AppState>, body: Bytes) -> Res {
+    let b = parse(&body);
+    let token = st.store.load_settings()["hfToken"].as_str().unwrap_or("").to_string();
+    let plan = hf::plan_from_input(b["input"].as_str().unwrap_or(""), &token, b["quant"].as_str()).await?;
+    let free = st.store.dir("models").and_then(|d| storage::disk_free(&d));
+    let variants: Vec<Value> = plan.variants.iter().map(|v| hf::variant_json(v, plan.repo.as_deref())).collect();
+    Ok(Json(json!({
+        "source": plan.source, "repo": plan.repo, "rev": plan.rev, "needsPick": plan.needs_pick, "freeBytes": free,
+        "variants": variants, "chosenKey": plan.chosen.as_ref().map(|c| c.key.clone()), "hasMmproj": !plan.mmproj.is_empty(),
+    })))
+}
+
+async fn models_install(State(st): State<AppState>, body: Bytes) -> Res {
+    let b = parse(&body);
+    let mdir = models_dir(&st)?;
+    let token = st.store.load_settings()["hfToken"].as_str().unwrap_or("").to_string();
+    let plan = hf::plan_from_input(b["input"].as_str().unwrap_or(""), &token, None).await?;
+    let v = plan
+        .variants
+        .iter()
+        .find(|x| Some(x.key.as_str()) == b["variantKey"].as_str())
+        .cloned()
+        .or_else(|| plan.chosen.clone())
+        .ok_or_else(|| ApiError::bad("Pilih salah satu varian/kuantisasi dulu."))?;
+    if !v.complete {
+        return Err(ApiError::bad("Berkas pecahan model tidak lengkap di repo ini."));
     }
-    let model = registry::add(&mdir, entry)?;
-    let id = model["id"].as_str().unwrap_or("").to_string();
-    if b["makeActive"].as_bool() != Some(false) {
-        st.store.save_settings(&json!({ "activeModel": id }))?;
+    if b["via"].as_str() == Some("ollama") {
+        return Err(ApiError::bad("Pemasangan lewat Ollama belum didukung di versi Rust. Pakai mesin llama.cpp."));
     }
-    let job = json!({
-        "id": store::uid("j_"), "kind": "model", "name": name, "repo": null, "quant": info["quant"],
-        "files": files.iter().map(|f| json!({ "name": base(f.as_str().unwrap_or("")), "src": f, "size": 0, "done": 0 })).collect::<Vec<_>>(),
-        "local": { "mode": "link" }, "total": total, "done": total, "speed": 0, "eta": null,
-        "stages": ["verifikasi", "siapkan", "muat", "siap"], "stage": "siap", "state": "done",
-        "error": null, "note": "Berkas dipakai di tempat.", "modelId": id, "createdAt": store::now_ms(),
-    });
-    let _ = st.bus.send(("job".into(), job.clone()));
-    if let Some(cid) = b["continuation"]["chatId"].as_str() {
-        let text = opt_str(&b["continuation"]["text"]);
-        let _ = runs::start_run(&st, cid, runs::StartArgs { text, model_id: Some(id.clone()), ..Default::default() });
+    let names: Vec<String> = v.files.iter().map(|f| base_name(&f.path)).collect();
+    if b["force"].as_bool() != Some(true) {
+        if let Some(dup) = duplicate_of(&mdir, &names, plan.repo.as_deref()) {
+            return Err(ApiError::bad(format!("Model ini sudah terpasang sebagai \"{}\".", dup["name"].as_str().unwrap_or(""))).with_code("DUPLICATE"));
+        }
     }
+    let cont = cont_of(&st, &b);
+    let mmproj = if b["withMmproj"].as_bool() == Some(true) { plan.mmproj.first().cloned() } else { None };
+    let job = jobs::create_model_job(
+        &st,
+        &v,
+        jobs::ModelOpts {
+            name: opt_str(&b["name"]),
+            repo: plan.repo.clone(),
+            ctx: b["ctx"].as_u64(),
+            gpu_layers: b["gpuLayers"].as_i64(),
+            make_active: b["makeActive"].as_bool() != Some(false),
+            mmproj,
+            continuation: cont.clone(),
+        },
+    )?;
+    set_pending(&st, &cont, &job);
     Ok(Json(job))
 }
 
@@ -891,12 +960,72 @@ async fn open_models_dir(State(st): State<AppState>, body: Bytes) -> Res {
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn jobs_list() -> Res {
-    Ok(Json(json!([])))
+async fn jobs_list(State(st): State<AppState>) -> Res {
+    Ok(Json(Value::Array(st.jobs.list())))
 }
 
-async fn job_action() -> Res {
-    Ok(Json(json!({ "ok": true })))
+async fn job_action(State(st): State<AppState>, Path((id, act)): Path<(String, String)>, body: Bytes) -> Res {
+    let b = parse(&body);
+    let ok = match act.as_str() {
+        "pause" => jobs::pause(&st, &id),
+        "resume" => jobs::resume(&st, &id),
+        "dismiss" => jobs::dismiss(&st, &id),
+        "cancel" => match jobs::cancel(&st, &id, b["removeFiles"].as_bool() != Some(false)) {
+            Some(j) => {
+                if let (Some(cid), Some(dir)) = (j["continuation"]["chatId"].as_str(), st.store.dir("chats")) {
+                    if let Some(mut c) = store::get_chat(&dir, cid) {
+                        if c["pending"]["jobId"] == j["id"] {
+                            c["pending"] = Value::Null;
+                            let _ = store::save(&dir, &mut c);
+                        }
+                    }
+                }
+                true
+            }
+            None => false,
+        },
+        _ => return Err(not_found("Aksi tidak dikenal.")),
+    };
+    Ok(Json(json!({ "ok": ok })))
+}
+
+async fn engine_install(State(st): State<AppState>, body: Bytes) -> Res {
+    let which = parse(&body)["engine"].as_str().unwrap_or("llama").to_string();
+    if which != "llama" && which != "ollama" {
+        return Err(ApiError::bad("Mesin tidak dikenal."));
+    }
+    Ok(Json(jobs::create_engine_job(&st, &which)?))
+}
+
+async fn probe_json(client: &reqwest::Client, url: &str, bearer: &str) -> Option<Value> {
+    let mut rb = client.get(url).timeout(Duration::from_millis(1500));
+    if !bearer.is_empty() {
+        rb = rb.bearer_auth(bearer);
+    }
+    let r = rb.send().await.ok()?;
+    if !r.status().is_success() {
+        return None;
+    }
+    Some(r.json::<Value>().await.unwrap_or_else(|_| json!({})))
+}
+
+async fn engines_detect(State(st): State<AppState>) -> Res {
+    let settings = st.store.load_settings();
+    let e = &settings["engine"];
+    let ollama_url = e["ollamaUrl"].as_str().unwrap_or("http://127.0.0.1:11434").trim_end_matches('/').to_string();
+    let oa_url = e["openaiUrl"].as_str().filter(|u| !u.is_empty()).unwrap_or("http://127.0.0.1:1234/v1").trim_end_matches('/').to_string();
+    let key = e["openaiKey"].as_str().unwrap_or("").to_string();
+    let client = reqwest::Client::new();
+    let (tags, oa) = tokio::join!(probe_json(&client, &format!("{ollama_url}/api/tags"), ""), probe_json(&client, &format!("{oa_url}/models"), &key));
+    let loc = st.store.locations();
+    let bin = engine::find_binary(&settings, &loc.app_root, loc.dir("engine").as_deref());
+    Ok(Json(json!({
+        "llama": { "binary": bin.as_ref().map(|b| s(b)) },
+        "ollama": { "running": tags.is_some(), "models": tags.as_ref().and_then(|t| t["models"].as_array().map(|a| a.len())).unwrap_or(0),
+                    "cli": false, "managed": false, "started": false, "tag": null, "url": ollama_url },
+        "openai": { "url": oa_url, "reachable": oa.is_some(), "models": oa.as_ref().and_then(|t| t["data"].as_array().map(|a| a.len())).unwrap_or(0),
+                    "configured": e["openaiUrl"].as_str().map(|u| !u.is_empty()).unwrap_or(false) },
+    })))
 }
 
 // ---------------------------------------------------------------- start
@@ -919,7 +1048,8 @@ pub async fn start() -> io::Result<Running> {
     };
 
     let (bus, _) = broadcast::channel::<(String, Value)>(256);
-    let st = AppState(Arc::new(Inner { store: Store::new(), port, llama: engine::Llama::new(bus.clone()), runs: runs::Runs::default(), bus }));
+    let st = AppState(Arc::new(Inner { store: Store::new(), port, llama: engine::Llama::new(bus.clone()), runs: runs::Runs::default(), jobs: jobs::Jobs::default(), bus }));
+    jobs::restore(&st);
     let token = st.store.token();
 
     let app = Router::new()
@@ -951,6 +1081,10 @@ pub async fn start() -> io::Result<Running> {
         .route("/api/open-models-dir", post(open_models_dir))
         .route("/api/jobs", get(jobs_list))
         .route("/api/jobs/:id/:act", post(job_action))
+        .route("/api/models/inspect", post(models_inspect))
+        .route("/api/models/install", post(models_install))
+        .route("/api/engine/install", post(engine_install))
+        .route("/api/engines/detect", get(engines_detect))
         .route("/api/update/check", get(update_check))
         .route("/api/update/apply", post(update_apply))
         .route("/api/memory", get(mem_list))
