@@ -38,7 +38,19 @@ jobs:
           Copy-Item target\release\neva-agents.exe stage\
           Copy-Item build\icon.png stage\
           # llama.cpp resmi: varian CPU (semua PC) + Vulkan (GPU NVIDIA/AMD/Intel). CUDA diunduh aplikasi bila perlu.
-          $rel = gh api repos/ggml-org/llama.cpp/releases/latest | ConvertFrom-Json
+          # Jangan pakai "releases/latest": tag itu bisa menunjuk rilis lain tanpa berkas Windows.
+          # Ambil rilis build resmi terbaru (tag bNNNN) yang punya aset CPU dan Vulkan untuk Windows.
+          $rels = gh api "repos/ggml-org/llama.cpp/releases?per_page=40" | ConvertFrom-Json
+          $rel = $rels | Where-Object {
+            -not $_.draft -and $_.tag_name -match '^b\d+$' -and
+            ($_.assets | Where-Object name -match '^llama-.*-bin-win-cpu-x64\.zip$') -and
+            ($_.assets | Where-Object name -match '^llama-.*-bin-win-vulkan-x64\.zip$')
+          } | Select-Object -First 1
+          if (-not $rel) {
+            Write-Host "Rilis yang dilihat:"; $rels | ForEach-Object { Write-Host " - $($_.tag_name)" }
+            Write-Error 'Tidak ada rilis llama.cpp (tag bNNNN) dengan aset win-cpu-x64 dan win-vulkan-x64.'; exit 1
+          }
+          Write-Host "Memakai llama.cpp $($rel.tag_name)"
           $rel.tag_name | Out-File stage\engine\llama.cpp.versi.txt -Encoding utf8
           function Get-Llama($name, $pattern, $dest) {
             $a = $rel.assets | Where-Object { $_.name -match $pattern } | Select-Object -First 1
