@@ -29,7 +29,8 @@ ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
 
 [Languages]
-Name: "indonesian"; MessagesFile: "compiler:Languages\Indonesian.isl"
+; Inno Setup tidak membawa terjemahan Indonesia secara resmi; wizard memakai bahasa Inggris,
+; aplikasinya sendiri berbahasa Indonesia.
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]

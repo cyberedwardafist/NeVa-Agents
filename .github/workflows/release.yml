@@ -72,8 +72,14 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$env:VERSION" "/DNumVersion=$env:NUMVER" installer\neva.iss
+          if ($LASTEXITCODE -ne 0) { Write-Error "Inno Setup gagal (kode $LASTEXITCODE)."; exit 1 }
           Compress-Archive -Path stage\* -DestinationPath "dist\NeVa-Agents-$env:VERSION-portable-win-x64.zip"
-          Get-ChildItem dist | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } | Out-File dist\SHA256SUMS.txt -Encoding ascii
+          # Hitung dulu semua checksum, baru tulis berkasnya (jangan membaca folder yang sedang ditulis).
+          $sums = Get-ChildItem dist -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          }
+          $sums | Out-File dist\SHA256SUMS.txt -Encoding ascii
+          Get-Content dist\SHA256SUMS.txt
 
       - name: Terbitkan rilis GitHub
         uses: softprops/action-gh-release@v2
