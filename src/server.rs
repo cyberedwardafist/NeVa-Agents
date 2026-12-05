@@ -1016,7 +1016,9 @@ async fn engines_detect(State(st): State<AppState>) -> Res {
     let oa_url = e["openaiUrl"].as_str().filter(|u| !u.is_empty()).unwrap_or("http://127.0.0.1:1234/v1").trim_end_matches('/').to_string();
     let key = e["openaiKey"].as_str().unwrap_or("").to_string();
     let client = reqwest::Client::new();
-    let (tags, oa) = tokio::join!(probe_json(&client, &format!("{ollama_url}/api/tags"), ""), probe_json(&client, &format!("{oa_url}/models"), &key));
+    let tags_url = format!("{ollama_url}/api/tags");
+    let oa_models_url = format!("{oa_url}/models");
+    let (tags, oa) = tokio::join!(probe_json(&client, &tags_url, ""), probe_json(&client, &oa_models_url, &key));
     let loc = st.store.locations();
     let bin = engine::find_binary(&settings, &loc.app_root, loc.dir("engine").as_deref());
     Ok(Json(json!({
