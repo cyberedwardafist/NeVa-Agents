@@ -254,20 +254,14 @@ pub fn resolve_locations() -> Locations {
         );
     }
 
-    if suggested.exists() {
+    // Bawaan: folder `data` di samping aplikasi (portabel — tidak ada yang keluar dari folder instalasi).
+    // Folder lama ~/NeVaAgents (versi Node) sengaja TIDAK dipakai otomatis supaya data tidak bocor ke drive C.
+    if can_write(&suggested) {
         let sg = suggested.clone();
         return build(&suggested, &BTreeMap::new(), Meta { source: "install", suggested: sg, ..Default::default() });
     }
-    if let Some(old) = dirs::home_dir().map(|h| h.join("NeVaAgents")) {
-        if old.exists() {
-            return build(
-                &old,
-                &BTreeMap::new(),
-                Meta { source: "legacy", legacy: Some((old.clone(), suggested.clone())), suggested, ..Default::default() },
-            );
-        }
-    }
 
+    // Folder aplikasi tidak bisa ditulis (mis. dipasang di Program Files): minta pengguna memilih lokasi.
     Locations {
         configured: false,
         root: None,
@@ -280,4 +274,15 @@ pub fn resolve_locations() -> Locations {
         suggested,
         pointer_file: None,
     }
+}
+
+/// Bisa membuat folder dan menulis di dalamnya?
+fn can_write(dir: &Path) -> bool {
+    if fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(format!(".neva-tes-{}", std::process::id()));
+    let ok = fs::write(&probe, b"ok").is_ok();
+    let _ = fs::remove_file(probe);
+    ok
 }
