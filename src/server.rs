@@ -15,7 +15,7 @@ use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use futures_util::StreamExt;
 use rust_embed::RustEmbed;
@@ -27,7 +27,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use crate::config::Store;
 use crate::error::{json_error, ApiError};
 use crate::home::{self, resolve, s};
-use crate::{engine, fsbrowse, hf, jobs, models, registry, runs, storage, store, updater, vault};
+use crate::{engine, fsbrowse, hf, jobs, mcp, models, registry, runs, safety, skills, storage, store, updater, vault};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MASK: &str = "••••••••";
@@ -52,6 +52,8 @@ pub struct Inner {
     pub llama: engine::Llama,
     pub runs: runs::Runs,
     pub jobs: jobs::Jobs,
+    pub mcp: mcp::Mcp,
+    pub skills: skills::Skills,
     /// Kanal SSE global (job, engine, ...): (nama kejadian, data).
     pub bus: engine::Bus,
 }
@@ -70,6 +72,7 @@ pub struct Running {
     pub url: String,
     pub port: u16,
     pub token: String,
+    pub app: AppState,
 }
 
 type Res = Result<Json<Value>, ApiError>;
@@ -327,8 +330,8 @@ async fn state(State(st): State<AppState>) -> Res {
         "models": models,
         "jobs": st.jobs.list(),
         "engine": eng,
-        "skills": [],
-        "mcp": [],
+        "skills": loc.dir("skills").map(|d| skills::list_skills(&d).into_iter().map(strip_dir).collect::<Vec<_>>()).unwrap_or_default(),
+        "mcp": loc.dir("mcp").map(|d| st.mcp.status(&d)).unwrap_or_default(),
         "runs": st.runs.active(),
     })))
 }
@@ -1167,6 +1170,127 @@ async fn graphify_cancel() -> Res {
     Ok(Json(json!({ "ok": false })))
 }
 
+// ---------------------------------------------------------------- MCP & skill
+
+/// Hentikan semua proses anak (llama-server, server MCP) — dipanggil saat aplikasi ditutup.
+pub async fn shutdown(app: &AppState) {
+    app.mcp.shutdown().await;
+    app.llama.stop().await;
+}
+
+fn mcp_dir(st: &AppState) -> Result<PathBuf, ApiError> {
+    st.store.dir("mcp").ok_or_else(|| ApiError::bad("Pilih lokasi penyimpanan dulu."))
+}
+
+fn skills_dir(st: &AppState) -> Result<PathBuf, ApiError> {
+    st.store.dir("skills").ok_or_else(|| ApiError::bad("Pilih lokasi penyimpanan dulu."))
+}
+
+async fn mcp_list(State(st): State<AppState>) -> Res {
+    let dir = mcp_dir(&st)?;
+    Ok(Json(Value::Array(st.mcp.status(&dir))))
+}
+
+async fn mcp_add(State(st): State<AppState>, body: Bytes) -> Res {
+    let dir = mcp_dir(&st)?;
+    let b = parse(&body);
+    let src = if b.get("config").map(|c| !c.is_null()).unwrap_or(false) { b["config"].clone() } else { b.clone() };
+    let incoming = mcp::normalize_input(&src)?;
+    // Server MCP menjalankan program di komputermu: periksa dulu, minta keputusan bila ada temuan.
+    safety::gate(&safety::scan_mcp(&incoming), b["force"].as_bool() == Some(true), None)?;
+    let added = st.mcp.save_servers(&dir, incoming).await?;
+    Ok(Json(json!({ "added": added })))
+}
+
+async fn mcp_restart(State(st): State<AppState>, Path(name): Path<String>) -> Res {
+    let dir = mcp_dir(&st)?;
+    st.mcp.connect(&dir, &name).await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn mcp_toggle(State(st): State<AppState>, Path(name): Path<String>, body: Bytes) -> Res {
+    let dir = mcp_dir(&st)?;
+    st.mcp.set_disabled(&dir, &name, parse(&body)["disabled"].as_bool() == Some(true)).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn mcp_remove(State(st): State<AppState>, Path(name): Path<String>) -> Res {
+    let dir = mcp_dir(&st)?;
+    st.mcp.remove_server(&dir, &name).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+fn strip_dir(mut v: Value) -> Value {
+    if let Some(o) = v.as_object_mut() {
+        o.remove("dir");
+    }
+    v
+}
+
+async fn skills_list(State(st): State<AppState>) -> Res {
+    let base = skills_dir(&st)?;
+    let list: Vec<Value> = skills::list_skills(&base).into_iter().map(strip_dir).collect();
+    Ok(Json(json!({ "skills": list, "sources": skills::list_sources(&base) })))
+}
+
+async fn skills_install(State(st): State<AppState>, body: Bytes) -> Res {
+    let base = skills_dir(&st)?;
+    let b = parse(&body);
+    let token: String = match b["token"].as_str().filter(|t| !t.is_empty()) {
+        Some(t) => t.to_string(),
+        None => match st.skills.stage_github(b["url"].as_str().unwrap_or("")).await {
+            Ok((tk, _)) => {
+                // hasil unduhan yang tidak jadi dipasang dibuang setelah 10 menit
+                let app = st.clone();
+                let tk2 = tk.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(600)).await;
+                    app.skills.discard_stage(&tk2);
+                });
+                tk
+            }
+            Err((msg, code)) => {
+                let mut e = ApiError::bad(msg);
+                if let Some(c) = code {
+                    e = e.with_code(c);
+                }
+                return Err(e);
+            }
+        },
+    };
+    let report = st.skills.stage_report(&token).ok_or_else(|| ApiError::new(StatusCode::GONE, "Pemeriksaan sudah kedaluwarsa. Ulangi pemasangan."))?;
+    safety::gate(&report, b["force"].as_bool() == Some(true), Some(&token))?;
+    Ok(Json(st.skills.install_staged(&base, &token)?))
+}
+
+async fn skills_discard(State(st): State<AppState>, body: Bytes) -> Res {
+    st.skills.discard_stage(parse(&body)["token"].as_str().unwrap_or(""));
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn skills_toggle(State(st): State<AppState>, body: Bytes) -> Res {
+    let base = skills_dir(&st)?;
+    let b = parse(&body);
+    skills::set_enabled(&base, b["id"].as_str().unwrap_or(""), b["enabled"].as_bool() == Some(true));
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn skills_remove(State(st): State<AppState>, body: Bytes) -> Res {
+    let base = skills_dir(&st)?;
+    let b = parse(&body);
+    let ok = match b["source"].as_str().filter(|x| !x.is_empty()) {
+        Some(src) => skills::remove_source(&base, src),
+        None => skills::remove_skill(&base, b["id"].as_str().unwrap_or("")),
+    };
+    Ok(Json(json!({ "ok": ok })))
+}
+
+async fn skills_read(State(st): State<AppState>, Query(q): Query<HashMap<String, String>>) -> Res {
+    let base = skills_dir(&st)?;
+    let sk = skills::read_skill(&base, q.get("id").map(String::as_str).unwrap_or("")).ok_or_else(|| not_found("Tidak ada."))?;
+    Ok(Json(strip_dir(sk)))
+}
+
 // ---------------------------------------------------------------- start
 
 pub async fn start() -> io::Result<Running> {
@@ -1187,7 +1311,7 @@ pub async fn start() -> io::Result<Running> {
     };
 
     let (bus, _) = broadcast::channel::<(String, Value)>(256);
-    let st = AppState(Arc::new(Inner { store: Store::new(), port, llama: engine::Llama::new(bus.clone()), runs: runs::Runs::default(), jobs: jobs::Jobs::default(), bus }));
+    let st = AppState(Arc::new(Inner { store: Store::new(), port, llama: engine::Llama::new(bus.clone()), runs: runs::Runs::default(), jobs: jobs::Jobs::default(), mcp: mcp::Mcp::new(bus.clone()), skills: skills::Skills::default(), bus }));
     jobs::restore(&st);
     vault_init(&st);
     let token = st.store.token();
@@ -1231,6 +1355,16 @@ pub async fn start() -> io::Result<Running> {
         .route("/api/graphify/install", post(graphify_unavailable))
         .route("/api/graphify/build", post(graphify_unavailable))
         .route("/api/graphify/cancel", post(graphify_cancel))
+        .route("/api/mcp", get(mcp_list).post(mcp_add))
+        .route("/api/mcp/:name", delete(mcp_remove))
+        .route("/api/mcp/:name/restart", post(mcp_restart))
+        .route("/api/mcp/:name/toggle", post(mcp_toggle))
+        .route("/api/skills", get(skills_list))
+        .route("/api/skills/install", post(skills_install))
+        .route("/api/skills/discard", post(skills_discard))
+        .route("/api/skills/toggle", post(skills_toggle))
+        .route("/api/skills/remove", post(skills_remove))
+        .route("/api/skills/read", get(skills_read))
         .route("/api/jobs", get(jobs_list))
         .route("/api/jobs/:id/:act", post(job_action))
         .route("/api/models/inspect", post(models_inspect))
@@ -1253,5 +1387,11 @@ pub async fn start() -> io::Result<Running> {
         let _ = axum::serve(listener, app).await;
     });
 
-    Ok(Running { url: format!("http://127.0.0.1:{port}/?t={token}"), port, token })
+    // Sambungkan server MCP di latar belakang (lambat bila perlu mengunduh paket).
+    if let Some(dir) = st.store.dir("mcp") {
+        let app = st.clone();
+        tokio::spawn(async move { app.mcp.connect_all(&dir).await });
+    }
+
+    Ok(Running { url: format!("http://127.0.0.1:{port}/?t={token}"), port, token, app: st })
 }

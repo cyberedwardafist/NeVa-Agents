@@ -21,7 +21,7 @@ fn set_webview_data_dir() {
     std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &dir);
 }
 
-pub fn run(url: String, port: u16) -> ! {
+pub fn run(url: String, port: u16, on_close: impl Fn() + 'static) -> ! {
     let event_loop = EventLoop::new();
     let window = WindowBuilder::new()
         .with_title("NeVa Agents")
@@ -54,6 +54,7 @@ pub fn run(url: String, port: u16) -> ! {
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         if let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event {
+            on_close(); // hentikan llama-server dan server MCP sebelum keluar
             *control_flow = ControlFlow::Exit;
         }
     });

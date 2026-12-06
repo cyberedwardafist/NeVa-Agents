@@ -38,6 +38,7 @@ pub struct ToolCtx {
     pub memory_dir: Option<PathBuf>,
     pub logs_dir: Option<PathBuf>,
     pub vault_dir: Option<PathBuf>,
+    pub skills_dir: Option<PathBuf>,
 }
 
 pub struct ToolOut {
@@ -74,6 +75,12 @@ pub fn definitions() -> Vec<ToolDef> {
             risk: "meta",
             description: "Baca memori bersama. Tanpa topic = daftar semua topik.".into(),
             schema: json!({ "type": "object", "properties": { "topic": { "type": "string" } } }),
+        },
+        ToolDef {
+            name: "use_skill",
+            risk: "meta",
+            description: "Muat petunjuk lengkap sebuah skill terpasang. Panggil SEBELUM mengerjakan tugas yang cocok dengan deskripsi skill, lalu ikuti isinya. Berkas pendukung dibaca dengan read_file.".into(),
+            schema: json!({ "type": "object", "properties": { "name": { "type": "string" } }, "required": ["name"] }),
         },
         ToolDef {
             name: "note_save",
@@ -206,6 +213,7 @@ pub async fn run(name: &str, a: &Value, ctx: &mut ToolCtx) -> Result<ToolOut, St
         "update_tasks" => update_tasks(a),
         "memory_save" => memory_save(a, ctx),
         "memory_read" => memory_read(a, ctx),
+        "use_skill" => use_skill(a, ctx),
         "note_save" => note_save(a, ctx),
         "note_search" => note_search(a, ctx),
         "graph_query" => graph_query(a, ctx),
@@ -664,6 +672,18 @@ fn memory_read(a: &Value, ctx: &ToolCtx) -> Result<ToolOut, String> {
             ok(std::fs::read_to_string(f).unwrap_or_else(|_| "(topik belum ada)".into()))
         }
     }
+}
+
+fn use_skill(a: &Value, ctx: &ToolCtx) -> Result<ToolOut, String> {
+    let base = ctx.skills_dir.clone().ok_or_else(|| "Folder skill belum siap.".to_string())?;
+    let name = a["name"].as_str().unwrap_or("");
+    let sk = crate::skills::read_skill(&base, name).ok_or_else(|| format!("Skill \"{name}\" tidak ada."))?;
+    if sk["enabled"].as_bool() == Some(false) {
+        return Err(format!("Skill \"{name}\" sedang dimatikan oleh pengguna."));
+    }
+    let refs: Vec<&str> = sk["refs"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let refs_txt = if refs.is_empty() { String::new() } else { format!("\n\n---\nBerkas pendukung skill (baca dengan read_file bila perlu):\n{}", refs.iter().map(|r| format!("- {r}")).collect::<Vec<_>>().join("\n")) };
+    ok(format!("# Skill: {}\n\n{}{refs_txt}", sk["name"].as_str().unwrap_or(name), sk["body"].as_str().unwrap_or("").trim()))
 }
 
 fn vault_of(ctx: &ToolCtx) -> Result<PathBuf, String> {

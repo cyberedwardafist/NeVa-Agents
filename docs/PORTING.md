@@ -16,7 +16,8 @@ Rute yang belum dipindah membalas `501 {"code":"NOT_PORTED"}`.
 | 4b | Tools komputer (buka aplikasi, tangkapan layar, kendali UI) dan tools pengetahuan | `tools/computer.js`, `tools/knowledge.js` | belum |
 | 5a | Vault Obsidian: catatan Markdown tiap percakapan/sumber/berkas/model, memori, graf tautan + tag, pencarian, buka di Obsidian; tools note_save/note_search/graph_query | `vault/index.js`, `tools/knowledge.js` | **ditulis, belum dikompilasi** |
 | 5b | graphify (graf konsep berbasis Python) | `vault/graphify.js` | belum |
-| 6 | MCP (klien stdio/HTTP), skill GitHub, konektor/katalog, **pemindai keamanan** | `mcp/*`, `skills/*`, `connectors/*`, `catalog.js`, `apps.js`, `safety.js` | belum |
+| 6a | Klien MCP (stdio + HTTP), pemasang skill dari GitHub dua tahap, **pemeriksa keamanan** (server MCP + skill) dengan gerbang 409 UNSAFE, tool use_skill + tool MCP di agen, penghentian proses anak saat aplikasi ditutup | `mcp/manager.js`, `skills/manager.js`, `safety.js` (sebagian) | **ditulis, belum dikompilasi** |
+| 6b | Konektor/katalog aplikasi, pemeriksaan alamat API model, model API online (add-api/api-list/test/relink) | `catalog.js`, `apps.js`, `safety.js` (sisanya), `models/*` | belum |
 | 7 | Suara: whisper.cpp, Piper, sidecar F5-TTS (Python), live/standby | `voice/*` | belum |
 
 ## Paket yang dibundel installer

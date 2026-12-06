@@ -118,7 +118,7 @@ pub fn fit_context(msgs: Vec<Value>, budget: usize) -> Vec<Value> {
     out
 }
 
-pub fn build_system_prompt(cwd: &str, home: &str, vault: &str, user_prompt: &str, mode: &str, memory: &str) -> String {
+pub fn build_system_prompt(cwd: &str, home: &str, vault: &str, user_prompt: &str, mode: &str, memory: &str, skills: &str) -> String {
     let os_name = if cfg!(windows) { "Windows" } else if cfg!(target_os = "macos") { "macOS" } else { "Linux" };
     let shell = if cfg!(windows) { "PowerShell" } else { "bash" };
     let now = Local::now();
@@ -131,13 +131,16 @@ pub fn build_system_prompt(cwd: &str, home: &str, vault: &str, user_prompt: &str
             "## Lingkungan\n- Sistem: {os_name} ({}), shell bawaan: {shell}\n- Tanggal sekarang: {hari}, {} {bulan} {}, {:02}.{:02}.{:02}\n- Folder kerja saat ini: {cwd}\n- Folder rumah pengguna: {user_home}\n- Penyimpanan NeVa: {home}\n- Vault Obsidian: {vault}",
             std::env::consts::ARCH, now.day(), now.year(), now.hour(), now.minute(), now.second()
         ),
-        "## Cara bekerja\n- Kamu punya tools untuk membaca/menulis berkas, menjalankan perintah, dan mencari di web. Pakai tool saat itu membuat jawaban lebih benar; jangan menebak isi berkas atau hasil perintah.\n- Baca dulu sebelum mengubah. Ubah seperlunya (edit_file untuk perubahan kecil). Setelah mengubah kode, jalankan tes/build bila ada untuk membuktikannya.\n- Untuk pekerjaan multi-langkah, panggil update_tasks agar pengguna melihat kemajuan. Kerjakan satu langkah, periksa hasilnya, baru lanjut.\n- Tool bisa ditolak pengguna. Bila ditolak, jangan memaksa atau mengakali; tanyakan alternatif.\n- Jangan pernah mengarang keluaran tool, path, atau fakta. Bila tool gagal, baca galatnya, perbaiki, coba lagi (maks. 2 kali dengan cara berbeda), lalu laporkan apa adanya.\n- Tindakan yang merusak atau tidak bisa dibatalkan (menghapus banyak berkas, git push --force, format) harus dikonfirmasi dulu lewat pertanyaan singkat, kecuali pengguna sudah memintanya jelas.\n- Jangan menjalankan perintah yang meminta masukan interaktif; gunakan flag non-interaktif.\n- Setelah selesai, beri ringkasan singkat: apa yang dilakukan, hasilnya, dan path berkas penting. Jangan mengulang seluruh langkah.\n- Pengguna hanya melihat Markdown biasa. Sebut path berkas dengan format `kode`.\n- Pengetahuan tahan-lama (bukan fakta tentang pengguna) disimpan dengan note_save ke vault Obsidian; cari yang sudah pernah dibahas dengan note_search sebelum menjawab dari nol.\n- Belum tersedia di versi ini: mengendalikan aplikasi/layar, skill, dan server MCP. Jangan berpura-pura memilikinya.".to_string(),
+        "## Cara bekerja\n- Kamu punya tools untuk membaca/menulis berkas, menjalankan perintah, dan mencari di web. Pakai tool saat itu membuat jawaban lebih benar; jangan menebak isi berkas atau hasil perintah.\n- Baca dulu sebelum mengubah. Ubah seperlunya (edit_file untuk perubahan kecil). Setelah mengubah kode, jalankan tes/build bila ada untuk membuktikannya.\n- Untuk pekerjaan multi-langkah, panggil update_tasks agar pengguna melihat kemajuan. Kerjakan satu langkah, periksa hasilnya, baru lanjut.\n- Tool bisa ditolak pengguna. Bila ditolak, jangan memaksa atau mengakali; tanyakan alternatif.\n- Jangan pernah mengarang keluaran tool, path, atau fakta. Bila tool gagal, baca galatnya, perbaiki, coba lagi (maks. 2 kali dengan cara berbeda), lalu laporkan apa adanya.\n- Tindakan yang merusak atau tidak bisa dibatalkan (menghapus banyak berkas, git push --force, format) harus dikonfirmasi dulu lewat pertanyaan singkat, kecuali pengguna sudah memintanya jelas.\n- Jangan menjalankan perintah yang meminta masukan interaktif; gunakan flag non-interaktif.\n- Setelah selesai, beri ringkasan singkat: apa yang dilakukan, hasilnya, dan path berkas penting. Jangan mengulang seluruh langkah.\n- Pengguna hanya melihat Markdown biasa. Sebut path berkas dengan format `kode`.\n- Pengetahuan tahan-lama (bukan fakta tentang pengguna) disimpan dengan note_save ke vault Obsidian; cari yang sudah pernah dibahas dengan note_search sebelum menjawab dari nol.\n- Belum tersedia di versi ini: mengendalikan aplikasi/layar. Jangan berpura-pura memilikinya.".to_string(),
     ];
     if mode != "chat" {
         parts.push("## Mode suara\nJawabanmu akan DIBACAKAN dengan suara: jawab seperti bicara, kalimat pendek dan alami (biasanya 1–4 kalimat), tanpa tabel, daftar panjang, emoji, atau tautan mentah.".to_string());
     }
     if !memory.trim().is_empty() {
         parts.push(format!("## Memori tentang pengguna (dibagikan ke semua percakapan)\n{memory}\nSimpan fakta tahan-lama baru dengan memory_save bila pengguna menyebutkannya atau memintanya."));
+    }
+    if !skills.trim().is_empty() {
+        parts.push(format!("## Skill\n{skills}"));
     }
     if !user_prompt.trim().is_empty() {
         parts.push(format!("## Instruksi dari pengguna\n{}", user_prompt.trim()));
@@ -183,6 +186,21 @@ struct Env {
     memory_dir: Option<PathBuf>,
     logs_dir: Option<PathBuf>,
     vault_dir: Option<PathBuf>,
+    skills_dir: Option<PathBuf>,
+    mcp_map: HashMap<String, (String, String)>,
+}
+
+/// Nama tool MCP bersifat dinamis, sedangkan ToolDef memakai &'static str: simpan satu salinan per nama.
+fn intern(s: &str) -> &'static str {
+    use std::sync::{Mutex, OnceLock};
+    static POOL: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
+    let mut g = POOL.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
+    if let Some(x) = g.get(s) {
+        return x;
+    }
+    let leaked: &'static str = Box::leak(s.to_string().into_boxed_str());
+    g.insert(s.to_string(), leaked);
+    leaked
 }
 
 fn text_cap(v: &Value, n: usize) -> String {
@@ -202,7 +220,13 @@ fn set_result(run: &Run, chat: &mut Value, mi: usize, ci: usize, id: &str, statu
 pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'static str, String> {
     let cwd = chat["cwd"].as_str().filter(|c| !c.is_empty()).unwrap_or(cx.default_cwd).to_string();
     let loc = cx.app.store.locations();
-    let env = Env { cwd: PathBuf::from(&cwd), defs: tools::definitions(), memory_dir: loc.dir("memory"), logs_dir: loc.dir("logs"), vault_dir: loc.dir("vault") };
+    let mut defs = tools::definitions();
+    let mut mcp_map: HashMap<String, (String, String)> = HashMap::new();
+    for t in cx.app.mcp.tools() {
+        defs.push(ToolDef { name: intern(&t.name), risk: t.risk, description: t.description.clone(), schema: t.schema.clone() });
+        mcp_map.insert(t.name.clone(), (t.server.clone(), t.tool.clone()));
+    }
+    let env = Env { cwd: PathBuf::from(&cwd), defs, memory_dir: loc.dir("memory"), logs_dir: loc.dir("logs"), vault_dir: loc.dir("vault"), skills_dir: loc.dir("skills"), mcp_map };
     let specs = tools::specs(&env.defs);
     let mut seen: HashMap<String, u32> = HashMap::new();
     let run = cx.run.clone();
@@ -214,7 +238,7 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
         let settings = cx.app.store.load_settings();
         let user_prompt = settings["systemPrompt"].as_str().unwrap_or("").to_string();
         let memory = env.memory_dir.as_deref().map(tools::memory_index).unwrap_or_default();
-        let sys = json!({ "role": "system", "content": build_system_prompt(&cwd, cx.home, cx.vault, &user_prompt, cx.mode, &memory) });
+        let sys = json!({ "role": "system", "content": build_system_prompt(&cwd, cx.home, cx.vault, &user_prompt, cx.mode, &memory, &env.skills_dir.as_deref().map(crate::skills::skills_prompt).unwrap_or_default()) });
         let budget = ((ctx_of(cx.model) as f64 * 0.8) as usize).saturating_sub(est_tokens(&specs.to_string())).saturating_sub(600).max(1500);
         let history = to_openai(chat["messages"].as_array().map(|v| v.as_slice()).unwrap_or(&[]));
         let mut all = vec![sys];
@@ -345,7 +369,7 @@ async fn exec_call(cx: &mut AgentCtx<'_>, env: &Env, chat: &mut Value, mi: usize
     let tool = env.defs.iter().find(|t| t.name == name);
     let parsed = safe_parse(&args_s);
     let args_obj = parsed.clone().unwrap_or_else(|| json!({}));
-    let desc = tool.and_then(|_| tools::describe(&name, &args_obj));
+    let desc = tool.and_then(|_| env.mcp_map.get(&name).map(|(sv, tl)| format!("{sv} → {tl}")).or_else(|| tools::describe(&name, &args_obj)));
     chat["messages"][mi]["toolCalls"][ci]["desc"] = json!(desc);
     run.push(json!({ "type": "tool_call", "callId": id, "name": name, "args": args_obj, "desc": desc, "risk": tool.map(|t| t.risk) }));
 
@@ -413,7 +437,18 @@ async fn exec_call(cx: &mut AgentCtx<'_>, env: &Env, chat: &mut Value, mi: usize
         memory_dir: env.memory_dir.clone(),
         logs_dir: env.logs_dir.clone(),
         vault_dir: env.vault_dir.clone(),
+        skills_dir: env.skills_dir.clone(),
     };
+    if let Some((sv, tl)) = env.mcp_map.get(&name) {
+        match cx.app.mcp.call(sv, tl, &args_obj, &mut cx.abort).await {
+            Ok((text, is_err)) => set_result(&run, chat, mi, ci, &id, if is_err { "error" } else { "done" }, text, is_err, started),
+            Err(e) => {
+                let st = if *cx.abort.borrow() { "denied" } else { "error" };
+                set_result(&run, chat, mi, ci, &id, st, format!("Galat: {e}"), true, started);
+            }
+        }
+        return;
+    }
     match tools::run(&name, &args_obj, &mut tctx).await {
         Ok(out) => {
             if let Some(t) = out.tasks {

@@ -7,10 +7,13 @@ mod agent;
 mod chatstream;
 mod config;
 mod engine;
+mod mcp;
 mod models;
 mod permissions;
 mod registry;
+mod safety;
 mod runs;
+mod skills;
 mod store;
 mod tools;
 mod error;
@@ -50,13 +53,18 @@ fn main() {
     if open_browser {
         let _ = open::that(&running.url);
     }
+    let app = running.app.clone();
     if headless || open_browser {
         // Mode server saja (tanpa jendela): berhenti dengan Ctrl+C.
         rt.block_on(async {
             let _ = tokio::signal::ctrl_c().await;
+            server::shutdown(&app).await;
         });
         return;
     }
     // `window::run` tidak pernah kembali; runtime tetap hidup selama jendela terbuka.
-    window::run(running.url.clone(), running.port);
+    let handle = rt.handle().clone();
+    window::run(running.url.clone(), running.port, move || {
+        handle.block_on(server::shutdown(&app));
+    });
 }
