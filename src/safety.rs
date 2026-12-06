@@ -138,6 +138,12 @@ pub fn scan_url(raw: &str, where_: &str, has_secret: bool) -> Vec<Value> {
     out
 }
 
+/// Laporan untuk alamat API model (kunci akan dikirim ke sana).
+pub fn scan_api_report(base: &str, has_key: bool) -> Value {
+    let host = reqwest::Url::parse(base).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| base.to_string());
+    make_report("api", &host, vec![(host.clone(), scan_url(base, "Alamat API", has_key))])
+}
+
 // ---------------------------------------------------------------- server MCP
 
 const SHELLS: [&str; 15] = ["sh", "bash", "zsh", "dash", "fish", "csh", "ksh", "cmd", "powershell", "pwsh", "wscript", "cscript", "mshta", "rundll32", "regsvr32"];

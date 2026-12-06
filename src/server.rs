@@ -337,12 +337,26 @@ async fn state(State(st): State<AppState>) -> Res {
 }
 
 async fn put_settings(State(st): State<AppState>, body: Bytes) -> Res {
-    let mut patch = drop_masked(&parse(&body));
+    let raw = parse(&body);
+    let force = raw["force"].as_bool() == Some(true);
+    let mut patch = drop_masked(&raw);
     if let Some(o) = patch.as_object_mut() {
         o.remove("force");
         o.remove("modelsDir"); // model selalu disimpan di dalam folder data
     }
-    // TODO fase keamanan: gerbang pemeriksaan konektor & alamat API (409 UNSAFE) seperti di legacy/node/server/index.js.
+    // Alamat/kunci API berubah -> periksa tujuan akhirnya (kunci dikirim ke sana). Gerbang konektor menyusul.
+    if let Some(e) = patch.get("engine") {
+        let url_p = e["openaiUrl"].as_str().map(str::trim).filter(|u| !u.is_empty()).map(String::from);
+        let key_p = e["openaiKey"].as_str().map(str::trim).filter(|k| !k.is_empty()).map(String::from);
+        if url_p.is_some() || key_p.is_some() {
+            let cur = st.store.load_settings();
+            let eff = url_p.or_else(|| cur["engine"]["openaiUrl"].as_str().filter(|u| !u.is_empty()).map(String::from));
+            let has_key = key_p.is_some() || cur["engine"]["openaiKey"].as_str().map(|k| !k.is_empty()).unwrap_or(false);
+            if let Some(u) = eff {
+                gate_api(&clean_base(&u)?, has_key, force)?;
+            }
+        }
+    }
     if let Some(ws) = patch.get("workspaces").and_then(Value::as_array) {
         let v: Vec<Value> = ws
             .iter()
@@ -904,7 +918,31 @@ async fn models_patch(State(st): State<AppState>, Path(id): Path<String>, body: 
             patch.insert(k.to_string(), v.clone());
         }
     }
-    // Pengaturan model API (alamat/kunci) menunggu gerbang keamanan di fase 6.
+    // Model API: ID model, alamat, dan kunci (kunci kosong = tidak diubah). Alamat/kunci baru diperiksa dulu.
+    if let Some(c) = registry::get(&mdir, &id).filter(|c| c["source"].as_str() == Some("openai")) {
+        if let Some(n) = b["apiName"].as_str().map(str::trim).filter(|n| !n.is_empty()) {
+            patch.insert("apiName".into(), json!(n));
+        }
+        if let Some(u) = b["baseUrl"].as_str().map(str::trim).filter(|u| !u.is_empty()) {
+            patch.insert("baseUrl".into(), json!(clean_base(u)?));
+        }
+        let new_key = b["apiKey"].as_str().map(str::trim).filter(|k| !k.is_empty()).map(String::from);
+        if let Some(k) = &new_key {
+            patch.insert("apiKey".into(), json!(k));
+        }
+        if b["clearKey"].as_bool() == Some(true) {
+            patch.insert("apiKey".into(), Value::Null);
+        }
+        if b.get("ctx").is_some() {
+            patch.insert("ctxSet".into(), json!(true));
+        }
+        if patch.contains_key("baseUrl") || new_key.is_some() {
+            let cur = st.store.load_settings();
+            let eff = patch.get("baseUrl").and_then(Value::as_str).or_else(|| c["baseUrl"].as_str()).filter(|u| !u.is_empty()).or_else(|| cur["engine"]["openaiUrl"].as_str()).unwrap_or("").to_string();
+            let has_key = new_key.is_some() || c["apiKey"].as_str().map(|k| !k.is_empty()).unwrap_or(false) || cur["engine"]["openaiKey"].as_str().map(|k| !k.is_empty()).unwrap_or(false);
+            gate_api(&clean_base(&eff)?, has_key, b["force"].as_bool() == Some(true))?;
+        }
+    }
     if let Some(v) = b.get("via") {
         if !matches!(v.as_str(), Some("llama.cpp" | "ollama")) {
             return Err(ApiError::bad("Mesin tidak valid."));
@@ -1291,6 +1329,146 @@ async fn skills_read(State(st): State<AppState>, Query(q): Query<HashMap<String,
     Ok(Json(strip_dir(sk)))
 }
 
+// ---------------------------------------------------------------- model API online
+
+fn host_of_url(u: &str) -> String {
+    reqwest::Url::parse(u).ok().and_then(|x| x.host_str().map(|h| match x.port() { Some(p) => format!("{h}:{p}"), None => h.to_string() })).unwrap_or_default()
+}
+
+fn clean_base(u: &str) -> Result<String, ApiError> {
+    let v = u.trim().trim_end_matches('/').to_string();
+    let parsed = reqwest::Url::parse(&v).map_err(|_| ApiError::bad("Alamat API tidak valid. Contoh: https://api.openai.com/v1"))?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err(ApiError::bad("Alamat API harus diawali http:// atau https://"));
+    }
+    Ok(v)
+}
+
+/// Periksa tujuan kunci API; 409 UNSAFE bila ada temuan dan belum diputuskan lanjut.
+fn gate_api(base: &str, has_key: bool, force: bool) -> Result<(), ApiError> {
+    safety::gate(&safety::scan_api_report(base, has_key), force, None)
+}
+
+enum ApiListErr {
+    Fail(String),
+    /// Server terhubung, tetapi tidak menyediakan daftar model.
+    Reachable(String),
+}
+
+async fn fetch_api_models(base: &str, key: &str) -> Result<Vec<String>, ApiListErr> {
+    let client = reqwest::Client::builder().user_agent("NeVaAgents").timeout(Duration::from_secs(10)).build().map_err(|e| ApiListErr::Fail(e.to_string()))?;
+    let mut rb = client.get(format!("{base}/models"));
+    if !key.is_empty() {
+        rb = rb.bearer_auth(key);
+    }
+    let host = host_of_url(base);
+    let r = rb.send().await.map_err(|e| ApiListErr::Fail(format!("Tidak bisa menghubungi {host}: {e}")))?;
+    let st = r.status().as_u16();
+    if st == 401 || st == 403 {
+        return Err(ApiListErr::Fail(format!("Kunci API ditolak ({st}). Periksa kunci dan hak aksesnya.")));
+    }
+    if !r.status().is_success() {
+        return Err(ApiListErr::Reachable(format!("Server membalas {st}. Daftar model mungkin tidak disediakan — ketik nama modelnya secara manual.")));
+    }
+    let j: Value = r.json().await.unwrap_or_else(|_| json!({}));
+    let arr = j["data"].as_array().or_else(|| j["models"].as_array()).cloned().unwrap_or_default();
+    let mut names: Vec<String> = arr
+        .iter()
+        .filter_map(|m| m.as_str().map(String::from).or_else(|| m["id"].as_str().map(String::from)).or_else(|| m["name"].as_str().map(String::from)))
+        .collect();
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
+fn api_err(e: ApiListErr) -> ApiError {
+    match e {
+        ApiListErr::Fail(m) | ApiListErr::Reachable(m) => ApiError::bad(m),
+    }
+}
+
+async fn models_api_list(body: Bytes) -> Res {
+    let b = parse(&body);
+    let base = clean_base(b["baseUrl"].as_str().unwrap_or(""))?;
+    let key = b["apiKey"].as_str().unwrap_or("").trim().to_string();
+    gate_api(&base, !key.is_empty(), b["force"].as_bool() == Some(true))?;
+    let models = fetch_api_models(&base, &key).await.map_err(api_err)?;
+    Ok(Json(json!({ "host": host_of_url(&base), "models": models })))
+}
+
+async fn models_add_api(State(st): State<AppState>, body: Bytes) -> Res {
+    let b = parse(&body);
+    let mdir = models_dir(&st)?;
+    let base = clean_base(b["baseUrl"].as_str().unwrap_or(""))?;
+    let key = b["apiKey"].as_str().unwrap_or("").trim().to_string();
+    gate_api(&base, !key.is_empty(), b["force"].as_bool() == Some(true))?;
+    let mut names: Vec<String> = Vec::new();
+    for n in b["names"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        let n = n.trim().to_string();
+        if !n.is_empty() && !names.contains(&n) {
+            names.push(n);
+        }
+    }
+    if names.is_empty() {
+        return Err(ApiError::bad("Pilih atau ketik minimal satu nama model."));
+    }
+    let settings = st.store.load_settings();
+    let mut out: Vec<Value> = Vec::new();
+    for n in names {
+        let dup = registry::list(&mdir).iter().any(|m| m["source"].as_str() == Some("openai") && m["apiName"].as_str() == Some(n.as_str()) && m["baseUrl"].as_str().map(|u| u.trim_end_matches('/')) == Some(base.as_str()));
+        if dup {
+            continue;
+        }
+        let mut entry = json!({ "name": n, "source": "openai", "apiName": n, "baseUrl": base, "ctx": b["ctx"].as_u64().filter(|c| *c > 0).unwrap_or(128_000) });
+        if !key.is_empty() {
+            entry["apiKey"] = json!(key);
+        }
+        out.push(registry::add(&mdir, entry)?);
+    }
+    if out.is_empty() {
+        return Err(ApiError::bad("Model-model itu sudah ada di daftar."));
+    }
+    if b["makeActive"].as_bool() != Some(false) {
+        st.store.save_settings(&json!({ "activeModel": out[0]["id"] }))?;
+    }
+    Ok(Json(Value::Array(out.iter().map(|m| models::public_model(m, &settings, false)).collect())))
+}
+
+async fn models_test(State(st): State<AppState>, Path(id): Path<String>, body: Bytes) -> Res {
+    let mdir = models_dir(&st)?;
+    let m = registry::get(&mdir, &id).filter(|m| m["source"].as_str() == Some("openai")).ok_or_else(|| not_found("Bukan model API."))?;
+    let settings = st.store.load_settings();
+    let e = &settings["engine"];
+    let base = clean_base(m["baseUrl"].as_str().filter(|u| !u.is_empty()).or_else(|| e["openaiUrl"].as_str()).unwrap_or(""))?;
+    let key = m["apiKey"].as_str().filter(|k| !k.is_empty()).or_else(|| e["openaiKey"].as_str()).unwrap_or("").to_string();
+    gate_api(&base, !key.is_empty(), parse(&body)["force"].as_bool() == Some(true))?;
+    match fetch_api_models(&base, &key).await {
+        Ok(list) => Ok(Json(json!({ "ok": true, "host": host_of_url(&base), "count": list.len(), "listed": m["apiName"].as_str().map(|n| list.iter().any(|x| x == n)).unwrap_or(false) }))),
+        Err(ApiListErr::Reachable(_)) => Ok(Json(json!({ "ok": true, "host": host_of_url(&base), "note": "Server terhubung, tetapi tidak menyediakan daftar model." }))),
+        Err(ApiListErr::Fail(msg)) => Err(ApiError::bad(msg)),
+    }
+}
+
+async fn models_relink(State(st): State<AppState>, Path(id): Path<String>, body: Bytes) -> Res {
+    let mdir = models_dir(&st)?;
+    let m = registry::get(&mdir, &id).filter(|m| m["source"].as_str() == Some("local")).ok_or_else(|| not_found("Model tidak ada."))?;
+    let info = models::inspect_local(parse(&body)["path"].as_str().unwrap_or(""))?;
+    if info["complete"].as_bool() != Some(true) {
+        let miss: Vec<&str> = info["missing"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        return Err(ApiError::bad(format!("Pecahan belum lengkap, kurang: {}", miss.join(", "))));
+    }
+    if st.llama.model_id().as_deref() == Some(id.as_str()) {
+        st.llama.stop().await;
+    }
+    let parts: Vec<String> = info["parts"].as_array().into_iter().flatten().filter_map(|p| p["path"].as_str()).map(String::from).collect();
+    let files: Vec<Value> = parts.iter().map(|p| json!(jobs::to_stored(&mdir, FsPath::new(p)))).collect();
+    let linked = parts.iter().all(|p| !storage::inside(FsPath::new(p), &mdir));
+    let patch = json!({ "files": files, "size": info["size"], "quant": if info["quant"].is_null() { m["quant"].clone() } else { info["quant"].clone() }, "linked": linked });
+    let out = registry::update(&mdir, &id, &patch)?.ok_or_else(|| not_found("Model tidak ada."))?;
+    let settings = st.store.load_settings();
+    Ok(Json(models::public_model(&out, &settings, false)))
+}
+
 // ---------------------------------------------------------------- start
 
 pub async fn start() -> io::Result<Running> {
@@ -1367,6 +1545,10 @@ pub async fn start() -> io::Result<Running> {
         .route("/api/skills/read", get(skills_read))
         .route("/api/jobs", get(jobs_list))
         .route("/api/jobs/:id/:act", post(job_action))
+        .route("/api/models/api-list", post(models_api_list))
+        .route("/api/models/add-api", post(models_add_api))
+        .route("/api/models/:id/test", post(models_test))
+        .route("/api/models/:id/relink", post(models_relink))
         .route("/api/models/inspect", post(models_inspect))
         .route("/api/models/install", post(models_install))
         .route("/api/engine/install", post(engine_install))

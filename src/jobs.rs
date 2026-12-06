@@ -654,7 +654,7 @@ async fn sha256_file(p: &Path, abort: &mut watch::Receiver<bool>, on: &mut (dyn 
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn to_stored(models_dir: &Path, abs: &Path) -> String {
+pub fn to_stored(models_dir: &Path, abs: &Path) -> String {
     abs.strip_prefix(models_dir).map(s).unwrap_or_else(|_| s(abs))
 }
 

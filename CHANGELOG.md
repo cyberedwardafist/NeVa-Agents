@@ -2,6 +2,8 @@
 
 ## 2.0.0 (dalam pengerjaan)
 - Penulisan ulang ke Rust (axum + WebView2 lewat tao/wry), menggantikan Node + Electron.
+- Fase 6b: model API online (daftar, tambah, tes, hubungkan ulang) dengan pemeriksaan alamat API.
+- Opsi "Pakai di tempat" untuk impor GGUF lokal dan kartu unduhan yang lebih rapi.
 - Fase 6a: MCP, skill dari GitHub, pemeriksa keamanan; llama-server dan server MCP dihentikan saat aplikasi ditutup.
 - Fase 5a: vault Obsidian (catatan otomatis, graf tautan, pencarian) dan tools note_save/note_search/graph_query.
 - Fase 4a: agen dengan tools (berkas, perintah, web), izin dan persetujuan.
