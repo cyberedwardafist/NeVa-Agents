@@ -49,7 +49,9 @@ function addModelForm({ continuation = null, prefill = '', isModal = false, star
   const apiManual = h('input', { class: 'inp mono', placeholder: 'mis. gpt-4o-mini', spellcheck: 'false' });
   const apiBox = h('div', { class: 'apibox' });
   // Tidak ada pilihan manual: Ollama → berkas tidak dipindah (tab File) / diunduh ke folder GGUF khusus (tab Tautan); llama.cpp → masuk folder model NeVa.
-  const modeOf = () => (via === 'ollama' ? 'link' : 'copy');
+  // llama.cpp: pilih sendiri — "pakai di tempat" (berkas asli tidak disalin; hemat disk) atau salin ke folder model NeVa.
+  const inPlace = h('input', { type: 'checkbox', checked: true, onchange: () => draw() });
+  const modeOf = () => (via === 'ollama' || inPlace.checked ? 'link' : 'copy');
   const url = h('input', { class: 'inp mono', placeholder: 'https://huggingface.co/…/resolve/main/model-Q4_K_M.gguf', value: prefill, autofocus: isModal });
   const filePath = h('input', { class: 'inp mono', placeholder: 'D:\\Model\\Qwen3.6-35B-A3B-Q4_K.gguf   atau   /mnt/hardisk/model.gguf' });
   const out = h('div'); const foot = h('div', { class: 'foot' }); const tabsEl = h('div', { class: `seg ${isModal ? '' : 'full'}`, style: { marginBottom: '14px' } });
@@ -163,7 +165,7 @@ function addModelForm({ continuation = null, prefill = '', isModal = false, star
     tabsEl.replaceChildren(...[['link', 'link', 'Dari tautan'], ['file', 'folder', 'Dari file GGUF']].map(([k, ic, l]) => h('button', { class: tab === k ? 'on' : '', onclick: () => tab !== k && setTab(k) }, icon(ic), l)));
     const go = tab === 'link' ? check : checkFile;
     foot.replaceChildren(cancel(),
-      info ? h('button', { class: 'btn pri', disabled: busy || (tab === 'link' ? !sel : !info.complete || (modeOf() === 'copy' && info.freeBytes != null && info.freeBytes < info.size * 1.05)), onclick: () => install(false) }, icon(tab === 'link' ? 'download' : 'check'), tab === 'link' ? 'Unduh & pasang' : via === 'ollama' ? 'Daftarkan ke Ollama' : 'Salin & pasang') : h('button', { class: 'btn pri', onclick: go }, tab === 'link' ? 'Periksa tautan' : 'Periksa berkas'));
+      info ? h('button', { class: 'btn pri', disabled: busy || (tab === 'link' ? !sel : !info.complete || (modeOf() === 'copy' && info.freeBytes != null && info.freeBytes < info.size * 1.05)), onclick: () => install(false) }, icon(tab === 'link' ? 'download' : 'check'), tab === 'link' ? 'Unduh & pasang' : via === 'ollama' ? 'Daftarkan ke Ollama' : modeOf() === 'link' ? 'Pasang (pakai di tempat)' : 'Salin & pasang') : h('button', { class: 'btn pri', onclick: go }, tab === 'link' ? 'Periksa tautan' : 'Periksa berkas'));
     if (!info) return;
     if (tab === 'link') {
       const cur = info.variants.find((x) => x.key === sel); const free = info.freeBytes; const need = cur?.size || 0;
@@ -179,8 +181,9 @@ function addModelForm({ continuation = null, prefill = '', isModal = false, star
     out.replaceChildren(
       h('div', { class: 'callout' }, h('b', {}, info.name), ` · ${info.quant || 'kuantisasi tidak terdeteksi'} · ${info.sizePretty}${info.parts.length > 1 ? ` · ${info.parts.length} pecahan terdeteksi lengkap` : ''}`),
       !info.complete ? h('div', { class: 'callout err' }, `Pecahan belum lengkap, kurang: ${info.missing.join(', ')}. Letakkan semua pecahan di folder yang sama.`) : null,
-      modeOf() === 'copy' && free != null ? h('div', { class: `callout ${free < info.size * 1.05 ? 'err' : ''}` }, `Menyalin memakai ${info.sizePretty} ruang disk (tersisa ${bytes(free)})${free < info.size * 1.05 ? ' — TIDAK CUKUP. Pilih Ollama agar berkas tidak disalin.' : '.'}`) : null,
+      modeOf() === 'copy' && free != null ? h('div', { class: `callout ${free < info.size * 1.05 ? 'err' : ''}` }, `Menyalin memakai ${info.sizePretty} ruang disk (tersisa ${bytes(free)})${free < info.size * 1.05 ? ' — TIDAK CUKUP. Centang "Pakai di tempat" agar berkas tidak disalin.' : '.'}`) : null,
       via === 'ollama' ? h('div', { class: 'callout warn' }, 'Jangan hapus atau pindahkan berkas aslinya sebelum model terdaftar di Ollama (proses berikut selesai).') : null,
+      via !== 'ollama' ? h('label', { class: 'inline', style: { marginBottom: '10px' } }, inPlace, 'Pakai di tempat — jangan salin berkas (hemat disk). Berkas aslinya tidak boleh dipindah atau dihapus selama modelnya dipakai.') : null,
       ...common());
   };
   const install = async (force) => {
@@ -414,9 +417,10 @@ function jobCard(j) {
   if (j.state === 'error') acts.push(btn(j.installed ? 'Coba muat lagi' : 'Coba lagi', 'refresh', () => post(`/api/jobs/${j.id}/resume`), true));
   if (j.state === 'ready') { acts.push(btn('Mulai chat', 'chat', () => { location.hash = '#/baru'; }, true)); acts.push(btn('Tutup', 'x', () => post(`/api/jobs/${j.id}/dismiss`).then(() => { S.state.jobs = S.state.jobs.filter((x) => x.id !== j.id); emit('state'); }))); }
   if (!['ready'].includes(j.state)) acts.push(btn('Batalkan', 'x', async () => { if (await confirmBox('Batalkan pemasangan?', 'Berkas yang sudah terunduh akan dihapus.', 'Batalkan')) post(`/api/jobs/${j.id}/cancel`); }, false, 'danger'));
-  return h('div', { class: `job ${running ? 'run' : ''} ${j.state === 'error' ? 'err' : ''}` },
+  return h('div', { class: `job st-${j.state} ${running ? 'run' : ''} ${j.state === 'error' ? 'err' : ''}` },
     h('div', { class: 'job-top' }, h('div', { class: 'job-ic' }, icon(j.kind === 'engine' ? 'bolt' : 'box')),
-      h('div', { class: 'job-t' }, h('h3', {}, j.name), h('div', { class: 'sub' }, sub)), h('span', { class: `tag ${j.state === 'ready' ? 'ok' : ''}` }, STATE_TXT[j.state] || j.state)),
+      h('div', { class: 'job-t' }, h('h3', { title: j.name }, j.name), h('div', { class: 'sub' }, sub),
+        h('span', { class: `tag st-${j.state} ${j.state === 'ready' ? 'ok' : ''}` }, STATE_TXT[j.state] || j.state))),
     h('div', { class: `bar ${p == null && running ? 'indet' : ''}` }, h('i', { style: { width: `${Math.round((p ?? (j.state === 'ready' ? 1 : 0)) * 100)}%` } })),
     j.stage === 'unduh' || j.stage === 'salin' || j.stage === 'mesin' ? h('div', { class: 'job-nums' },
       num(p != null ? `${(p * 100).toFixed(1)}%` : '—', 'Selesai'),

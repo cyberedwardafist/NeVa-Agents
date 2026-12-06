@@ -811,7 +811,7 @@ async fn models_import_local(State(st): State<AppState>, body: Bytes) -> Res {
         return Err(ApiError::bad(format!("Pecahan model tidak lengkap, kurang: {}", miss.join(", "))));
     }
     if b["via"].as_str() == Some("ollama") {
-        return Err(ApiError::bad("Impor lewat Ollama belum didukung di versi Rust. Pakai mesin llama.cpp."));
+        return Err(ApiError::bad("Ollama belum didukung di versi Rust. Pilih kartu llama.cpp, lalu centang \"Pakai di tempat\" supaya berkas tidak disalin."));
     }
     let names: Vec<String> = info["parts"].as_array().into_iter().flatten().filter_map(|p| p["path"].as_str()).map(base_name).collect();
     if b["force"].as_bool() != Some(true) {
