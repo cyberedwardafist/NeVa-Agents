@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
-use crate::config::atomic_write;
 use crate::home::{resolve, s};
 use crate::store::{now_ms, uid};
 use crate::storage;
@@ -23,8 +22,19 @@ fn read(dir: &Path) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// Tulis atomik (tmp lalu rename) dengan izin 0600 di Unix: berkas ini menyimpan kunci API model.
 fn write(dir: &Path, models: &[Value]) -> io::Result<()> {
-    atomic_write(&file(dir), &serde_json::to_string_pretty(&json!({ "models": models })).unwrap_or_default())
+    let data = serde_json::to_string_pretty(&json!({ "models": models })).unwrap_or_default();
+    let f = file(dir);
+    fs::create_dir_all(dir)?;
+    let tmp = f.with_extension(format!("{}.tmp", std::process::id()));
+    fs::write(&tmp, data)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    }
+    fs::rename(&tmp, &f)
 }
 
 /// Tambahkan jalur absolut (`paths`, `mmprojPath`) untuk model lokal.

@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use regex::Regex;
 use serde_json::{json, Map, Value};
@@ -25,7 +25,15 @@ struct Stage {
     branch: String,
     subpath: String,
     source: String,
+    created: Instant,
 }
+
+/// Hasil unduhan yang tidak jadi dipasang dibuang setelah 10 menit (sama dengan `STAGE_TTL` di Node).
+const STAGE_TTL: Duration = Duration::from_secs(10 * 60);
+/// Batas unduhan arsip repo (di Node tidak ada batas; di sini mencegah memori habis).
+const MAX_DOWNLOAD: u64 = 300 * 1024 * 1024;
+/// Batas total byte yang boleh ditulis saat ekstraksi (pengaman zip bomb; ukuran di header bisa dipalsukan).
+const MAX_EXTRACT: u64 = 1024 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct Skills {
@@ -74,12 +82,22 @@ pub fn parse_frontmatter(text: &str) -> (Map<String, Value>, String) {
                 }
                 v = buf.join(" ");
             }
-            let v = v.trim_matches(|ch| ch == '"' || ch == '\'').to_string();
+            let v = strip_pair_quotes(&v);
             meta.insert(c[1].to_string(), json!(v));
         }
         i += 1;
     }
     (meta, m[2].to_string())
+}
+
+/// Buang sepasang kutip yang sama di kedua ujung (`/^(["'])([\s\S]*)\1$/` di Node); selain itu apa adanya.
+fn strip_pair_quotes(v: &str) -> String {
+    let b = v.as_bytes();
+    if b.len() >= 2 && (b[0] == b'"' || b[0] == b'\'') && b[b.len() - 1] == b[0] {
+        v[1..v.len() - 1].to_string()
+    } else {
+        v.to_string()
+    }
 }
 
 fn is_skill_file(name: &str) -> bool {
@@ -158,7 +176,9 @@ pub fn read_skill(base: &Path, name_or_id: &str) -> Option<Value> {
             return;
         }
         let Ok(rd) = fs::read_dir(d) else { return };
-        for e in rd.flatten() {
+        let mut ents: Vec<_> = rd.flatten().collect();
+        ents.sort_by_key(|e| e.file_name());
+        for e in ents {
             let p = e.path();
             if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
                 walk(&p, depth + 1, out);
@@ -247,10 +267,19 @@ async fn fetch_zip(owner: &str, repo: &str, branch: Option<&str>) -> Result<(Vec
     let mut last = 0u16;
     for b in tries {
         let r#ref = if b == "HEAD" { "HEAD".to_string() } else { format!("refs/heads/{b}") };
-        let r = client.get(format!("{}/{owner}/{repo}/zip/{}", codeload_base(), r#ref)).send().await.map_err(|e| format!("Tidak bisa menghubungi GitHub: {e}"))?;
+        let mut r = client.get(format!("{}/{owner}/{repo}/zip/{}", codeload_base(), r#ref)).send().await.map_err(|e| format!("Tidak bisa menghubungi GitHub: {e}"))?;
         if r.status().is_success() {
-            let bytes = r.bytes().await.map_err(|e| e.to_string())?;
-            return Ok((bytes.to_vec(), b));
+            if r.content_length().map(|n| n > MAX_DOWNLOAD).unwrap_or(false) {
+                return Err(format!("Repo terlalu besar (maks. {} MB).", MAX_DOWNLOAD / 1024 / 1024));
+            }
+            let mut buf: Vec<u8> = Vec::new();
+            while let Some(chunk) = r.chunk().await.map_err(|e| format!("Unduhan terputus: {e}"))? {
+                buf.extend_from_slice(&chunk);
+                if buf.len() as u64 > MAX_DOWNLOAD {
+                    return Err(format!("Repo terlalu besar (maks. {} MB).", MAX_DOWNLOAD / 1024 / 1024));
+                }
+            }
+            return Ok((buf, b));
         }
         last = r.status().as_u16();
         if last == 404 && branch.is_some() {
@@ -282,6 +311,18 @@ fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
 }
 
 impl Skills {
+    /// Buang hasil unduhan yang sudah lewat 10 menit.
+    fn purge_expired(&self) {
+        let old: Vec<Stage> = {
+            let mut g = self.stages.lock().unwrap();
+            let dead: Vec<String> = g.iter().filter(|(_, s)| s.created.elapsed() > STAGE_TTL).map(|(k, _)| k.clone()).collect();
+            dead.iter().filter_map(|k| g.remove(k)).collect()
+        };
+        for st in old {
+            let _ = fs::remove_dir_all(st.tmp);
+        }
+    }
+
     pub fn discard_stage(&self, token: &str) {
         let st = self.stages.lock().unwrap().remove(token);
         if let Some(st) = st {
@@ -289,12 +330,22 @@ impl Skills {
         }
     }
 
+    /// Buang semua hasil unduhan yang menggantung (dipanggil saat aplikasi ditutup).
+    pub fn discard_all(&self) {
+        let all: Vec<Stage> = self.stages.lock().unwrap().drain().map(|(_, s)| s).collect();
+        for st in all {
+            let _ = fs::remove_dir_all(st.tmp);
+        }
+    }
+
     pub fn stage_report(&self, token: &str) -> Option<Value> {
+        self.purge_expired();
         self.stages.lock().unwrap().get(token).map(|s| s.report.clone())
     }
 
     /// Unduh repo, ekstrak ke folder sementara, dan periksa keamanannya. Belum memasang apa pun.
     pub async fn stage_github(&self, input: &str) -> Result<(String, Value), (String, Option<&'static str>)> {
+        self.purge_expired();
         let gh = parse_github(input).map_err(|e| (e, None))?;
         let (buf, used) = fetch_zip(&gh.owner, &gh.repo, gh.branch.as_deref()).await.map_err(|e| (e, None))?;
         let token = uid("sk_");
@@ -304,33 +355,22 @@ impl Skills {
         let work = tokio::task::spawn_blocking(move || -> Result<(PathBuf, Value), (String, Option<&'static str>)> {
             let mut zip = zip::ZipArchive::new(Cursor::new(buf)).map_err(|e| (format!("Arsip tidak valid: {e}"), None))?;
             // periksa entri berbahaya (zip slip, symlink, ukuran) sebelum mengekstrak apa pun
-            let mut findings: Vec<Value> = Vec::new();
-            let mut skip: Vec<usize> = Vec::new();
-            let (mut slip, mut links) = (Vec::new(), Vec::new());
-            let mut total: u64 = 0;
+            let mut infos: Vec<safety::ZipEntryInfo> = Vec::with_capacity(zip.len());
             for i in 0..zip.len() {
-                let Ok(f) = zip.by_index(i) else { continue };
-                total += f.size();
-                let name = f.name().to_string();
-                if f.enclosed_name().is_none() || name.contains('\0') {
-                    slip.push(name);
-                    skip.push(i);
-                } else if f.unix_mode().map(|m| m & 0o170000 == 0o120000).unwrap_or(false) {
-                    links.push(name);
-                    skip.push(i);
+                match zip.by_index_raw(i) {
+                    Ok(f) => infos.push(safety::ZipEntryInfo { name: f.name().to_string(), size: f.size(), unix_mode: f.unix_mode() }),
+                    Err(_) => infos.push(safety::ZipEntryInfo { name: "(entri rusak)".to_string(), size: 0, unix_mode: None }),
                 }
             }
-            if let Some(first) = slip.first() {
-                findings.push(safety::finding(safety::DANGER, "Arsip repo", &format!("{} entri menunjuk ke luar folder (mis. “{first}”)", slip.len()), "Teknik “zip slip”: berkas bisa ditulis ke luar folder skill dan menimpa berkas lain di komputermu. Entri ini dilewati kalau kamu melanjutkan.", None));
-            }
-            if let Some(first) = links.first() {
-                findings.push(safety::finding(safety::DANGER, "Arsip repo", &format!("{} tautan simbolik (mis. “{first}”)", links.len()), "Tautan bisa menunjuk ke berkas lain di komputermu lalu ikut tersalin. Entri ini dilewati kalau kamu melanjutkan.", None));
-            }
-            if total > 300 * 1024 * 1024 || zip.len() > 20000 {
-                findings.push(safety::finding(safety::WARN, "Arsip repo", "Ukuran arsip sangat besar setelah diekstrak", "Arsip yang “mengembang” sebesar ini bisa menghabiskan disk (zip bomb) atau menyembunyikan banyak berkas.", None));
+            let scan = safety::scan_zip_entries(&infos);
+            let findings = scan.findings;
+            let skip: std::collections::HashSet<usize> = scan.skip.into_iter().collect();
+            let declared: u64 = infos.iter().map(|i| i.size).fold(0, u64::saturating_add);
+            if declared > 2 * MAX_EXTRACT {
                 return Err(("Arsip terlalu besar untuk diperiksa dengan aman.".to_string(), None));
             }
             fs::create_dir_all(&tmp2).map_err(|e| (e.to_string(), None))?;
+            let mut written: u64 = 0;
             for i in 0..zip.len() {
                 if skip.contains(&i) {
                     continue;
@@ -346,7 +386,10 @@ impl Skills {
                     }
                     if let Ok(mut o) = fs::File::create(&out) {
                         let mut limited = (&mut f).take(50 * 1024 * 1024);
-                        let _ = std::io::copy(&mut limited, &mut o);
+                        written = written.saturating_add(std::io::copy(&mut limited, &mut o).unwrap_or(0));
+                        if written > MAX_EXTRACT {
+                            return Err(("Arsip terlalu besar untuk diperiksa dengan aman.".to_string(), None));
+                        }
                     }
                 }
             }
@@ -378,13 +421,14 @@ impl Skills {
         };
         self.stages.lock().unwrap().insert(
             token.clone(),
-            Stage { tmp, root, report: report.clone(), url: format!("https://github.com/{}/{}", gh.owner, gh.repo), branch: used, subpath: gh.subpath.clone(), source: format!("{}__{}", gh.owner, gh.repo) },
+            Stage { tmp, root, report: report.clone(), url: format!("https://github.com/{}/{}", gh.owner, gh.repo), branch: used, subpath: gh.subpath.clone(), source: format!("{}__{}", gh.owner, gh.repo), created: Instant::now() },
         );
         Ok((token, report))
     }
 
     /// Pasang hasil `stage_github` (pemanggil sudah memutuskan lanjut/batal).
     pub fn install_staged(&self, base: &Path, token: &str) -> Result<Value, String> {
+        self.purge_expired();
         let st = self.stages.lock().unwrap().remove(token).ok_or_else(|| "Pemeriksaan sudah kedaluwarsa. Ulangi pemasangan.".to_string())?;
         let meta = json!({ "url": st.url, "branch": st.branch, "subpath": st.subpath });
         let res = install_from_dir(base, &st.root, &st.source, meta);
@@ -443,6 +487,29 @@ pub fn skills_prompt(base: &Path) -> String {
 mod tests {
     use super::*;
 
+    fn stage_at(tmp: PathBuf, age: Duration) -> Stage {
+        Stage { tmp: tmp.clone(), root: tmp, report: json!({ "ok": true }), url: String::new(), branch: String::new(), subpath: String::new(), source: "s".into(), created: Instant::now().checked_sub(age).unwrap_or_else(Instant::now) }
+    }
+
+    #[test]
+    fn stage_kedaluwarsa_dibuang_dan_discard_all_membersihkan() {
+        let base = std::env::temp_dir().join(format!("neva-ttl-{}", std::process::id()));
+        let (a, b, c) = (base.join("a"), base.join("b"), base.join("c"));
+        for d in [&a, &b, &c] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let sk = Skills::default();
+        sk.stages.lock().unwrap().insert("tua".into(), stage_at(a.clone(), STAGE_TTL + Duration::from_secs(5)));
+        sk.stages.lock().unwrap().insert("baru".into(), stage_at(b.clone(), Duration::from_secs(1)));
+        assert!(sk.stage_report("tua").is_none(), "lewat 10 menit = kedaluwarsa");
+        assert!(!a.exists(), "folder sementara yang kedaluwarsa dihapus");
+        assert!(sk.stage_report("baru").is_some() && b.exists());
+        sk.stages.lock().unwrap().insert("x".into(), stage_at(c.clone(), Duration::ZERO));
+        sk.discard_all();
+        assert!(!b.exists() && !c.exists() && sk.stage_report("baru").is_none());
+        let _ = fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn parse_tautan_github() {
         let g = parse_github("https://github.com/obra/superpowers").unwrap();
@@ -453,6 +520,15 @@ mod tests {
         assert_eq!(g.branch.as_deref(), Some("dev"));
         assert_eq!(g.subpath, "skills/x");
         assert!(parse_github("bukan tautan").is_err());
+    }
+
+    #[test]
+    fn kutip_hanya_dibuang_berpasangan() {
+        assert_eq!(strip_pair_quotes("\"halo\""), "halo");
+        assert_eq!(strip_pair_quotes("'halo'"), "halo");
+        assert_eq!(strip_pair_quotes("\"halo'"), "\"halo'");
+        assert_eq!(strip_pair_quotes("it's"), "it's");
+        assert_eq!(strip_pair_quotes("\""), "\"");
     }
 
     #[test]

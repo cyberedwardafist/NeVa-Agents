@@ -1,5 +1,5 @@
 //! Tools bawaan agen (port dari `server/tools/{fs,shell,web,misc}.js`).
-//! Belum dipindah: tools komputer (UI/tangkapan layar), vault/pengetahuan, skill, MCP, konektor.
+//! Tools komputer (`ui`) ada di `computer.rs`; tool MCP dimuat dinamis oleh `agent.rs`.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -39,6 +39,10 @@ pub struct ToolCtx {
     pub logs_dir: Option<PathBuf>,
     pub vault_dir: Option<PathBuf>,
     pub skills_dir: Option<PathBuf>,
+    /// Folder tangkapan layar (`shots`).
+    pub shots_dir: Option<PathBuf>,
+    /// Berkas gambar yang dihasilkan tool pada panggilan ini; ditampilkan UI lewat `result.images` (seperti `images` di Node).
+    pub images: Vec<String>,
 }
 
 pub struct ToolOut {
@@ -57,7 +61,7 @@ pub fn definitions() -> Vec<ToolDef> {
     } else {
         "bash"
     };
-    vec![
+    let mut v = vec![
         ToolDef {
             name: "update_tasks",
             risk: "meta",
@@ -148,7 +152,9 @@ pub fn definitions() -> Vec<ToolDef> {
             description: "Ambil halaman web dan ubah jadi teks. Untuk API JSON, teks dikembalikan apa adanya.".into(),
             schema: json!({ "type": "object", "properties": { "url": { "type": "string" }, "max_chars": { "type": "integer" } }, "required": ["url"] }),
         },
-    ]
+    ];
+    v.extend(crate::computer::tools());
+    v
 }
 
 /// Format `tools` untuk API OpenAI-compatible.
@@ -165,7 +171,7 @@ pub fn describe(name: &str, a: &Value) -> Option<String> {
         "write_file" => Some(format!("Tulis {} ({} karakter)", a["path"].as_str().unwrap_or(""), a["content"].as_str().map(|c| c.chars().count()).unwrap_or(0))),
         "edit_file" => Some(format!("Ubah {}", a["path"].as_str().unwrap_or(""))),
         "run_command" => a["command"].as_str().map(String::from),
-        _ => None,
+        _ => crate::computer::describe(name, a).or_else(|| crate::connectors::describe(name, a)),
     }
 }
 
@@ -217,6 +223,7 @@ pub async fn run(name: &str, a: &Value, ctx: &mut ToolCtx) -> Result<ToolOut, St
         "note_save" => note_save(a, ctx),
         "note_search" => note_search(a, ctx),
         "graph_query" => graph_query(a, ctx),
+        n if crate::computer::is_computer_tool(n) => crate::computer::run(n, a, ctx).await,
         other => Err(format!("Tool \"{other}\" tidak ada.")),
     }
 }
@@ -677,13 +684,14 @@ fn memory_read(a: &Value, ctx: &ToolCtx) -> Result<ToolOut, String> {
 fn use_skill(a: &Value, ctx: &ToolCtx) -> Result<ToolOut, String> {
     let base = ctx.skills_dir.clone().ok_or_else(|| "Folder skill belum siap.".to_string())?;
     let name = a["name"].as_str().unwrap_or("");
-    let sk = crate::skills::read_skill(&base, name).ok_or_else(|| format!("Skill \"{name}\" tidak ada."))?;
+    let sk = crate::skills::read_skill(&base, name).ok_or_else(|| format!("Skill \"{name}\" tidak ditemukan."))?;
+    // Beda dari Node (yang tetap memuat): skill yang dimatikan pengguna tidak dimuat oleh model.
     if sk["enabled"].as_bool() == Some(false) {
         return Err(format!("Skill \"{name}\" sedang dimatikan oleh pengguna."));
     }
     let refs: Vec<&str> = sk["refs"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-    let refs_txt = if refs.is_empty() { String::new() } else { format!("\n\n---\nBerkas pendukung skill (baca dengan read_file bila perlu):\n{}", refs.iter().map(|r| format!("- {r}")).collect::<Vec<_>>().join("\n")) };
-    ok(format!("# Skill: {}\n\n{}{refs_txt}", sk["name"].as_str().unwrap_or(name), sk["body"].as_str().unwrap_or("").trim()))
+    let refs_txt = if refs.is_empty() { String::new() } else { format!("\n\n---\nBerkas pendukung (baca dengan read_file bila perlu):\n{}", refs.join("\n")) };
+    ok(format!("# Skill: {}\n(folder: {})\n\n{}{refs_txt}", sk["name"].as_str().unwrap_or(name), sk["dir"].as_str().unwrap_or(""), sk["body"].as_str().unwrap_or("").trim()))
 }
 
 fn vault_of(ctx: &ToolCtx) -> Result<PathBuf, String> {

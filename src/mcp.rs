@@ -22,6 +22,7 @@ const PROTOCOL: &str = "2025-03-26";
 
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
 
+#[allow(clippy::large_enum_variant)]
 enum Kind {
     Stdio { stdin: tokio::sync::Mutex<ChildStdin>, child: tokio::sync::Mutex<Child> },
     Http { url: String, headers: Vec<(String, String)>, session: Mutex<Option<String>>, client: reqwest::Client },
@@ -135,16 +136,25 @@ impl Conn {
     pub async fn close(&self) {
         if let Kind::Stdio { child, .. } = &self.kind {
             let mut c = child.lock().await;
-            #[cfg(windows)]
-            {
-                if let Some(pid) = c.id() {
-                    let pid_s = pid.to_string();
-                    let _ = Command::new("taskkill").args(["/pid", pid_s.as_str(), "/T", "/F"]).creation_flags(0x0800_0000).status().await;
-                }
+            if let Some(pid) = c.id() {
+                kill_tree(pid).await; // termasuk cucu proses (mis. npx -> node)
             }
             let _ = c.start_kill();
             let _ = tokio::time::timeout(Duration::from_secs(3), c.wait()).await;
         }
+    }
+}
+
+/// Hentikan proses beserta turunannya. Windows: taskkill /T; Unix: seluruh grup proses (anak dijalankan dengan grup sendiri).
+async fn kill_tree(pid: u32) {
+    #[cfg(windows)]
+    {
+        let pid_s = pid.to_string();
+        let _ = Command::new("taskkill").args(["/pid", pid_s.as_str(), "/T", "/F"]).creation_flags(0x0800_0000).status().await;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = Command::new("sh").arg("-c").arg(format!("kill -KILL -- -{pid} 2>/dev/null")).status().await;
     }
 }
 
@@ -170,6 +180,7 @@ pub struct McpTool {
 pub struct Mcp {
     live: Arc<Mutex<HashMap<String, Entry>>>,
     bus: Bus,
+    dir: Arc<Mutex<Option<std::path::PathBuf>>>,
 }
 
 pub fn safe_name(s: &str) -> String {
@@ -212,18 +223,17 @@ pub fn normalize_input(obj: &Value) -> Result<Map<String, Value>, String> {
         if !has_cmd && !has_url {
             return Err(format!("Server \"{name}\" perlu \"command\" (stdio) atau \"url\" (HTTP)."));
         }
-        out.insert(
-            safe_name(&name),
-            json!({
-                "command": c.get("command").cloned().unwrap_or(Value::Null),
-                "args": c.get("args").cloned().unwrap_or_else(|| json!([])),
-                "env": c.get("env").cloned().unwrap_or_else(|| json!({})),
-                "cwd": c.get("cwd").cloned().unwrap_or(Value::Null),
-                "url": c.get("url").cloned().unwrap_or(Value::Null),
-                "headers": c.get("headers").cloned().unwrap_or(Value::Null),
-                "disabled": c.get("disabled").and_then(Value::as_bool).unwrap_or(false),
-            }),
-        );
+        // Seperti Node: bidang yang tidak diisi dihilangkan (bukan null); args/env bawaan [] dan {}.
+        let mut o = Map::new();
+        for k in ["command", "cwd", "url", "headers"] {
+            if let Some(v) = c.get(k).filter(|v| !v.is_null() && !(v.is_string() && v.as_str() == Some(""))) {
+                o.insert(k.to_string(), v.clone());
+            }
+        }
+        o.insert("args".into(), c.get("args").filter(|v| !v.is_null()).cloned().unwrap_or_else(|| json!([])));
+        o.insert("env".into(), c.get("env").filter(|v| !v.is_null()).cloned().unwrap_or_else(|| json!({})));
+        o.insert("disabled".into(), json!(c.get("disabled").map(|d| d.as_bool().unwrap_or(!d.is_null())).unwrap_or(false)));
+        out.insert(safe_name(&name), Value::Object(o));
     }
     if out.is_empty() {
         return Err("Tidak ada server di JSON itu.".into());
@@ -242,37 +252,51 @@ fn mask_keys(o: &Value) -> Value {
     }
 }
 
+fn status_of(live: &Arc<Mutex<HashMap<String, Entry>>>, dir: &Path) -> Vec<Value> {
+    let live = live.lock().unwrap();
+    read_config(dir)
+        .into_iter()
+        .map(|(name, c)| {
+            let l = live.get(&name);
+            let disabled = c["disabled"].as_bool() == Some(true);
+            let mut cfg = c.clone();
+            cfg["args"] = Value::Array(c["args"].as_array().into_iter().flatten().map(|a| json!(mask_url_auth(a.as_str().unwrap_or("")))).collect());
+            if let Some(u) = c["url"].as_str() {
+                cfg["url"] = json!(mask_url_auth(u));
+            }
+            cfg["env"] = if c["env"].is_object() { mask_keys(&c["env"]) } else { json!({}) };
+            if c["headers"].is_object() {
+                cfg["headers"] = mask_keys(&c["headers"]);
+            } else if let Some(o) = cfg.as_object_mut() {
+                o.remove("headers");
+            }
+            json!({
+                "name": name, "config": cfg,
+                "status": if disabled { "mati".to_string() } else { l.map(|x| x.status.clone()).unwrap_or_else(|| "berhenti".into()) },
+                "error": l.and_then(|x| x.error.clone()),
+                "tools": l.map(|x| x.tools.iter().map(|t| json!({ "name": t["name"], "description": t["description"].as_str().unwrap_or("") })).collect::<Vec<_>>()).unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
 impl Mcp {
     pub fn new(bus: Bus) -> Self {
-        Mcp { live: Arc::new(Mutex::new(HashMap::new())), bus }
+        Mcp { live: Arc::new(Mutex::new(HashMap::new())), bus, dir: Arc::new(Mutex::new(None)) }
+    }
+
+    /// Kabari UI (SSE `mcp`) bahwa status berubah. Mengingat folder konfigurasi terakhir agar tugas latar bisa memanggilnya.
+    fn dir_cell(&self) -> Arc<Mutex<Option<std::path::PathBuf>>> {
+        self.dir.clone()
     }
 
     fn changed(&self, dir: &Path) {
-        let _ = self.bus.send(("mcp".into(), Value::Array(self.status(dir))));
+        *self.dir.lock().unwrap() = Some(dir.to_path_buf());
+        let _ = self.bus.send(("mcp".into(), Value::Array(status_of(&self.live, dir))));
     }
 
     pub fn status(&self, dir: &Path) -> Vec<Value> {
-        let live = self.live.lock().unwrap();
-        read_config(dir)
-            .into_iter()
-            .map(|(name, c)| {
-                let l = live.get(&name);
-                let disabled = c["disabled"].as_bool() == Some(true);
-                let mut cfg = c.clone();
-                cfg["args"] = Value::Array(c["args"].as_array().into_iter().flatten().map(|a| json!(mask_url_auth(a.as_str().unwrap_or("")))).collect());
-                if let Some(u) = c["url"].as_str() {
-                    cfg["url"] = json!(mask_url_auth(u));
-                }
-                cfg["env"] = if c["env"].is_object() { mask_keys(&c["env"]) } else { json!({}) };
-                cfg["headers"] = mask_keys(&c["headers"]);
-                json!({
-                    "name": name, "config": cfg,
-                    "status": if disabled { "mati".to_string() } else { l.map(|x| x.status.clone()).unwrap_or_else(|| "berhenti".into()) },
-                    "error": l.and_then(|x| x.error.clone()),
-                    "tools": l.map(|x| x.tools.iter().map(|t| json!({ "name": t["name"], "description": t["description"].as_str().unwrap_or("") })).collect::<Vec<_>>()).unwrap_or_default(),
-                })
-            })
-            .collect()
+        status_of(&self.live, dir)
     }
 
     pub async fn connect(&self, dir: &Path, name: &str) {
@@ -286,10 +310,18 @@ impl Mcp {
         self.disconnect(name).await;
         self.live.lock().unwrap().insert(name.to_string(), Entry { status: "menyambung".into(), error: None, tools: vec![], conn: None });
         self.changed(dir);
-        let res = tokio::time::timeout(Duration::from_secs(60), self.open(name, &cfg)).await;
+        // `slot` menyimpan sambungan yang sedang dibuka supaya prosesnya bisa dihentikan bila waktu habis (tidak menjadi yatim).
+        let slot: Arc<Mutex<Option<Arc<Conn>>>> = Arc::new(Mutex::new(None));
+        let res = tokio::time::timeout(Duration::from_secs(60), self.open(name, &cfg, slot.clone())).await;
         let out = match res {
             Ok(r) => r,
-            Err(_) => Err("Waktu habis saat menyambung (60 dtk). Untuk `npx`, unduhan pertama bisa lama.".to_string()),
+            Err(_) => {
+                let stuck = slot.lock().unwrap().take();
+                if let Some(c) = stuck {
+                    c.close().await;
+                }
+                Err("Waktu habis saat menyambung (60 dtk). Untuk `npx`, unduhan pertama bisa lama.".to_string())
+            }
         };
         {
             let mut live = self.live.lock().unwrap();
@@ -305,7 +337,7 @@ impl Mcp {
         self.changed(dir);
     }
 
-    async fn open(&self, name: &str, cfg: &Value) -> Result<(Arc<Conn>, Vec<Value>), String> {
+    async fn open(&self, name: &str, cfg: &Value, slot: Arc<Mutex<Option<Arc<Conn>>>>) -> Result<(Arc<Conn>, Vec<Value>), String> {
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
         let conn = if let Some(url) = cfg["url"].as_str().filter(|u| !u.is_empty()) {
             let headers: Vec<(String, String)> = cfg["headers"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string())).collect();
@@ -336,6 +368,8 @@ impl Mcp {
             cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
             #[cfg(windows)]
             cmd.creation_flags(0x0800_0000);
+            #[cfg(unix)]
+            cmd.process_group(0);
             let mut child = cmd.spawn().map_err(|e| format!("Tidak bisa menjalankan \"{command}\": {e}"))?;
             let stdin = child.stdin.take().ok_or("stdin tidak tersedia")?;
             let stdout = child.stdout.take().ok_or("stdout tidak tersedia")?;
@@ -344,6 +378,7 @@ impl Mcp {
             let bus = self.bus.clone();
             let nm = name.to_string();
             let c2 = conn.clone();
+            let dir_cell = self.dir_cell();
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stdout).lines();
                 while let Ok(Some(l)) = lines.next_line().await {
@@ -357,19 +392,29 @@ impl Mcp {
                         }
                     }
                 }
-                // stdout tertutup: server berhenti
+                // stdout tertutup: server berhenti. Hanya tandai bila entri ini masih sambungan yang sama
+                // (sambungan lama yang sudah diganti tidak boleh menandai sambungan baru "terputus").
                 pending.lock().unwrap().clear();
-                let mut g = live.lock().unwrap();
-                if let Some(e) = g.get_mut(&nm) {
-                    if e.status == "siap" {
-                        e.status = "terputus".into();
+                let changed = {
+                    let mut g = live.lock().unwrap();
+                    match g.get_mut(&nm) {
+                        Some(e) if e.status == "siap" && e.conn.as_ref().map(|c| Arc::ptr_eq(c, &c2)).unwrap_or(false) => {
+                            e.status = "terputus".into();
+                            true
+                        }
+                        _ => false,
+                    }
+                };
+                if changed {
+                    let dir = dir_cell.lock().unwrap().clone();
+                    if let Some(dir) = dir {
+                        let _ = bus.send(("mcp".into(), Value::Array(status_of(&live, &dir))));
                     }
                 }
-                drop(g);
-                let _ = bus.send(("mcp-closed".into(), json!({ "name": nm })));
             });
             conn
         };
+        *slot.lock().unwrap() = Some(conn.clone());
         let init = conn
             .request("initialize", json!({ "protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": { "name": "neva-agents", "version": env!("CARGO_PKG_VERSION") } }))
             .await;
@@ -410,9 +455,8 @@ impl Mcp {
 
     pub async fn connect_all(&self, dir: &Path) {
         let names: Vec<String> = read_config(dir).keys().cloned().collect();
-        for n in names {
-            self.connect(dir, &n).await;
-        }
+        // Paralel seperti Node: satu server lambat (mis. npx mengunduh) tidak menahan yang lain.
+        futures_util::future::join_all(names.iter().map(|n| self.connect(dir, n))).await;
     }
 
     pub async fn save_servers(&self, dir: &Path, incoming: Map<String, Value>) -> Result<Vec<String>, String> {
@@ -422,9 +466,7 @@ impl Mcp {
         }
         write_config(dir, &cur).map_err(|e| e.to_string())?;
         let names: Vec<String> = incoming.keys().cloned().collect();
-        for n in &names {
-            self.connect(dir, n).await;
-        }
+        futures_util::future::join_all(names.iter().map(|n| self.connect(dir, n))).await;
         Ok(names)
     }
 

@@ -138,12 +138,6 @@ pub fn scan_url(raw: &str, where_: &str, has_secret: bool) -> Vec<Value> {
     out
 }
 
-/// Laporan untuk alamat API model (kunci akan dikirim ke sana).
-pub fn scan_api_report(base: &str, has_key: bool) -> Value {
-    let host = reqwest::Url::parse(base).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| base.to_string());
-    make_report("api", &host, vec![(host.clone(), scan_url(base, "Alamat API", has_key))])
-}
-
 // ---------------------------------------------------------------- server MCP
 
 const SHELLS: [&str; 15] = ["sh", "bash", "zsh", "dash", "fish", "csh", "ksh", "cmd", "powershell", "pwsh", "wscript", "cscript", "mshta", "rundll32", "regsvr32"];
@@ -169,9 +163,7 @@ fn cmd_base(cmd: &str) -> String {
 pub fn package_specs(base: &str, args: &[String]) -> Vec<(&'static str, String)> {
     let (eco, rest): (&'static str, &[String]) = if ["npx", "bunx", "pnpx"].contains(&base) {
         ("npm", args)
-    } else if ["pnpm", "yarn"].contains(&base) && args.first().map(String::as_str) == Some("dlx") {
-        ("npm", &args[1..])
-    } else if base == "bun" && args.first().map(String::as_str) == Some("x") {
+    } else if (["pnpm", "yarn"].contains(&base) && args.first().map(String::as_str) == Some("dlx")) || (base == "bun" && args.first().map(String::as_str) == Some("x")) {
         ("npm", &args[1..])
     } else if base == "uvx" {
         ("pypi", args)
@@ -227,8 +219,8 @@ fn lev(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
     let mut d: Vec<Vec<usize>> = (0..=a.len()).map(|i| { let mut r = vec![0; b.len() + 1]; r[0] = i; r }).collect();
-    for j in 1..=b.len() {
-        d[0][j] = j;
+    for (j, v) in d[0].iter_mut().enumerate().skip(1) {
+        *v = j;
     }
     for i in 1..=a.len() {
         for j in 1..=b.len() {
@@ -534,6 +526,60 @@ pub fn scan_skill_dir(dir: &Path) -> Vec<Value> {
     out
 }
 
+// ---------------------------------------------------------------- arsip zip
+
+/// Ringkasan satu entri arsip (nama, ukuran setelah diekstrak, mode Unix bila ada).
+pub struct ZipEntryInfo {
+    pub name: String,
+    pub size: u64,
+    pub unix_mode: Option<u32>,
+}
+
+pub struct ZipScan {
+    pub findings: Vec<Value>,
+    /// Indeks entri yang tidak boleh diekstrak (zip slip, tautan simbolik).
+    pub skip: Vec<usize>,
+}
+
+/// Nama entri yang keluar dari folder tujuan: ada segmen `..`, jalur absolut, huruf drive, atau NUL.
+fn zip_name_escapes(name: &str) -> bool {
+    if name.split(['/', '\\']).any(|p| p == "..") || name.starts_with('/') || name.starts_with('\\') || name.contains('\0') {
+        return true;
+    }
+    let b = name.as_bytes();
+    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+}
+
+/// Periksa isi arsip zip SEBELUM diekstrak (port `scanZipEntries`). Temuan + indeks entri yang harus dilewati.
+pub fn scan_zip_entries(entries: &[ZipEntryInfo]) -> ZipScan {
+    let mut findings: Vec<Value> = Vec::new();
+    let mut skip: Vec<usize> = Vec::new();
+    let (mut slip, mut links): (Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new());
+    let mut total: u64 = 0;
+    for (i, e) in entries.iter().enumerate() {
+        total = total.saturating_add(e.size);
+        if zip_name_escapes(&e.name) {
+            slip.push(&e.name);
+            skip.push(i);
+            continue;
+        }
+        if e.unix_mode.map(|m| m & 0o170000 == 0o120000).unwrap_or(false) {
+            links.push(&e.name);
+            skip.push(i);
+        }
+    }
+    if let Some(first) = slip.first() {
+        findings.push(finding(DANGER, "Arsip repo", &format!("{} entri menunjuk ke luar folder (mis. “{first}”)", slip.len()), "Teknik “zip slip”: berkas bisa ditulis ke luar folder skill dan menimpa berkas lain di komputermu. Entri ini dilewati kalau kamu melanjutkan.", None));
+    }
+    if let Some(first) = links.first() {
+        findings.push(finding(DANGER, "Arsip repo", &format!("{} tautan simbolik (mis. “{first}”)", links.len()), "Tautan bisa menunjuk ke berkas lain di komputermu lalu ikut tersalin. Entri ini dilewati kalau kamu melanjutkan.", None));
+    }
+    if total > 300 * 1024 * 1024 || entries.len() > 20000 {
+        findings.push(finding(WARN, "Arsip repo", "Ukuran arsip sangat besar setelah diekstrak", "Arsip yang “mengembang” sebesar ini bisa menghabiskan disk (zip bomb) atau menyembunyikan banyak berkas.", None));
+    }
+    ZipScan { findings, skip }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -588,5 +634,26 @@ mod tests {
         assert!(sensitive_path("C:\\").is_some());
         assert!(sensitive_path("~/.ssh/id_rsa").is_some());
         assert!(sensitive_path("D:/proyek/app").is_none());
+    }
+
+    #[test]
+    fn zip_slip_dan_tautan_dilewati() {
+        let e = |n: &str, mode: Option<u32>| ZipEntryInfo { name: n.into(), size: 10, unix_mode: mode };
+        let r = scan_zip_entries(&[e("r/ok.md", None), e("r/../../evil", None), e("/abs/x", None), e("C:\\win.txt", None), e("a\\..\\b", None), e("r/link", Some(0o120777)), e("r/file", Some(0o100644))]);
+        assert_eq!(r.skip, vec![1, 2, 3, 4, 5]);
+        assert_eq!(r.findings.len(), 2);
+        assert!(r.findings.iter().all(|f| f["level"] == DANGER));
+        assert!(r.findings[0]["what"].as_str().unwrap().starts_with("4 entri menunjuk ke luar folder"));
+        assert!(r.findings[1]["what"].as_str().unwrap().starts_with("1 tautan simbolik"));
+    }
+
+    #[test]
+    fn zip_bersih_tanpa_temuan_dan_besar_hanya_peringatan() {
+        let ok = scan_zip_entries(&[ZipEntryInfo { name: "r/SKILL.md".into(), size: 5, unix_mode: None }]);
+        assert!(ok.findings.is_empty() && ok.skip.is_empty());
+        let big = scan_zip_entries(&[ZipEntryInfo { name: "r/a.bin".into(), size: 400 * 1024 * 1024, unix_mode: None }]);
+        assert_eq!(big.findings.len(), 1);
+        assert_eq!(big.findings[0]["level"], WARN);
+        assert!(big.skip.is_empty());
     }
 }

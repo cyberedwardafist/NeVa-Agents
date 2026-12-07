@@ -1,9 +1,16 @@
 # Changelog
 
+## 2.1.0
+- Semua fase porting Node → Rust selesai; tidak ada rute `/api/*` yang dipakai UI yang masih `NOT_PORTED`.
+- Model API online (api-list, add-api, tes koneksi, impor eksternal, relink) dengan gerbang keamanan alamat/kunci; katalog 24 entri dan konektor bawaan (AnythingLLM, ComfyUI, Upscayl, Buzz); retry/timeout stream.
+- MCP dan skill disempurnakan (pemeriksaan isi zip sebelum ekstraksi, TTL unduhan, grup proses), tools komputer (`open_path`, `launch_app`, `screenshot`, `send_keys`), server MCP Cursor bawaan (`--mcp-cursor`).
+- Suara: whisper.cpp, Piper, F5-TTS (sidecar Python tersemat), suara kloning, mode live/standby, `Range` di `/api/file`.
+- Pindah lokasi data transaksional (rencana, terapkan, pulihkan), Ollama penuh (pasang/jalan/impor), unduhan multi-segmen 4 koneksi, graphify.
+- Prompt mode suara/live/standby disamakan dengan Node; gambar hasil tool tampil di UI.
+- UI: opsi "Pakai di tempat" untuk impor GGUF lokal (berkas tidak disalin) dan kartu unduhan/pemasangan yang lebih rapi (`web/css/jobs.css`).
+
 ## 2.0.0 (dalam pengerjaan)
 - Penulisan ulang ke Rust (axum + WebView2 lewat tao/wry), menggantikan Node + Electron.
-- Fase 6b: model API online (daftar, tambah, tes, hubungkan ulang) dengan pemeriksaan alamat API.
-- Opsi "Pakai di tempat" untuk impor GGUF lokal dan kartu unduhan yang lebih rapi.
 - Fase 6a: MCP, skill dari GitHub, pemeriksa keamanan; llama-server dan server MCP dihentikan saat aplikasi ditutup.
 - Fase 5a: vault Obsidian (catatan otomatis, graf tautan, pencarian) dan tools note_save/note_search/graph_query.
 - Fase 4a: agen dengan tools (berkas, perintah, web), izin dan persetujuan.

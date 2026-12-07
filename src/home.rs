@@ -1,7 +1,7 @@
 //! Menentukan lokasi penyimpanan NeVa (port dari `server/home.cjs`).
 //!
 //! Urutan: NEVA_HOME (dikunci) > berkas penunjuk `neva-lokasi.json` (pilihan pengguna)
-//! > folder `data/` di folder aplikasi > folder lama ~/NeVaAgents > BELUM DIPILIH.
+//! → folder `data/` di folder aplikasi > folder lama ~/NeVaAgents > BELUM DIPILIH.
 //! Setiap jenis data punya folder sendiri; yang tidak dipilih ikut folder induk.
 
 use std::collections::BTreeMap;
@@ -178,6 +178,7 @@ pub fn write_pointer(root: &Path, dirs: &BTreeMap<String, PathBuf>) -> Result<Pa
     Err(format!("Tidak bisa menyimpan lokasi penyimpanan: {last}"))
 }
 
+#[allow(dead_code)] // dicadangkan: kembali ke lokasi bawaan
 pub fn remove_pointers() {
     for f in pointer_candidates() {
         let _ = fs::remove_file(f);

@@ -1,6 +1,8 @@
 //! Klien SSE untuk /v1/chat/completions (kompatibel OpenAI: llama-server, Ollama, API online) — port dari `engine/stream.js`.
 //! Fase ini: teks + penalaran. Tool-calling (tools/tool_calls) menyusul di fase agen.
 
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use regex::Regex;
@@ -200,14 +202,14 @@ pub fn describe_http_error(status: u16, text: &str, host: &str) -> String {
         if quota.is_match(&detail) {
             format!("Kuota atau saldo di {host} habis (429).")
         } else {
-            format!("Terlalu banyak permintaan ke {host} (429). Tunggu sebentar lalu coba lagi.")
+            format!("Terlalu banyak permintaan ke {host} (429); sudah dicoba ulang beberapa kali. Tunggu sebentar lalu coba lagi.")
         }
     } else if status == 413 || (status == 400 && ["context", "too long", "too many tokens", "maximum", "token limit", "max_tokens"].iter().any(|k| lc.contains(k))) {
         format!("Percakapan terlalu panjang untuk model ini ({status}). Mulai percakapan baru, atau kecilkan ukuran konteks di Model → Atur.")
     } else if status == 400 && (lc.contains("tool") || lc.contains("function")) {
         format!("Model ini tampaknya tidak mendukung pemanggilan alat / tool calling ({status}).")
     } else if status >= 500 {
-        format!("Server {host} sedang bermasalah ({status}).")
+        format!("Server {host} sedang bermasalah ({status}); sudah dicoba ulang beberapa kali.")
     } else {
         format!("Mesin model membalas {status}.")
     };
@@ -276,6 +278,57 @@ fn handle_line(line: &str, host: &str, finish: &mut Option<String>, usage: &mut 
     Ok(())
 }
 
+const RETRY_STATUS: [u16; 8] = [408, 425, 429, 500, 502, 503, 504, 529];
+
+/// Alamat dasar yang menolak `stream_options`: tidak dipakai lagi untuk alamat itu.
+fn no_usage() -> &'static Mutex<HashSet<String>> {
+    static S: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn is_loopback(u: &str) -> bool {
+    let h = host_of(u);
+    let name = if let Some(rest) = h.strip_prefix('[') { rest.split(']').next().unwrap_or("").to_string() } else { h.split(':').next().unwrap_or("").to_string() };
+    name == "localhost" || name == "::1" || name.starts_with("127.")
+}
+
+fn backoff(n: u32) -> Duration {
+    let base = (1000u64 << (n.saturating_sub(1)).min(3)).min(8000);
+    Duration::from_millis(base + rand::random::<u64>() % 300)
+}
+
+/// `Retry-After` (detik atau tanggal HTTP), dibatasi 30 detik.
+fn retry_after(h: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let v = h.get("retry-after")?.to_str().ok()?.trim().to_string();
+    if let Ok(sec) = v.parse::<f64>() {
+        return Some(Duration::from_millis((sec.max(0.0) * 1000.0).min(30_000.0) as u64));
+    }
+    let d = chrono::DateTime::parse_from_rfc2822(&v).ok()?;
+    let ms = (d.timestamp_millis() - chrono::Utc::now().timestamp_millis()).clamp(0, 30_000);
+    Some(Duration::from_millis(ms as u64))
+}
+
+async fn wait_abortable(d: Duration, abort: &mut watch::Receiver<bool>) -> Result<(), String> {
+    tokio::select! {
+        _ = tokio::time::sleep(d) => Ok(()),
+        _ = wait_abort(abort) => Err(ABORTED.to_string()),
+    }
+}
+
+/// Pengaturan klien. `retries: None` = 0 untuk mesin lokal (127.0.0.1/localhost), 3 untuk server online.
+#[derive(Clone, Copy)]
+pub struct StreamOpts {
+    pub retries: Option<u32>,
+    pub first_byte: Duration,
+    pub idle: Duration,
+}
+
+impl Default for StreamOpts {
+    fn default() -> Self {
+        StreamOpts { retries: None, first_byte: Duration::from_secs(120), idle: Duration::from_secs(120) }
+    }
+}
+
 pub async fn chat_stream(
     t: &Target,
     messages: &[Value],
@@ -284,35 +337,79 @@ pub async fn chat_stream(
     abort: &mut watch::Receiver<bool>,
     on: &mut (dyn FnMut(Ev) + Send),
 ) -> Result<(), String> {
+    chat_stream_opts(t, messages, tools, temperature, abort, on, StreamOpts::default()).await
+}
+
+/// Tahan banting untuk API online: batas waktu, ulang otomatis (429/5xx/jaringan) dengan jeda bertahap dan `Retry-After`,
+/// cadangan tanpa `stream_options`, dan pesan galat yang bisa dimengerti.
+pub async fn chat_stream_opts(
+    t: &Target,
+    messages: &[Value],
+    tools: &Value,
+    temperature: f64,
+    abort: &mut watch::Receiver<bool>,
+    on: &mut (dyn FnMut(Ev) + Send),
+    o: StreamOpts,
+) -> Result<(), String> {
     let client = reqwest::Client::new();
     let host = host_of(&t.base_url);
-    let mut with_usage = true;
+    let max_retries = o.retries.unwrap_or(if is_loopback(&t.base_url) { 0 } else { 3 });
+    let mut with_usage = !no_usage().lock().unwrap().contains(&t.base_url);
     let opts_re = Regex::new(r"(?i)stream_options|include_usage|unknown (parameter|field|argument)|unrecognized|extra inputs|additional properties").unwrap();
+    let quota_re = Regex::new(r"(?i)quota|billing|credit|insufficient|balance|exceeded your current").unwrap();
+    let mut attempt: u32 = 0;
 
     let resp = loop {
+        if *abort.borrow() {
+            return Err(ABORTED.to_string());
+        }
         let mut body = json!({ "model": t.api_model, "messages": messages, "stream": true, "temperature": temperature });
         if with_usage {
             body["stream_options"] = json!({ "include_usage": true });
         }
         if tools.as_array().map(|a| !a.is_empty()).unwrap_or(false) {
             body["tools"] = tools.clone();
+            body["tool_choice"] = json!("auto");
         }
         let mut rb = client.post(format!("{}/chat/completions", t.base_url)).json(&body);
         if let Some(b) = &t.bearer {
             rb = rb.bearer_auth(b);
         }
         let sent = tokio::select! {
-            r = rb.send() => r,
+            r = tokio::time::timeout(o.first_byte, rb.send()) => r,
             _ = wait_abort(abort) => return Err(ABORTED.to_string()),
         };
-        let r = sent.map_err(|e| format!("Tidak bisa menghubungi {host}: {e}"))?;
+        let r = match sent {
+            Ok(Ok(r)) => r,
+            other => {
+                let timed_out = other.is_err();
+                if attempt < max_retries {
+                    attempt += 1;
+                    wait_abortable(backoff(attempt), abort).await?;
+                    continue;
+                }
+                return Err(match other {
+                    Err(_) => format!("Server {host} tidak menjawab dalam {} detik.", o.first_byte.as_secs()),
+                    Ok(Err(e)) if !timed_out => format!("Tidak bisa menghubungi {host}: {e}"),
+                    _ => format!("Tidak bisa menghubungi {host}."),
+                });
+            }
+        };
         if r.status().is_success() {
             break r;
         }
         let status = r.status().as_u16();
+        let wait = retry_after(r.headers());
         let text: String = r.text().await.unwrap_or_default().chars().take(1500).collect();
+        // Sebagian penyedia menolak stream_options: ulangi tanpa itu (dan ingat untuk alamat ini).
         if status == 400 && with_usage && opts_re.is_match(&text) {
             with_usage = false;
+            no_usage().lock().unwrap().insert(t.base_url.clone());
+            continue;
+        }
+        if RETRY_STATUS.contains(&status) && attempt < max_retries && !(status == 429 && quota_re.is_match(&text)) {
+            attempt += 1;
+            wait_abortable(wait.unwrap_or_else(|| backoff(attempt)), abort).await?;
             continue;
         }
         return Err(describe_http_error(status, &text, &host));
@@ -325,10 +422,10 @@ pub async fn chat_stream(
     let mut calls: Vec<RawCall> = Vec::new();
     loop {
         let chunk = tokio::select! {
-            c = tokio::time::timeout(Duration::from_secs(120), resp.chunk()) => match c {
+            c = tokio::time::timeout(o.idle, resp.chunk()) => match c {
                 Ok(Ok(v)) => v,
                 Ok(Err(e)) => return Err(format!("Koneksi ke {host} terputus di tengah jawaban: {e}")),
-                Err(_) => return Err(format!("Server {host} berhenti mengirim data selama 120 detik; sambungan diputus.")),
+                Err(_) => return Err(format!("Server {host} berhenti mengirim data selama {} detik; sambungan diputus.", o.idle.as_secs())),
             },
             _ = wait_abort(abort) => return Err(ABORTED.to_string()),
         };
@@ -354,4 +451,273 @@ pub async fn chat_stream(
     }
     on(Ev::Done { finish, usage });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    //! Port dari `tests/api-engine.test.js` (klien stream): server tiruan = server axum kecil di sini.
+    use std::convert::Infallible;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+
+    use axum::body::{Body, Bytes};
+    use axum::http::{header, HeaderMap, StatusCode};
+    use axum::response::{IntoResponse, Response};
+    use axum::Router;
+    use futures_util::StreamExt;
+
+    use super::*;
+
+    type H = Arc<dyn Fn(usize, Value) -> Pin<Box<dyn Future<Output = Response> + Send>> + Send + Sync>;
+    type Reqs = Arc<Mutex<Vec<(HeaderMap, Value)>>>;
+
+    fn h<F, Fut>(f: F) -> H
+    where
+        F: Fn(usize, Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Response> + Send + 'static,
+    {
+        Arc::new(move |n, v| Box::pin(f(n, v)))
+    }
+
+    async fn fake(handler: H) -> (String, Reqs) {
+        let reqs: Reqs = Arc::new(Mutex::new(Vec::new()));
+        let r2 = reqs.clone();
+        let app = Router::new().fallback(move |headers: HeaderMap, body: Bytes| {
+            let handler = handler.clone();
+            let r2 = r2.clone();
+            async move {
+                let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let n = {
+                    let mut g = r2.lock().unwrap();
+                    g.push((headers, v.clone()));
+                    g.len()
+                };
+                handler(n, v).await
+            }
+        });
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(l, app).await;
+        });
+        (format!("http://127.0.0.1:{port}/v1"), reqs)
+    }
+
+    fn sse(parts: &[Value]) -> Response {
+        let mut body = String::new();
+        for p in parts {
+            body.push_str(&format!("data: {p}\n\n"));
+        }
+        body.push_str("data: [DONE]\n\n");
+        ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
+    }
+
+    fn ok_stream() -> Response {
+        sse(&[
+            json!({ "choices": [{ "delta": { "content": "Ha" } }] }),
+            json!({ "choices": [{ "delta": { "content": "lo" } }] }),
+            json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }], "usage": { "prompt_tokens": 5, "completion_tokens": 2 } }),
+        ])
+    }
+
+    fn jerr(status: u16, body: Value) -> Response {
+        (StatusCode::from_u16(status).unwrap(), [(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response()
+    }
+
+    fn opts(retries: Option<u32>) -> StreamOpts {
+        StreamOpts { retries, first_byte: Duration::from_secs(5), idle: Duration::from_secs(5) }
+    }
+
+    async fn go(url: &str, o: StreamOpts) -> (Result<(), String>, String, Value, Vec<RawCall>) {
+        let (_tx, mut rx) = watch::channel(false);
+        let t = Target { base_url: url.into(), api_model: "m".into(), bearer: Some("k".into()) };
+        let mut text = String::new();
+        let mut usage = Value::Null;
+        let mut calls: Vec<RawCall> = Vec::new();
+        let r = {
+            let mut on = |e: Ev| match e {
+                Ev::Text(d) => text.push_str(&d),
+                Ev::Done { usage: u, .. } => usage = u,
+                Ev::ToolCalls(c) => calls = c,
+                _ => {}
+            };
+            chat_stream_opts(&t, &[json!({ "role": "user", "content": "hai" })], &json!([]), 0.6, &mut rx, &mut on, o).await
+        };
+        (r, text, usage, calls)
+    }
+
+    #[tokio::test]
+    async fn teks_penggunaan_token_dan_header_kunci() {
+        let (url, reqs) = fake(h(|_, _| async { ok_stream() })).await;
+        let (r, text, usage, _) = go(&url, opts(None)).await;
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(text, "Halo");
+        assert_eq!(usage["completion_tokens"], 2);
+        let g = reqs.lock().unwrap();
+        assert_eq!(g[0].0.get("authorization").unwrap(), "Bearer k");
+        assert_eq!(g[0].1["stream_options"]["include_usage"], true);
+    }
+
+    #[tokio::test]
+    async fn tool_call_terakit_dari_potongan() {
+        let (url, _) = fake(h(|_, _| async {
+            sse(&[
+                json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "id": "c1", "function": { "name": "read_", "arguments": "{\"pa" } }] } }] }),
+                json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "function": { "name": "file", "arguments": "th\":\"a\"}" } }] } }] }),
+                json!({ "choices": [{ "delta": {}, "finish_reason": "tool_calls" }] }),
+            ])
+        }))
+        .await;
+        let (r, _, _, calls) = go(&url, opts(None)).await;
+        assert!(r.is_ok());
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "read_file");
+        assert_eq!(calls[0].args, "{\"path\":\"a\"}");
+    }
+
+    #[tokio::test]
+    async fn status_401_jelas_dan_tidak_diulang() {
+        let (url, reqs) = fake(h(|_, _| async { jerr(401, json!({ "error": { "message": "Incorrect API key" } })) })).await;
+        let (r, ..) = go(&url, opts(Some(3))).await;
+        let e = r.unwrap_err();
+        assert!(e.contains("Kunci API ditolak") && e.contains("127.0.0.1") && e.contains("Incorrect API key"), "{e}");
+        assert_eq!(reqs.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn status_429_diulang_hormati_retry_after_lalu_berhasil() {
+        let (url, reqs) = fake(h(|n, _| async move {
+            if n == 1 {
+                let mut r = jerr(429, json!({ "error": { "message": "slow down" } }));
+                r.headers_mut().insert("retry-after", "0".parse().unwrap());
+                r
+            } else {
+                ok_stream()
+            }
+        }))
+        .await;
+        let t0 = std::time::Instant::now();
+        let (r, text, ..) = go(&url, opts(Some(3))).await;
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(text, "Halo");
+        assert_eq!(reqs.lock().unwrap().len(), 2);
+        assert!(t0.elapsed() < Duration::from_millis(900), "Retry-After: 0 harus menang atas jeda bertahap");
+    }
+
+    #[tokio::test]
+    async fn status_429_kuota_habis_tidak_diulang() {
+        let (url, reqs) = fake(h(|_, _| async { jerr(429, json!({ "error": { "message": "You exceeded your current quota" } })) })).await;
+        let (r, ..) = go(&url, opts(Some(3))).await;
+        assert!(r.unwrap_err().contains("Kuota atau saldo"));
+        assert_eq!(reqs.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn status_503_terus_menerus_diulang_sebatas_batas_lalu_gagal() {
+        let (url, reqs) = fake(h(|_, _| async { jerr(503, json!({ "error": "down" })) })).await;
+        let (r, ..) = go(&url, opts(Some(1))).await;
+        assert!(r.unwrap_err().contains("sedang bermasalah (503)"));
+        assert_eq!(reqs.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn mesin_lokal_tidak_diulang_secara_bawaan() {
+        let (url, reqs) = fake(h(|_, _| async { jerr(503, json!({})) })).await;
+        let (r, ..) = go(&url, opts(None)).await;
+        assert!(r.is_err());
+        assert_eq!(reqs.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn stream_options_ditolak_diulang_tanpa_itu_dan_diingat() {
+        let (url, reqs) = fake(h(|_, v| async move {
+            if v.get("stream_options").is_some() {
+                jerr(400, json!({ "error": { "message": "Unknown parameter: stream_options" } }))
+            } else {
+                ok_stream()
+            }
+        }))
+        .await;
+        let (r, text, ..) = go(&url, opts(None)).await;
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(text, "Halo");
+        assert_eq!(reqs.lock().unwrap().len(), 2);
+        let (r2, ..) = go(&url, opts(None)).await;
+        assert!(r2.is_ok());
+        let g = reqs.lock().unwrap();
+        assert_eq!(g.len(), 3, "permintaan berikutnya langsung tanpa stream_options");
+        assert!(g[2].1.get("stream_options").is_none());
+    }
+
+    #[tokio::test]
+    async fn batas_waktu_menunggu_jawaban_pertama() {
+        let (url, _) = fake(h(|_, _| async {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            ok_stream()
+        }))
+        .await;
+        let o = StreamOpts { retries: Some(0), first_byte: Duration::from_millis(300), idle: Duration::from_secs(5) };
+        let (r, ..) = go(&url, o).await;
+        assert!(r.unwrap_err().contains("tidak menjawab"));
+    }
+
+    #[tokio::test]
+    async fn aliran_macet_diputus_teks_yang_sudah_datang_tetap_sampai() {
+        let (url, _) = fake(h(|_, _| async {
+            let first = Bytes::from(format!("data: {}\n\n", json!({ "choices": [{ "delta": { "content": "Sebagian" } }] })));
+            let s = futures_util::stream::iter(vec![Ok::<Bytes, Infallible>(first)]).chain(futures_util::stream::pending());
+            ([(header::CONTENT_TYPE, "text/event-stream")], Body::from_stream(s)).into_response()
+        }))
+        .await;
+        let o = StreamOpts { retries: Some(0), first_byte: Duration::from_secs(5), idle: Duration::from_millis(300) };
+        let (r, text, ..) = go(&url, o).await;
+        assert!(r.unwrap_err().contains("berhenti mengirim data"));
+        assert_eq!(text, "Sebagian");
+    }
+
+    #[tokio::test]
+    async fn pembatalan_saat_menunggu_ulang_berhenti_cepat() {
+        let (url, _) = fake(h(|_, _| async { jerr(503, json!({})) })).await;
+        let (tx, mut rx) = watch::channel(false);
+        let t = Target { base_url: url, api_model: "m".into(), bearer: None };
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let _ = tx.send(true);
+        });
+        let mut on = |_: Ev| {};
+        let t0 = std::time::Instant::now();
+        let r = chat_stream_opts(&t, &[json!({ "role": "user", "content": "hai" })], &json!([]), 0.6, &mut rx, &mut on, opts(Some(3))).await;
+        assert_eq!(r.unwrap_err(), ABORTED);
+        assert!(t0.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn galat_dari_server_di_tengah_aliran_diteruskan() {
+        let (url, _) = fake(h(|_, _| async { sse(&[json!({ "choices": [{ "delta": { "content": "x" } }] }), json!({ "error": { "message": "kapasitas penuh" } })]) })).await;
+        let (r, ..) = go(&url, opts(None)).await;
+        assert!(r.unwrap_err().contains("kapasitas penuh"));
+    }
+
+    #[test]
+    fn describe_http_error_konteks_panjang_dan_tool_tak_didukung() {
+        let a = describe_http_error(400, r#"{"error":{"message":"maximum context length exceeded"}}"#, "h");
+        assert!(a.contains("terlalu panjang"), "{a}");
+        let b = describe_http_error(400, r#"{"error":{"message":"tools are not supported"}}"#, "h");
+        assert!(b.contains("tool calling"), "{b}");
+        assert!(describe_http_error(500, "", "h").contains("sudah dicoba ulang"));
+    }
+
+    #[test]
+    fn loopback_dan_retry_after() {
+        assert!(is_loopback("http://127.0.0.1:8080/v1"));
+        assert!(is_loopback("http://localhost:11434/v1"));
+        assert!(is_loopback("http://[::1]:1234/v1"));
+        assert!(!is_loopback("https://api.openai.com/v1"));
+        let mut hm = reqwest::header::HeaderMap::new();
+        hm.insert("retry-after", "7".parse().unwrap());
+        assert_eq!(retry_after(&hm), Some(Duration::from_secs(7)));
+        hm.insert("retry-after", "999".parse().unwrap());
+        assert_eq!(retry_after(&hm), Some(Duration::from_secs(30)));
+    }
 }

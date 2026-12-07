@@ -88,6 +88,8 @@ pub fn decide(settings: &Value, loc: &Locations, tool: &ToolDef, args: &Value, c
         "net" => {
             if tool.name == "web_search" || tool.name == "web_fetch" { v("allow", None, false) } else { v("ask", Some("Akses jaringan"), false) }
         }
+        "ui" => v("ask", Some("Mengendalikan komputer / membuka aplikasi"), false),
+        "mcp" => v("ask", Some("Alat dari server MCP"), false),
         _ => v("ask", None, false),
     }
 }

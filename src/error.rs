@@ -10,19 +10,20 @@ pub struct ApiError {
     pub error: String,
     pub code: Option<String>,
     /// Bidang tambahan di badan JSON (mis. `report`, `token` untuk galat UNSAFE).
-    pub extra: Map<String, Value>,
+    /// Dibungkus `Box` supaya `ApiError` kecil (hindari `clippy::result_large_err`); `None` = tidak ada bidang tambahan.
+    pub extra: Option<Box<Map<String, Value>>>,
 }
 
 impl ApiError {
     pub fn new(status: StatusCode, msg: impl Into<String>) -> Self {
-        Self { status, error: msg.into(), code: None, extra: Map::new() }
+        Self { status, error: msg.into(), code: None, extra: None }
     }
     /// 400, seperti `wrap()` di versi Node untuk galat biasa.
     pub fn bad(msg: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, msg)
     }
     pub fn with_extra(mut self, key: &str, v: Value) -> Self {
-        self.extra.insert(key.to_string(), v);
+        self.extra.get_or_insert_with(Default::default).insert(key.to_string(), v);
         self
     }
     pub fn with_code(mut self, code: &str) -> Self {
@@ -45,7 +46,7 @@ impl IntoResponse for ApiError {
         if let Some(c) = self.code {
             m.insert("code".into(), Value::String(c));
         }
-        for (k, v) in self.extra {
+        for (k, v) in self.extra.into_iter().flat_map(|b| *b) {
             m.insert(k, v);
         }
         (self.status, Json(Value::Object(m))).into_response()

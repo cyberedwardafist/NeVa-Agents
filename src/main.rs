@@ -4,8 +4,15 @@
 #![recursion_limit = "256"]
 
 mod agent;
+mod apimodels;
+mod apps;
+mod catalog;
+mod connectors;
+mod safety_api;
 mod chatstream;
+mod computer;
 mod config;
+mod cursor_mcp;
 mod engine;
 mod mcp;
 mod models;
@@ -18,17 +25,29 @@ mod store;
 mod tools;
 mod error;
 mod fsbrowse;
+mod graphify;
 mod hf;
 mod home;
 mod jobs;
+mod ollama;
 mod server;
 mod storage;
+mod storage_move;
 mod updater;
 mod vault;
 mod window;
+mod f5;
+mod rangefile;
+mod voice;
+mod whisper;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Server MCP Cursor bawaan: stdout = protokol JSON-RPC, jadi ditangani SEBELUM server/jendela/banner apa pun.
+    if args.iter().any(|a| a == "--mcp-cursor") {
+        cursor_mcp::run_stdio();
+        return;
+    }
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("NeVa Agents {}", server::VERSION);
         return;

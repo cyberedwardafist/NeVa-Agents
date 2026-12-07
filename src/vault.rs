@@ -60,7 +60,7 @@ pub fn safe_name(t: &str, max: usize) -> String {
     let a = re.replace_all(t, " ");
     let a = a.split_whitespace().collect::<Vec<_>>().join(" ");
     let a: String = a.chars().take(max).collect();
-    let a = a.trim_end_matches(|c| c == '.' || c == ' ').to_string();
+    let a = a.trim_end_matches(['.', ' ']).to_string();
     if a.is_empty() { "tanpa-judul".to_string() } else { a }
 }
 
@@ -181,6 +181,7 @@ fn push_uniq(v: &mut Vec<String>, x: String) {
 /// Kumpulkan tautan dan buat catatan pendukung (berkas, sumber, model) dari isi percakapan.
 fn collect(vault: &Path, models_dir: Option<&Path>, chat: &Value) -> Links {
     let mut links = Links::default();
+    let topic_re = Regex::new(r"[^a-z0-9_-]+").unwrap();
     let make = |folder: &str, name: &str, content: String| write_once(&vault.join(folder).join(format!("{name}.md")), &content);
     let cwd = PathBuf::from(chat["cwd"].as_str().unwrap_or("."));
     for m in chat["messages"].as_array().into_iter().flatten() {
@@ -225,7 +226,7 @@ fn collect(vault: &Path, models_dir: Option<&Path>, chat: &Value) -> Links {
                 make(F_SRC, &nm, format!("{}# {nm}\n\n{}\n", fm(&[("tags", json!(["neva", "sumber", "pencarian"])), ("kueri", json!(q)), ("dicari", json!(now))]), clip(res, 3500)));
             } else if name == "memory_save" {
                 let topic = a["topic"].as_str().unwrap_or("umum").to_lowercase();
-                let t = Regex::new(r"[^a-z0-9_-]+").unwrap().replace_all(&topic, "-").trim_matches('-').to_string();
+                let t = topic_re.replace_all(&topic, "-").trim_matches('-').to_string();
                 push_uniq(&mut links.mem, safe_name(if t.is_empty() { "umum" } else { &t }, 60));
             }
         }
@@ -433,6 +434,8 @@ pub fn scan_notes(vault: &Path) -> Vec<Note> {
     let link_re = Regex::new(r"\[\[([^\]\n]+?)\]\]").unwrap();
     let tag_re = Regex::new(r"(?m)(?:^|[\s(])#([\p{L}\p{N}_/-]*\p{L}[\p{L}\p{N}_/-]*)").unwrap();
     let head_re = Regex::new(r"(?m)^#\s+(.+)$").unwrap();
+    let heading_line_re = Regex::new(r"(?m)^#.*$").unwrap();
+    let md_mark_re = Regex::new(r"[>*_`\[\]]").unwrap();
     let mut notes = Vec::new();
     for abs in files {
         let Ok(md) = fs::metadata(&abs) else { continue };
@@ -458,8 +461,8 @@ pub fn scan_notes(vault: &Path) -> Vec<Note> {
         let folder = rel.split_once('/').map(|x| x.0.to_string()).unwrap_or_default();
         let base = abs.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let heading = head_re.captures(&body).map(|c| c[1].trim().to_string());
-        let snippet_src = Regex::new(r"(?m)^#.*$").unwrap().replace_all(&body, "").into_owned();
-        let snippet: String = Regex::new(r"[>*_`\[\]]").unwrap().replace_all(&snippet_src, "").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(220).collect();
+        let snippet_src = heading_line_re.replace_all(&body, "").into_owned();
+        let snippet: String = md_mark_re.replace_all(&snippet_src, "").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(220).collect();
         notes.push(Note {
             title: front.get("judul").and_then(Value::as_str).map(String::from).or(heading).unwrap_or_else(|| base.clone()),
             name: base,
@@ -506,7 +509,7 @@ pub fn search_notes(vault: &Path, query: &str, limit: usize) -> Vec<Value> {
             out.push((score, json!({ "rel": n.rel, "title": n.title, "score": score, "snippet": snippet })));
         }
     }
-    out.sort_by(|a, b| b.0.cmp(&a.0));
+    out.sort_by_key(|x| std::cmp::Reverse(x.0));
     out.into_iter().take(limit).map(|x| x.1).collect()
 }
 
@@ -528,6 +531,18 @@ pub fn count_notes(vault: &Path) -> usize {
 // ---------------------------------------------------------------- graf
 
 pub fn build_graph(vault: &Path) -> Value {
+    build_graph_with(vault, None)
+}
+
+fn idstr(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Graf vault; `graphify` = hasil `Graphify::load_graph` (graf konsep) yang digabung bila ada.
+pub fn build_graph_with(vault: &Path, graphify: Option<&Value>) -> Value {
     let notes = scan_notes(vault);
     let mut nodes: Vec<Value> = Vec::new();
     let mut links: Vec<Value> = Vec::new();
@@ -615,8 +630,44 @@ pub fn build_graph(vault: &Path) -> Value {
         }
     }
     let drop: HashSet<String> = use_count.into_iter().filter(|(_, c)| *c < 2).map(|(t, _)| t).collect();
-    let nodes: Vec<Value> = nodes.into_iter().filter(|n| !drop.contains(n["id"].as_str().unwrap_or(""))).collect();
-    let links: Vec<Value> = links.into_iter().filter(|l| !drop.contains(l["target"].as_str().unwrap_or(""))).collect();
+    let mut nodes: Vec<Value> = nodes.into_iter().filter(|n| !drop.contains(n["id"].as_str().unwrap_or(""))).collect();
+    let mut links: Vec<Value> = links.into_iter().filter(|l| !drop.contains(l["target"].as_str().unwrap_or(""))).collect();
+    let mut gstats = Value::Null;
+    if let Some(gf) = graphify.filter(|g| g["graph"].is_object()) {
+        let g = &gf["graph"];
+        let empty = vec![];
+        let gn = g["nodes"].as_array().unwrap_or(&empty);
+        let gl = g["links"].as_array().unwrap_or(&empty);
+        let mut deg: HashMap<String, u64> = HashMap::new();
+        for l in gl {
+            *deg.entry(idstr(&l["source"])).or_insert(0) += 1;
+            *deg.entry(idstr(&l["target"])).or_insert(0) += 1;
+        }
+        let mut ranked: Vec<&Value> = gn.iter().collect();
+        ranked.sort_by_key(|n| std::cmp::Reverse(deg.get(&idstr(&n["id"])).copied().unwrap_or(0)));
+        ranked.truncate(1800);
+        let mut keep: HashMap<String, String> = HashMap::new();
+        for n in ranked {
+            let raw = idstr(&n["id"]);
+            let id = format!("g:{raw}");
+            keep.insert(raw.clone(), id.clone());
+            let label: String = if n["label"].is_null() { raw.clone() } else { idstr(&n["label"]) }.chars().take(46).collect();
+            nodes.push(json!({ "id": id, "label": label, "type": "konsep", "community": n["community"], "file": n["source_file"], "graphify": true }));
+            if let Some(sf) = n["source_file"].as_str() {
+                let key = sf.replace('\\', "/");
+                let key = key.trim_end_matches(".md").trim_end_matches(".MD").to_lowercase();
+                if let Some(src) = id_of.get(&key) {
+                    links.push(json!({ "source": id, "target": src, "kind": "sumber" }));
+                }
+            }
+        }
+        for l in gl {
+            if let (Some(a), Some(b)) = (keep.get(&idstr(&l["source"])), keep.get(&idstr(&l["target"]))) {
+                links.push(json!({ "source": a, "target": b, "kind": "graphify", "label": l["relation"], "conf": l["confidence"] }));
+            }
+        }
+        gstats = json!({ "nodes": keep.len(), "links": gl.len(), "builtAt": gf["builtAt"] });
+    }
     let mut degree: HashMap<String, u64> = HashMap::new();
     for l in &links {
         *degree.entry(l["source"].as_str().unwrap_or("").to_string()).or_insert(0) += 1;
@@ -631,7 +682,7 @@ pub fn build_graph(vault: &Path) -> Value {
         })
         .collect();
     let wiki = links.iter().filter(|l| l["kind"].as_str() == Some("tautan")).count();
-    json!({ "nodes": nodes, "links": links, "stats": { "notes": notes.len(), "links": wiki, "ghosts": ghosts.len(), "graphify": null } })
+    json!({ "nodes": nodes, "links": links, "stats": { "notes": notes.len(), "links": wiki, "ghosts": ghosts.len(), "graphify": gstats } })
 }
 
 /// Tetangga satu catatan di graf (alat graph_query).

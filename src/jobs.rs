@@ -195,10 +195,12 @@ pub struct ModelOpts {
     pub make_active: bool,
     pub mmproj: Option<FileRef>,
     pub continuation: Option<(String, String)>,
+    /// "llama.cpp" atau "ollama"
+    pub via: String,
 }
 
 fn opts_json(o: &ModelOpts) -> Value {
-    json!({ "ctx": o.ctx.unwrap_or(8192), "gpuLayers": o.gpu_layers, "makeActive": o.make_active, "via": "llama.cpp" })
+    json!({ "ctx": o.ctx.unwrap_or(8192), "gpuLayers": o.gpu_layers, "makeActive": o.make_active, "via": o.via })
 }
 
 fn cont_json(c: &Option<(String, String)>) -> Value {
@@ -210,7 +212,8 @@ fn cont_json(c: &Option<(String, String)>) -> Value {
 
 pub fn create_model_job(app: &AppState, v: &Variant, o: ModelOpts) -> Result<Value, ApiError> {
     let name = o.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| v.name.clone()).trim().to_string();
-    let root = models_root(app)?;
+    // llama.cpp: folder model NeVa. Ollama: folder GGUF khusus (Ollama menyalin ke penyimpanannya sendiri).
+    let root = if o.via == "ollama" { app.store.dir("ollamaGguf").ok_or_else(|| ApiError::bad("Pilih lokasi penyimpanan dulu."))? } else { models_root(app)? };
     check_free(&root, v.size + o.mmproj.as_ref().map(|m| m.size).unwrap_or(0))?;
     let base = |p: &str| p.rsplit('/').next().unwrap_or("").to_string();
     let files: Vec<Value> = v.files.iter().map(|f| json!({ "name": base(&f.path), "url": f.url, "size": f.size, "sha256": f.sha256, "done": 0 })).collect();
@@ -234,6 +237,7 @@ pub struct LocalOpts {
     pub gpu_layers: Option<i64>,
     pub make_active: bool,
     pub continuation: Option<(String, String)>,
+    pub via: String,
 }
 
 pub fn create_local_job(app: &AppState, info: &Value, o: LocalOpts) -> Result<Value, ApiError> {
@@ -254,7 +258,7 @@ pub fn create_local_job(app: &AppState, info: &Value, o: LocalOpts) -> Result<Va
         .map(|(p, sz)| json!({ "name": Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), "src": p, "size": sz, "sha256": null, "done": 0 }))
         .collect();
     let link = o.mode == "link";
-    let opts = ModelOpts { name: None, repo: None, ctx: o.ctx, gpu_layers: o.gpu_layers, make_active: o.make_active, mmproj: None, continuation: o.continuation.clone() };
+    let opts = ModelOpts { name: None, repo: None, ctx: o.ctx, gpu_layers: o.gpu_layers, make_active: o.make_active, mmproj: None, continuation: o.continuation.clone(), via: o.via.clone() };
     let job = json!({
         "id": uid("j_"), "kind": "model", "name": name, "repo": null, "quant": info["quant"],
         "files": files, "mmproj": null, "local": { "mode": o.mode },
@@ -465,7 +469,7 @@ async fn sleep_or_abort(d: Duration, abort: &mut watch::Receiver<bool>) -> Resul
 }
 
 /// Unduh `url` ke `dest` (satu koneksi). Sementara: `dest.part`; bila terputus atau dijeda, dilanjutkan dengan header Range.
-pub async fn download(url: &str, dest: &Path, size_hint: u64, token: &str, abort: &mut watch::Receiver<bool>, on: &mut (dyn FnMut(Prog) + Send)) -> Result<(), JErr> {
+async fn download_single(url: &str, dest: &Path, size_hint: u64, token: &str, abort: &mut watch::Receiver<bool>, on: &mut (dyn FnMut(Prog) + Send)) -> Result<(), JErr> {
     let client = reqwest::Client::builder().user_agent("NeVaAgents").build()?;
     if let Some(p) = dest.parent() {
         tokio::fs::create_dir_all(p).await?;
@@ -589,6 +593,263 @@ pub async fn download(url: &str, dest: &Path, size_hint: u64, token: &str, abort
     Ok(())
 }
 
+// ---------------------------------------------------------------- unduhan multi-segmen (4 koneksi)
+
+fn env_u64(k: &str, d: u64) -> u64 {
+    std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Seg {
+    start: u64,
+    end: u64,
+    pos: u64,
+}
+
+fn seg_json(segs: &[Seg]) -> Value {
+    Value::Array(segs.iter().map(|s| json!({ "start": s.start, "end": s.end, "pos": s.pos })).collect())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn segment_worker(
+    seg_i: usize,
+    segs: std::sync::Arc<Mutex<Vec<Seg>>>,
+    client: reqwest::Client,
+    url: String,
+    final_url: String,
+    token: String,
+    part: PathBuf,
+    mut abort: watch::Receiver<bool>,
+    tx: tokio::sync::mpsc::UnboundedSender<u64>,
+) -> Result<(), JErr> {
+    let mut u = final_url;
+    let mut attempt = 0u32;
+    loop {
+        if *abort.borrow() {
+            return Err(JErr::Paused);
+        }
+        let seg = segs.lock().unwrap()[seg_i];
+        if seg.pos > seg.end {
+            return Ok(());
+        }
+        let mut rb = client.get(&u).header("Range", format!("bytes={}-{}", seg.pos, seg.end));
+        if !token.is_empty() && host_is_hf(&u) {
+            rb = rb.bearer_auth(&token);
+        }
+        let sent = tokio::select! {
+            r = rb.send() => r,
+            _ = wait_abort(&mut abort) => return Err(JErr::Paused),
+        };
+        let retry_wait = Duration::from_millis((500u64 << attempt.min(4)).min(8000));
+        let mut resp = match sent {
+            Ok(r) => r,
+            Err(e) => {
+                attempt += 1;
+                if attempt > 6 {
+                    return fail(format!("Koneksi gagal: {e}"));
+                }
+                sleep_or_abort(retry_wait, &mut abort).await?;
+                continue;
+            }
+        };
+        match resp.status().as_u16() {
+            206 => {}
+            401 | 403 if u != url => {
+                u = url.clone(); // tautan CDN kedaluwarsa
+                continue;
+            }
+            401 | 403 => return fail("Akses ditolak (token Hugging Face / lisensi model?)"),
+            404 => return fail("Berkas tidak ditemukan (404)"),
+            other => {
+                attempt += 1;
+                if attempt > 6 {
+                    return fail(format!("Server membalas {other}"));
+                }
+                sleep_or_abort(retry_wait, &mut abort).await?;
+                continue;
+            }
+        }
+        let mut f = tokio::fs::OpenOptions::new().write(true).open(&part).await?;
+        f.seek(std::io::SeekFrom::Start(seg.pos)).await?;
+        loop {
+            let ch = tokio::select! {
+                c = tokio::time::timeout(Duration::from_secs(60), resp.chunk()) => c,
+                _ = wait_abort(&mut abort) => {
+                    let _ = f.flush().await;
+                    return Err(JErr::Paused);
+                }
+            };
+            match ch {
+                Ok(Ok(Some(b))) => {
+                    let room = {
+                        let g = segs.lock().unwrap();
+                        (g[seg_i].end + 1).saturating_sub(g[seg_i].pos)
+                    };
+                    let take = (b.len() as u64).min(room) as usize;
+                    if take == 0 {
+                        break;
+                    }
+                    f.write_all(&b[..take]).await?;
+                    segs.lock().unwrap()[seg_i].pos += take as u64;
+                    let _ = tx.send(take as u64);
+                    attempt = 0;
+                }
+                Ok(Ok(None)) => break,
+                _ => break,
+            }
+        }
+        f.flush().await?;
+        if segs.lock().unwrap()[seg_i].pos > seg.end {
+            return Ok(());
+        }
+        attempt += 1;
+        if attempt > 6 {
+            return fail("Koneksi terputus sebelum unduhan selesai.");
+        }
+        sleep_or_abort(retry_wait, &mut abort).await?;
+    }
+}
+
+/// Unduh dengan beberapa koneksi (segmen) bila server mendukung Range dan berkasnya cukup besar.
+/// Ok(false) = tidak berlaku, pemanggil memakai unduhan satu koneksi.
+async fn download_segmented(url: &str, dest: &Path, size_hint: u64, token: &str, abort: &mut watch::Receiver<bool>, on: &mut (dyn FnMut(Prog) + Send)) -> Result<bool, JErr> {
+    let n_max = env_u64("NEVA_DL_SEGMENTS", 4).max(1);
+    let min_seg = env_u64("NEVA_DL_MIN_SEGMENT", 32 * 1024 * 1024).max(1);
+    let part = PathBuf::from(format!("{}.part", dest.display()));
+    let state_file = PathBuf::from(format!("{}.part.json", dest.display()));
+    let saved: Option<Value> = std::fs::read_to_string(&state_file).ok().and_then(|t| serde_json::from_str(&t).ok());
+    // `.part` tanpa berkas status = sisa unduhan satu koneksi: biarkan jalur lama melanjutkannya.
+    if part.exists() && saved.is_none() {
+        return Ok(false);
+    }
+    let client = reqwest::Client::builder().user_agent("NeVaAgents").build()?;
+    let mut rb = client.get(url).header("Range", "bytes=0-0");
+    if !token.is_empty() && host_is_hf(url) {
+        rb = rb.bearer_auth(token);
+    }
+    let resp = tokio::select! {
+        r = rb.send() => r,
+        _ = wait_abort(abort) => return Err(JErr::Paused),
+    };
+    let Ok(resp) = resp else { return Ok(false) };
+    if resp.status().as_u16() != 206 {
+        return Ok(false);
+    }
+    let final_url = resp.url().to_string();
+    let h = resp.headers();
+    let mut size = h.get("content-range").and_then(|v| v.to_str().ok()).and_then(|c| c.rsplit('/').next().and_then(|n| n.parse::<u64>().ok())).unwrap_or(size_hint);
+    if let Some(l) = h.get("x-linked-size").and_then(|v| v.to_str().ok()).and_then(|n| n.parse::<u64>().ok()) {
+        size = size.max(l);
+    }
+    drop(resp);
+    if size == 0 {
+        return Ok(false);
+    }
+    let n = (size / min_seg).min(n_max);
+    if n < 2 {
+        let _ = std::fs::remove_file(&state_file);
+        return Ok(false);
+    }
+    let mut segs: Vec<Seg> = Vec::new();
+    let resumed = saved.as_ref().filter(|v| v["size"].as_u64() == Some(size) && part.exists()).and_then(|v| {
+        let a: Vec<Seg> = v["segs"].as_array()?.iter().filter_map(|x| Some(Seg { start: x["start"].as_u64()?, end: x["end"].as_u64()?, pos: x["pos"].as_u64()? })).collect();
+        if a.is_empty() { None } else { Some(a) }
+    });
+    if let Some(a) = resumed {
+        segs = a;
+    } else {
+        let each = size.div_ceil(n);
+        for i in 0..n {
+            let start = i * each;
+            let end = (size - 1).min(start + each - 1);
+            if start <= end {
+                segs.push(Seg { start, end, pos: start });
+            }
+        }
+        let _ = std::fs::remove_file(&part);
+    }
+    if let Some(p) = dest.parent() {
+        tokio::fs::create_dir_all(p).await?;
+    }
+    {
+        let f = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&part)?;
+        f.set_len(size)?;
+    }
+    let already: u64 = segs.iter().map(|s| s.pos - s.start).sum();
+    on(Prog::Init { done: already, size });
+    let shared = std::sync::Arc::new(Mutex::new(segs));
+    let persist_state = |shared: &std::sync::Arc<Mutex<Vec<Seg>>>| {
+        let v = json!({ "url": url, "size": size, "segs": seg_json(&shared.lock().unwrap()) });
+        let _ = std::fs::write(&state_file, v.to_string());
+    };
+    persist_state(&shared);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<u64>();
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let mut set = tokio::task::JoinSet::new();
+    let count = shared.lock().unwrap().len();
+    for i in 0..count {
+        // setiap pekerja berhenti bila dijeda dari luar ATAU bila pekerja lain gagal
+        let (mut ext, mut int) = (abort.clone(), stop_rx.clone());
+        let (merged_tx, merged_rx) = watch::channel(false);
+        tokio::spawn(async move {
+            tokio::select! { _ = wait_abort(&mut ext) => {}, _ = wait_abort(&mut int) => {} }
+            let _ = merged_tx.send(true);
+        });
+        set.spawn(segment_worker(i, shared.clone(), client.clone(), url.to_string(), final_url.clone(), token.to_string(), part.clone(), merged_rx, tx.clone()));
+    }
+    drop(tx);
+    let mut first_err: Option<JErr> = None;
+    let mut ticker = tokio::time::interval(Duration::from_millis(1500));
+    loop {
+        tokio::select! {
+            got = rx.recv() => {
+                if let Some(b) = got { on(Prog::Bytes(b)); }
+            }
+            _ = ticker.tick() => persist_state(&shared),
+            joined = set.join_next() => {
+                match joined {
+                    None => break,
+                    Some(r) => {
+                        let r = r.map_err(|e| JErr::Fail(e.to_string())).and_then(|x| x);
+                        if let Err(e) = r {
+                            let _ = stop_tx.send(true);
+                            match (&first_err, &e) {
+                                (None, _) | (Some(JErr::Paused), JErr::Fail(_)) => first_err = Some(e),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    while let Ok(b) = rx.try_recv() {
+        on(Prog::Bytes(b));
+    }
+    persist_state(&shared);
+    if let Some(e) = first_err {
+        return Err(e);
+    }
+    let got = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
+    let done: u64 = shared.lock().unwrap().iter().map(|s| s.pos - s.start).sum();
+    if got != size || done != size {
+        return fail(format!("Ukuran hasil unduhan {done} ≠ {size}"));
+    }
+    let _ = tokio::fs::remove_file(dest).await;
+    tokio::fs::rename(&part, dest).await?;
+    let _ = std::fs::remove_file(&state_file);
+    Ok(true)
+}
+
+/// Unduh `url` ke `dest`: beberapa koneksi bila server mendukung Range (berkas besar), selain itu satu koneksi.
+/// Keduanya bisa dijeda/dilanjutkan lewat `.part`.
+pub async fn download(url: &str, dest: &Path, size_hint: u64, token: &str, abort: &mut watch::Receiver<bool>, on: &mut (dyn FnMut(Prog) + Send)) -> Result<(), JErr> {
+    if download_segmented(url, dest, size_hint, token, abort, on).await? {
+        return Ok(());
+    }
+    download_single(url, dest, size_hint, token, abort, on).await
+}
+
 /// Salin berkas besar dengan progres, bisa dijeda/dilanjutkan.
 async fn copy_file(src: &Path, dest: &Path, abort: &mut watch::Receiver<bool>, on: &mut (dyn FnMut(Prog) + Send)) -> Result<(), JErr> {
     if let Some(p) = dest.parent() {
@@ -603,7 +864,7 @@ async fn copy_file(src: &Path, dest: &Path, abort: &mut watch::Receiver<bool>, o
     on(Prog::Init { done: start, size });
     let mut rf = tokio::fs::File::open(src).await?;
     rf.seek(std::io::SeekFrom::Start(start)).await?;
-    let mut wf = tokio::fs::OpenOptions::new().write(true).create(true).open(&part).await?;
+    let mut wf = tokio::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&part).await?;
     wf.set_len(start).await?;
     wf.seek(std::io::SeekFrom::Start(start)).await?;
     let mut buf = vec![0u8; 8 * 1024 * 1024];
@@ -654,7 +915,7 @@ async fn sha256_file(p: &Path, abort: &mut watch::Receiver<bool>, on: &mut (dyn 
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-pub fn to_stored(models_dir: &Path, abs: &Path) -> String {
+fn to_stored(models_dir: &Path, abs: &Path) -> String {
     abs.strip_prefix(models_dir).map(s).unwrap_or_else(|_| s(abs))
 }
 
@@ -800,7 +1061,8 @@ async fn run_model(app: &AppState, id: &str, mut abort: watch::Receiver<bool>) -
     upd(app, id, true, |j| j["state"] = json!("preparing"));
     let settings = app.store.load_settings();
     let loc_s = app.store.locations();
-    if engine::find_binary(&settings, &loc_s.app_root, loc_s.dir("engine").as_deref()).is_none() {
+    let via = job["opts"]["via"].as_str().unwrap_or("llama.cpp").to_string();
+    if via == "llama.cpp" && engine::find_binary(&settings, &loc_s.app_root, loc_s.dir("engine").as_deref()).is_none() {
         upd(app, id, true, |j| {
             if let Some(st) = j["stages"].as_array_mut() {
                 if !st.iter().any(|x| x == "mesin") {
@@ -830,7 +1092,7 @@ async fn run_model(app: &AppState, id: &str, mut abort: watch::Receiver<bool>) -
             let size: u64 = (0..count).map(|i| field(&cur, i, "done").as_u64().unwrap_or(0)).sum();
             let mut entry = json!({
                 "name": cur["name"], "source": "local", "repo": cur["repo"], "quant": cur["quant"], "files": stored, "mmproj": mm,
-                "size": size, "ctx": cur["opts"]["ctx"], "gpuLayers": cur["opts"]["gpuLayers"],
+                "size": size, "ctx": cur["opts"]["ctx"], "gpuLayers": cur["opts"]["gpuLayers"], "via": via,
             });
             if mode.as_deref() == Some("link") {
                 entry["linked"] = json!(true);
@@ -854,7 +1116,13 @@ async fn run_model(app: &AppState, id: &str, mut abort: watch::Receiver<bool>) -
     });
     let bin = engine::find_binary(&settings, &loc_s.app_root, loc_s.dir("engine").as_deref());
     let stage = |t: &str| upd(app, id, false, |j| j["note"] = json!(t));
-    if let Err(e) = app.llama.ensure(&model, &settings, bin, &stage).await {
+    let loaded = if via == "ollama" {
+        app.ollama.prepare(app, &model, &stage).await.map(|_| ())
+    } else {
+        app.ollama.release(&settings).await;
+        app.llama.ensure(&model, &settings, bin, &stage).await.map(|_| ())
+    };
+    if let Err(e) = loaded {
         let msg = if e == engine::MISSING { "mesin llama.cpp tidak ditemukan".to_string() } else { e };
         upd(app, id, true, |j| {
             j["state"] = json!("error");
@@ -1030,13 +1298,62 @@ async fn install_llama(app: &AppState, id: &str, abort: &mut watch::Receiver<boo
     Ok(())
 }
 
+/// Unduh + pasang Ollama ke <engine>/ollama/<tag>, tulis ollama.json.
+async fn install_ollama(app: &AppState, id: &str, abort: &mut watch::Receiver<bool>) -> Result<(), JErr> {
+    let eng_dir = app.store.dir("engine").ok_or("Pilih lokasi penyimpanan dulu.")?;
+    upd(app, id, false, |j| j["note"] = json!("Mencari rilis Ollama terbaru…"));
+    let (tag, asset) = crate::ollama::latest_release().await?;
+    let nm = asset["name"].as_str().unwrap_or("").to_string();
+    let url = asset["browser_download_url"].as_str().unwrap_or("").to_string();
+    let size = asset["size"].as_u64().unwrap_or(0);
+    let dir = eng_dir.join("ollama").join(&tag);
+    let dest = eng_dir.join("_unduh").join(&nm);
+    let mut speedo = Speedo::new();
+    let mut got = 0u64;
+    let label = format!("Mengunduh {nm}");
+    let mut on = |p: Prog| {
+        match p {
+            Prog::Init { done, .. } => got = done,
+            Prog::Bytes(n) => {
+                got += n;
+                speedo.add(n);
+            }
+        }
+        let speed = speedo.bps();
+        let d = got;
+        upd(app, id, false, |j| {
+            j["note"] = json!(label);
+            j["done"] = json!(d);
+            j["total"] = json!(size);
+            j["speed"] = json!(speed);
+            j["eta"] = if speed > 0.0 && size > 0 { json!(size.saturating_sub(d) as f64 / speed) } else { Value::Null };
+        });
+    };
+    download(&url, &dest, size, "", abort, &mut on).await?;
+    upd(app, id, true, |j| j["note"] = json!(format!("Mengekstrak {nm}…")));
+    let (d2, dest2, eng2, tag2) = (dir.clone(), dest.clone(), eng_dir.clone(), tag.clone());
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let _ = std::fs::remove_dir_all(&d2);
+        crate::ollama::extract(&dest2, &d2)?;
+        let _ = std::fs::remove_file(&dest2);
+        crate::ollama::finish_install(&eng2, &tag2, &d2).map(|_| ())
+    })
+    .await??;
+    upd(app, id, true, |j| {
+        j["speed"] = json!(0);
+        j["eta"] = Value::Null;
+    });
+    Ok(())
+}
+
 async fn run_engine(app: &AppState, id: &str, mut abort: watch::Receiver<bool>) -> Result<(), JErr> {
     let Some(job) = app.jobs.get(id) else { return fail("Job hilang.") };
     upd(app, id, true, |j| j["state"] = json!("preparing"));
     if job["engine"].as_str() == Some("ollama") {
-        return fail("Pemasangan Ollama dari dalam aplikasi belum didukung di versi Rust. Pasang dari ollama.com lalu mulai ulang NeVa.");
+        install_ollama(app, id, &mut abort).await?;
+    } else {
+        install_llama(app, id, &mut abort, true).await?;
     }
-    install_llama(app, id, &mut abort, true).await?;
     upd(app, id, true, |j| {
         j["stage"] = json!("siap");
         j["state"] = json!("ready");
@@ -1044,4 +1361,104 @@ async fn run_engine(app: &AppState, id: &str, mut abort: watch::Receiver<bool>) 
     });
     persist(app);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::extract::State;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use std::sync::Arc;
+
+    struct Srv {
+        data: Vec<u8>,
+        ranges: Mutex<Vec<(u64, u64)>>,
+        no_range: bool,
+    }
+
+    async fn serve(State(s): State<Arc<Srv>>, h: HeaderMap) -> axum::response::Response {
+        let len = s.data.len() as u64;
+        if let (false, Some(r)) = (s.no_range, h.get("range").and_then(|v| v.to_str().ok())) {
+            let r = r.trim_start_matches("bytes=");
+            let (a, b) = r.split_once('-').unwrap();
+            let start: u64 = a.parse().unwrap();
+            let end: u64 = if b.is_empty() { len - 1 } else { b.parse::<u64>().unwrap().min(len - 1) };
+            s.ranges.lock().unwrap().push((start, end));
+            let body = s.data[start as usize..=end as usize].to_vec();
+            return (StatusCode::PARTIAL_CONTENT, [("content-range", format!("bytes {start}-{end}/{len}")), ("accept-ranges", "bytes".into())], body).into_response();
+        }
+        (StatusCode::OK, s.data.clone()).into_response()
+    }
+
+    fn data(n: usize) -> Vec<u8> {
+        let mut x: u32 = 7;
+        (0..n).map(|_| { x = x.wrapping_mul(1103515245).wrapping_add(12345); (x >> 16) as u8 }).collect()
+    }
+
+    async fn start(s: Arc<Srv>) -> String {
+        let app = axum::Router::new().route("/f.bin", axum::routing::get(serve)).with_state(s);
+        let l = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, app).await.ok() });
+        format!("http://127.0.0.1:{port}/f.bin")
+    }
+
+    fn tmpd(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("neva-dl-{tag}-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[tokio::test]
+    async fn unduhan_multi_segmen_utuh_dan_memakai_beberapa_koneksi() {
+        std::env::set_var("NEVA_DL_MIN_SEGMENT", "200000");
+        let bytes = data(1_300_001);
+        let srv = Arc::new(Srv { data: bytes.clone(), ranges: Mutex::new(vec![]), no_range: false });
+        let url = start(srv.clone()).await;
+        let dest = tmpd("m").join("f.bin");
+        let (_tx, mut rx) = watch::channel(false);
+        let mut total = 0u64;
+        let mut on = |p: Prog| match p {
+            Prog::Init { .. } => {}
+            Prog::Bytes(n) => total += n,
+        };
+        download(&url, &dest, 0, "", &mut rx, &mut on).await.map_err(|e| match e { JErr::Fail(m) => m, JErr::Paused => "dijeda".into() }).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), bytes);
+        assert_eq!(total, bytes.len() as u64);
+        let starts: std::collections::BTreeSet<u64> = srv.ranges.lock().unwrap().iter().map(|r| r.0).collect();
+        assert!(starts.len() >= 4, "harus ada ≥4 segmen berbeda: {starts:?}");
+        assert!(!PathBuf::from(format!("{}.part", dest.display())).exists());
+        assert!(!PathBuf::from(format!("{}.part.json", dest.display())).exists());
+    }
+
+    #[tokio::test]
+    async fn tanpa_dukungan_range_jatuh_ke_satu_koneksi() {
+        std::env::set_var("NEVA_DL_MIN_SEGMENT", "200000");
+        let bytes = data(900_000);
+        let srv = Arc::new(Srv { data: bytes.clone(), ranges: Mutex::new(vec![]), no_range: true });
+        let url = start(srv).await;
+        let dest = tmpd("n").join("f.bin");
+        let (_tx, mut rx) = watch::channel(false);
+        let mut on = |_: Prog| {};
+        download(&url, &dest, 0, "", &mut rx, &mut on).await.map_err(|e| match e { JErr::Fail(m) => m, JErr::Paused => "dijeda".into() }).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), bytes);
+    }
+
+    #[tokio::test]
+    async fn jeda_lalu_lanjut_menyelesaikan_berkas() {
+        std::env::set_var("NEVA_DL_MIN_SEGMENT", "200000");
+        let bytes = data(1_200_000);
+        let srv = Arc::new(Srv { data: bytes.clone(), ranges: Mutex::new(vec![]), no_range: false });
+        let url = start(srv).await;
+        let dest = tmpd("j").join("f.bin");
+        // jeda sebelum mulai: harus kembali Paused tanpa merusak apa pun
+        let (tx, mut rx) = watch::channel(true);
+        let mut on = |_: Prog| {};
+        assert!(matches!(download(&url, &dest, 0, "", &mut rx, &mut on).await, Err(JErr::Paused)));
+        let _ = tx.send(false);
+        let (_tx2, mut rx2) = watch::channel(false);
+        download(&url, &dest, 0, "", &mut rx2, &mut on).await.map_err(|e| match e { JErr::Fail(m) => m, JErr::Paused => "dijeda".into() }).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), bytes);
+    }
 }

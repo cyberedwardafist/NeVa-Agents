@@ -201,11 +201,20 @@ pub fn start_run(app: &AppState, chat_id: &str, args: StartArgs) -> Result<Value
 
 /// Siapkan mesin untuk model -> alamat dasar API.
 async fn prepare(app: &AppState, model: &Value, run: &Run) -> Result<Target, String> {
+    let stage = |t: &str| run.push(json!({ "type": "status", "text": t }));
+    prepare_model(app, model, &stage).await
+}
+
+/// Siapkan mesin untuk model (llama.cpp / Ollama / API) -> alamat dasar API. Dipakai juga oleh graphify.
+pub async fn prepare_model(app: &AppState, model: &Value, stage: &(dyn Fn(&str) + Sync)) -> Result<Target, String> {
     let settings = app.store.load_settings();
     let source = model["source"].as_str().unwrap_or("local");
-    // CATATAN: gerbang keamanan alamat/kunci API (safety.js) belum dipindah (fase 6).
+    // Gerbang keamanan alamat/kunci API dijalankan saat menyimpan (add-api, PATCH model, PUT /api/settings), bukan di sini (sama dengan Node).
     if source == "openai" {
-        app.llama.stop().await;
+        if !app.ollama.local_in_use() {
+            app.llama.stop().await;
+            app.ollama.release(&settings).await;
+        }
         let base = model["baseUrl"].as_str().filter(|b| !b.is_empty()).or_else(|| settings["engine"]["openaiUrl"].as_str()).unwrap_or("");
         let base = base.trim_end_matches('/').to_string();
         if base.is_empty() {
@@ -219,17 +228,12 @@ async fn prepare(app: &AppState, model: &Value, run: &Run) -> Result<Target, Str
         });
     }
     if via_of(model, &settings) == "ollama" {
-        if source != "ollama" {
-            return Err("Menjalankan model berkas lokal lewat Ollama belum didukung di versi Rust (fase 3). Pilih mesin llama.cpp di Model → Atur.".into());
-        }
-        app.llama.stop().await;
-        let url = settings["engine"]["ollamaUrl"].as_str().unwrap_or("http://127.0.0.1:11434").trim_end_matches('/').to_string();
-        return Ok(Target { base_url: format!("{url}/v1"), api_model: model["apiName"].as_str().unwrap_or("").to_string(), bearer: None });
+        return app.ollama.prepare(app, model, stage).await;
     }
+    app.ollama.release(&settings).await; // pindah ke llama.cpp -> lepas model Ollama
     let loc = app.store.locations();
     let bin = engine::find_binary(&settings, &loc.app_root, loc.dir("engine").as_deref());
-    let stage = |t: &str| run.push(json!({ "type": "status", "text": t }));
-    app.llama.ensure(model, &settings, bin, &stage).await
+    app.llama.ensure(model, &settings, bin, stage).await
 }
 
 async fn execute(app: AppState, run: Arc<Run>, mut chat: Value, model: Value, mode: String) {
@@ -246,6 +250,7 @@ async fn execute(app: AppState, run: Arc<Run>, mut chat: Value, model: Value, mo
         }
         Ok(target) => {
             run.push(json!({ "type": "status", "text": Value::Null }));
+            let _busy = app.ollama.busy_guard(model["source"].as_str() != Some("openai"));
             let settings = app.store.load_settings();
             let loc = app.store.locations();
             let home = loc.root.as_ref().map(|r| s(r)).unwrap_or_default();

@@ -1,5 +1,5 @@
-//! Server HTTP lokal (axum). Port dari `server/index.js` — FASE 1: keamanan, penyimpanan, pengaturan, memori, berkas.
-//! Rute lain (chat, model, MCP, skill, suara, vault) membalas 501 NOT_PORTED sampai dipindahkan; lihat docs/PORTING.md.
+//! Server HTTP lokal (axum). Port dari `server/index.js`: keamanan, penyimpanan, pengaturan, memori, berkas, chat, model, MCP, skill, vault.
+//! Modul lain mendaftarkan rutenya lewat `routes()` (suara, Ollama, graphify, pindah data, model API, katalog). Path `/api/*` yang tidak dikenal membalas 501 NOT_PORTED.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -54,8 +54,14 @@ pub struct Inner {
     pub jobs: jobs::Jobs,
     pub mcp: mcp::Mcp,
     pub skills: skills::Skills,
+    // --- bagian 4 ---
+    pub storage_move: crate::storage_move::StorageMove,
+    pub ollama: crate::ollama::Ollama,
+    pub graphify: crate::graphify::Graphify,
     /// Kanal SSE global (job, engine, ...): (nama kejadian, data).
     pub bus: engine::Bus,
+    /// Bagian 3: whisper-server, sidecar F5-TTS/distil-whisper, pekerjaan suara.
+    pub voice: Arc<crate::voice::Voice>,
 }
 
 #[derive(Clone)]
@@ -71,6 +77,7 @@ impl Deref for AppState {
 pub struct Running {
     pub url: String,
     pub port: u16,
+    #[allow(dead_code)]
     pub token: String,
     pub app: AppState,
 }
@@ -200,7 +207,8 @@ fn drop_masked(patch: &Value) -> Value {
 }
 
 async fn open_target(target: String) -> Result<(), ApiError> {
-    tokio::task::spawn_blocking(move || open::that(target)).await??;
+    // Sama dengan Node (`openTarget` di tools/computer.js): lewat PowerShell/open/xdg-open; kode keluar tidak dijadikan galat.
+    crate::computer::open_target_ok(&target).await?;
     Ok(())
 }
 
@@ -297,11 +305,11 @@ async fn state(State(st): State<AppState>) -> Res {
     let models_dir = loc.dir("models");
     let mut storage_v = storage::describe(&loc);
     if let Some(o) = storage_v.as_object_mut() {
-        o.insert("job".into(), Value::Null);
+        o.insert("job".into(), st.storage_move.current().unwrap_or(Value::Null));
     }
     let models: Vec<Value> = models_dir
         .as_deref()
-        .map(|d| registry::list(d))
+        .map(registry::list)
         .unwrap_or_default()
         .iter()
         .map(|m| {
@@ -313,11 +321,10 @@ async fn state(State(st): State<AppState>) -> Res {
     let bin = engine::find_binary(&settings, &loc.app_root, loc.dir("engine").as_deref());
     let mut eng = st.llama.status();
     eng["kind"] = settings["engine"]["kind"].clone();
-    eng["ollamaModelId"] = Value::Null;
+    eng["ollamaModelId"] = json!(st.ollama.loaded_id());
     eng["binary"] = bin.as_ref().map(|b| json!(s(b))).unwrap_or(Value::Null);
     eng["nvidia"] = json!(false);
     eng["disk"] = json!(models_dir.as_deref().and_then(storage::disk_free));
-    // FASE 2: unduhan/job, skill, dan MCP belum dipindah — bentuknya dijaga supaya UI bisa tampil.
     Ok(Json(json!({
         "version": VERSION,
         "home": loc.root.as_ref().map(|r| s(r)),
@@ -337,23 +344,39 @@ async fn state(State(st): State<AppState>) -> Res {
 }
 
 async fn put_settings(State(st): State<AppState>, body: Bytes) -> Res {
-    let raw = parse(&body);
-    let force = raw["force"].as_bool() == Some(true);
-    let mut patch = drop_masked(&raw);
+    let mut patch = drop_masked(&parse(&body));
+    let force = patch["force"].as_bool() == Some(true);
     if let Some(o) = patch.as_object_mut() {
         o.remove("force");
         o.remove("modelsDir"); // model selalu disimpan di dalam folder data
     }
-    // Alamat/kunci API berubah -> periksa tujuan akhirnya (kunci dikirim ke sana). Gerbang konektor menyusul.
-    if let Some(e) = patch.get("engine") {
-        let url_p = e["openaiUrl"].as_str().map(str::trim).filter(|u| !u.is_empty()).map(String::from);
-        let key_p = e["openaiKey"].as_str().map(str::trim).filter(|k| !k.is_empty()).map(String::from);
-        if url_p.is_some() || key_p.is_some() {
-            let cur = st.store.load_settings();
-            let eff = url_p.or_else(|| cur["engine"]["openaiUrl"].as_str().filter(|u| !u.is_empty()).map(String::from));
-            let has_key = key_p.is_some() || cur["engine"]["openaiKey"].as_str().map(|k| !k.is_empty()).unwrap_or(false);
-            if let Some(u) = eff {
-                gate_api(&clean_base(&u)?, has_key, force)?;
+    // Gerbang keamanan (409 UNSAFE): konektor yang menyala lewat sini tetap diperiksa (tidak ada jalan pintas).
+    let cur_settings = st.store.load_settings();
+    if let Some(conns) = patch.get("connectors").and_then(Value::as_object) {
+        for (cid, vals) in conns {
+            let Some(app) = crate::apps::find_app(cid) else { continue };
+            let mut merged = cur_settings["connectors"][cid.as_str()].as_object().cloned().unwrap_or_default();
+            if let Some(v) = vals.as_object() {
+                for (k, x) in v {
+                    merged.insert(k.clone(), x.clone());
+                }
+            }
+            let merged = Value::Object(merged);
+            if app["kind"].as_str() == Some("builtin") && merged["enabled"].as_bool() == Some(true) {
+                safety::gate(&crate::safety_api::scan_connector_report(&app, &json!({}), &merged), force, None)?;
+            }
+        }
+    }
+    // Alamat/kunci server OpenAI global: simpan ulang tanpa perubahan tidak perlu bertanya lagi.
+    if let Some(eng) = patch.get("engine").and_then(Value::as_object) {
+        if eng.contains_key("openaiUrl") || eng.contains_key("openaiKey") {
+            let cur = &cur_settings["engine"];
+            let url = eng.get("openaiUrl").and_then(Value::as_str).unwrap_or_else(|| cur["openaiUrl"].as_str().unwrap_or("")).to_string();
+            let key_is_str = eng.get("openaiKey").map(Value::is_string).unwrap_or(false);
+            let key = eng.get("openaiKey").and_then(Value::as_str).unwrap_or_else(|| cur["openaiKey"].as_str().unwrap_or("")).to_string();
+            let changed = url != cur["openaiUrl"].as_str().unwrap_or("") || key_is_str;
+            if !url.is_empty() && changed {
+                crate::apimodels::gate_api(&crate::apimodels::clean_base(&url)?, !key.is_empty(), force)?;
             }
         }
     }
@@ -398,7 +421,7 @@ async fn storage_get(State(st): State<AppState>) -> Res {
     out.insert("free".into(), di["free"].clone());
     out.insert("size".into(), di["size"].clone());
     out.insert("parts".into(), Value::Array(parts));
-    out.insert("job".into(), Value::Null);
+    out.insert("job".into(), st.storage_move.current().unwrap_or(Value::Null));
     Ok(Json(Value::Object(out)))
 }
 
@@ -540,7 +563,7 @@ async fn mem_delete(State(st): State<AppState>, Path(topic): Path<String>) -> Re
 
 async fn upload(State(st): State<AppState>, Query(q): Query<HashMap<String, String>>, body: Bytes) -> Res {
     let raw = q.get("name").map(String::as_str).unwrap_or("berkas");
-    let base = raw.rsplit(|c: char| c == '/' || c == '\\').next().unwrap_or("berkas");
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("berkas");
     let mut name: String = base
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || "_.- ()".contains(c) { c } else { '_' })
@@ -574,7 +597,7 @@ fn in_workspace(st: &AppState, p: &FsPath) -> bool {
     roots.iter().any(|r| storage::inside(p, r))
 }
 
-async fn file_get(State(st): State<AppState>, Query(q): Query<HashMap<String, String>>) -> Response {
+async fn file_get(State(st): State<AppState>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
     let p = resolve(q.get("path").map(String::as_str).unwrap_or(""));
     if !in_workspace(&st, &p) {
         return json_error(StatusCode::FORBIDDEN, "Di luar folder yang diizinkan.");
@@ -587,17 +610,11 @@ async fn file_get(State(st): State<AppState>, Query(q): Query<HashMap<String, St
     if !FILE_EXT.contains(&ext.as_str()) && ext != "pdf" {
         return json_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Tipe tidak ditampilkan.");
     }
-    match tokio::fs::read(&p).await {
-        Ok(data) => {
-            // TODO: dukungan Range untuk media besar (express.sendFile mendukungnya).
-            let mime = mime_guess::from_path(&p).first_or_octet_stream().to_string();
-            let mut res = Response::new(Body::from(data));
-            let h = res.headers_mut();
-            h.insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_str(&mime).unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
-            );
-            h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(FILE_CSP));
+    // Mendukung header Range (206 Partial Content) seperti `res.sendFile`: audio/video besar bisa diputar dan di-seek.
+    let mime = mime_guess::from_path(&p).first_or_octet_stream().to_string();
+    match crate::rangefile::serve(&p, &headers, &mime).await {
+        Ok(mut res) => {
+            res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(FILE_CSP));
             res
         }
         Err(e) => json_error(StatusCode::BAD_REQUEST, &e.to_string()),
@@ -824,9 +841,7 @@ async fn models_import_local(State(st): State<AppState>, body: Bytes) -> Res {
         let miss: Vec<&str> = info["missing"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         return Err(ApiError::bad(format!("Pecahan model tidak lengkap, kurang: {}", miss.join(", "))));
     }
-    if b["via"].as_str() == Some("ollama") {
-        return Err(ApiError::bad("Ollama belum didukung di versi Rust. Pilih kartu llama.cpp, lalu centang \"Pakai di tempat\" supaya berkas tidak disalin."));
-    }
+    let via = crate::ollama::pick_via(&st.store.load_settings(), b["via"].as_str());
     let names: Vec<String> = info["parts"].as_array().into_iter().flatten().filter_map(|p| p["path"].as_str()).map(base_name).collect();
     if b["force"].as_bool() != Some(true) {
         if let Some(dup) = duplicate_of(&mdir, &names, None) {
@@ -835,6 +850,7 @@ async fn models_import_local(State(st): State<AppState>, body: Bytes) -> Res {
     }
     let mode = match b["mode"].as_str() {
         Some(m @ ("link" | "copy" | "move")) => m.to_string(),
+        _ if via == "ollama" => "link".to_string(),
         _ => "copy".to_string(),
     };
     let cont = cont_of(&st, &b);
@@ -848,6 +864,7 @@ async fn models_import_local(State(st): State<AppState>, body: Bytes) -> Res {
             gpu_layers: b["gpuLayers"].as_i64(),
             make_active: b["makeActive"].as_bool() != Some(false),
             continuation: cont.clone(),
+            via: via.to_string(),
         },
     )?;
     set_pending(&st, &cont, &job);
@@ -881,9 +898,7 @@ async fn models_install(State(st): State<AppState>, body: Bytes) -> Res {
     if !v.complete {
         return Err(ApiError::bad("Berkas pecahan model tidak lengkap di repo ini."));
     }
-    if b["via"].as_str() == Some("ollama") {
-        return Err(ApiError::bad("Pemasangan lewat Ollama belum didukung di versi Rust. Pakai mesin llama.cpp."));
-    }
+    let via = crate::ollama::pick_via(&st.store.load_settings(), b["via"].as_str());
     let names: Vec<String> = v.files.iter().map(|f| base_name(&f.path)).collect();
     if b["force"].as_bool() != Some(true) {
         if let Some(dup) = duplicate_of(&mdir, &names, plan.repo.as_deref()) {
@@ -903,6 +918,7 @@ async fn models_install(State(st): State<AppState>, body: Bytes) -> Res {
             make_active: b["makeActive"].as_bool() != Some(false),
             mmproj,
             continuation: cont.clone(),
+            via: via.to_string(),
         },
     )?;
     set_pending(&st, &cont, &job);
@@ -919,28 +935,29 @@ async fn models_patch(State(st): State<AppState>, Path(id): Path<String>, body: 
         }
     }
     // Model API: ID model, alamat, dan kunci (kunci kosong = tidak diubah). Alamat/kunci baru diperiksa dulu.
-    if let Some(c) = registry::get(&mdir, &id).filter(|c| c["source"].as_str() == Some("openai")) {
-        if let Some(n) = b["apiName"].as_str().map(str::trim).filter(|n| !n.is_empty()) {
-            patch.insert("apiName".into(), json!(n));
+    if let Some(cur) = registry::get(&mdir, &id).filter(|c| c["source"].as_str() == Some("openai")) {
+        if let Some(v) = b["apiName"].as_str().map(str::trim).filter(|v| !v.is_empty()) {
+            patch.insert("apiName".into(), json!(v));
         }
-        if let Some(u) = b["baseUrl"].as_str().map(str::trim).filter(|u| !u.is_empty()) {
-            patch.insert("baseUrl".into(), json!(clean_base(u)?));
+        if let Some(v) = b["baseUrl"].as_str().map(str::trim).filter(|v| !v.is_empty()) {
+            patch.insert("baseUrl".into(), json!(crate::apimodels::clean_base(v)?));
         }
-        let new_key = b["apiKey"].as_str().map(str::trim).filter(|k| !k.is_empty()).map(String::from);
-        if let Some(k) = &new_key {
-            patch.insert("apiKey".into(), json!(k));
+        if let Some(v) = b["apiKey"].as_str().map(str::trim).filter(|v| !v.is_empty()) {
+            patch.insert("apiKey".into(), json!(v));
         }
         if b["clearKey"].as_bool() == Some(true) {
             patch.insert("apiKey".into(), Value::Null);
         }
         if b.get("ctx").is_some() {
-            patch.insert("ctxSet".into(), json!(true));
+            patch.insert("ctxSet".into(), json!(true)); // pengguna menentukan sendiri: jangan diganti nilai bawaan API
         }
-        if patch.contains_key("baseUrl") || new_key.is_some() {
-            let cur = st.store.load_settings();
-            let eff = patch.get("baseUrl").and_then(Value::as_str).or_else(|| c["baseUrl"].as_str()).filter(|u| !u.is_empty()).or_else(|| cur["engine"]["openaiUrl"].as_str()).unwrap_or("").to_string();
-            let has_key = new_key.is_some() || c["apiKey"].as_str().map(|k| !k.is_empty()).unwrap_or(false) || cur["engine"]["openaiKey"].as_str().map(|k| !k.is_empty()).unwrap_or(false);
-            gate_api(&clean_base(&eff)?, has_key, b["force"].as_bool() == Some(true))?;
+        let new_url = patch.get("baseUrl").and_then(Value::as_str).map(String::from);
+        let new_key = patch.get("apiKey").and_then(Value::as_str).map(String::from);
+        if new_url.is_some() || new_key.is_some() {
+            let g = st.store.load_settings();
+            let eff = new_url.clone().or_else(|| cur["baseUrl"].as_str().filter(|x| !x.is_empty()).map(String::from)).unwrap_or_else(|| g["engine"]["openaiUrl"].as_str().unwrap_or("").to_string());
+            let key = new_key.clone().or_else(|| cur["apiKey"].as_str().map(String::from)).unwrap_or_else(|| g["engine"]["openaiKey"].as_str().unwrap_or("").to_string());
+            crate::apimodels::gate_api(&crate::apimodels::clean_base(&eff)?, !key.is_empty(), b["force"].as_bool() == Some(true))?;
         }
     }
     if let Some(v) = b.get("via") {
@@ -986,6 +1003,11 @@ async fn models_load(State(st): State<AppState>, Path(id): Path<String>) -> Res 
     let loc = st.store.locations();
     let bin = engine::find_binary(&settings, &loc.app_root, loc.dir("engine").as_deref());
     let nop = |_: &str| {};
+    if models::via_of(&m, &settings) == "ollama" {
+        st.ollama.prepare(&st, &m, &nop).await?;
+        return Ok(Json(json!({ "ok": true })));
+    }
+    st.ollama.release(&settings).await;
     match st.llama.ensure(&m, &settings, bin, &nop).await {
         Ok(_) => Ok(Json(json!({ "ok": true }))),
         Err(e) if e == engine::MISSING => Err(ApiError::bad("Mesin llama.cpp tidak ditemukan. Pasang ulang NeVa Agents atau isi lokasi llama-server di Pengaturan → Mesin.")),
@@ -995,6 +1017,7 @@ async fn models_load(State(st): State<AppState>, Path(id): Path<String>) -> Res 
 
 async fn engine_unload(State(st): State<AppState>) -> Res {
     st.llama.stop().await;
+    st.ollama.release(&st.store.load_settings()).await;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -1068,10 +1091,12 @@ async fn engines_detect(State(st): State<AppState>) -> Res {
     let (tags, oa) = tokio::join!(probe_json(&client, &tags_url, ""), probe_json(&client, &oa_models_url, &key));
     let loc = st.store.locations();
     let bin = engine::find_binary(&settings, &loc.app_root, loc.dir("engine").as_deref());
+    let found = crate::ollama::find_ollama(loc.dir("engine").as_deref());
     Ok(Json(json!({
         "llama": { "binary": bin.as_ref().map(|b| s(b)) },
         "ollama": { "running": tags.is_some(), "models": tags.as_ref().and_then(|t| t["models"].as_array().map(|a| a.len())).unwrap_or(0),
-                    "cli": false, "managed": false, "started": false, "tag": null, "url": ollama_url },
+                    "cli": found.is_some(), "managed": found.as_ref().map(|f| f.managed).unwrap_or(false), "started": st.ollama.managed(),
+                    "tag": found.as_ref().and_then(|f| f.tag.clone()), "url": ollama_url },
         "openai": { "url": oa_url, "reachable": oa.is_some(), "models": oa.as_ref().and_then(|t| t["data"].as_array().map(|a| a.len())).unwrap_or(0),
                     "configured": e["openaiUrl"].as_str().map(|u| !u.is_empty()).unwrap_or(false) },
     })))
@@ -1116,9 +1141,14 @@ async fn vault_status(State(st): State<AppState>) -> Res {
         move || vault::count_notes(&v)
     })
     .await?;
+    let gfy = tokio::task::spawn_blocking({
+        let app = st.clone();
+        move || app.graphify.status(&app)
+    })
+    .await?;
     Ok(Json(json!({
         "path": s(&v), "notes": n, "obsidian": obsidian_installed(),
-        "graphify": { "installed": false, "building": false, "hasGraph": false, "builtAt": null, "error": null },
+        "graphify": gfy,
         "auto": settings["vault"]["autoGraphify"].as_bool().unwrap_or(false),
         "mode": settings["vault"]["graphifyMode"].as_str().unwrap_or("llm"),
         "types": vault::type_map(),
@@ -1127,9 +1157,10 @@ async fn vault_status(State(st): State<AppState>) -> Res {
 
 async fn vault_graph(State(st): State<AppState>) -> Res {
     let v = vault_dir(&st)?;
+    let gfy = st.graphify.load_graph(&st);
     let mut g = tokio::task::spawn_blocking({
         let v = v.clone();
-        move || vault::build_graph(&v)
+        move || vault::build_graph_with(&v, gfy.as_ref())
     })
     .await?;
     g["vault"] = json!(s(&v));
@@ -1192,28 +1223,16 @@ async fn vault_settings(State(st): State<AppState>, body: Bytes) -> Res {
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn graphify_status() -> Res {
-    Ok(Json(json!({ "installed": false, "building": false, "hasGraph": false, "builtAt": null, "error": null })))
-}
-
-async fn graphify_log() -> Res {
-    Ok(Json(json!({ "lines": [] })))
-}
-
-async fn graphify_unavailable() -> Res {
-    Err(ApiError::bad("graphify (graf konsep berbasis Python) belum tersedia di versi Rust. Graf tautan Obsidian tetap berfungsi."))
-}
-
-async fn graphify_cancel() -> Res {
-    Ok(Json(json!({ "ok": false })))
-}
-
 // ---------------------------------------------------------------- MCP & skill
 
 /// Hentikan semua proses anak (llama-server, server MCP) — dipanggil saat aplikasi ditutup.
 pub async fn shutdown(app: &AppState) {
+    app.graphify.cancel();
+    app.ollama.stop();
     app.mcp.shutdown().await;
+    app.skills.discard_all();
     app.llama.stop().await;
+    app.voice.shutdown().await;
 }
 
 fn mcp_dir(st: &AppState) -> Result<PathBuf, ApiError> {
@@ -1329,146 +1348,6 @@ async fn skills_read(State(st): State<AppState>, Query(q): Query<HashMap<String,
     Ok(Json(strip_dir(sk)))
 }
 
-// ---------------------------------------------------------------- model API online
-
-fn host_of_url(u: &str) -> String {
-    reqwest::Url::parse(u).ok().and_then(|x| x.host_str().map(|h| match x.port() { Some(p) => format!("{h}:{p}"), None => h.to_string() })).unwrap_or_default()
-}
-
-fn clean_base(u: &str) -> Result<String, ApiError> {
-    let v = u.trim().trim_end_matches('/').to_string();
-    let parsed = reqwest::Url::parse(&v).map_err(|_| ApiError::bad("Alamat API tidak valid. Contoh: https://api.openai.com/v1"))?;
-    if parsed.scheme() != "http" && parsed.scheme() != "https" {
-        return Err(ApiError::bad("Alamat API harus diawali http:// atau https://"));
-    }
-    Ok(v)
-}
-
-/// Periksa tujuan kunci API; 409 UNSAFE bila ada temuan dan belum diputuskan lanjut.
-fn gate_api(base: &str, has_key: bool, force: bool) -> Result<(), ApiError> {
-    safety::gate(&safety::scan_api_report(base, has_key), force, None)
-}
-
-enum ApiListErr {
-    Fail(String),
-    /// Server terhubung, tetapi tidak menyediakan daftar model.
-    Reachable(String),
-}
-
-async fn fetch_api_models(base: &str, key: &str) -> Result<Vec<String>, ApiListErr> {
-    let client = reqwest::Client::builder().user_agent("NeVaAgents").timeout(Duration::from_secs(10)).build().map_err(|e| ApiListErr::Fail(e.to_string()))?;
-    let mut rb = client.get(format!("{base}/models"));
-    if !key.is_empty() {
-        rb = rb.bearer_auth(key);
-    }
-    let host = host_of_url(base);
-    let r = rb.send().await.map_err(|e| ApiListErr::Fail(format!("Tidak bisa menghubungi {host}: {e}")))?;
-    let st = r.status().as_u16();
-    if st == 401 || st == 403 {
-        return Err(ApiListErr::Fail(format!("Kunci API ditolak ({st}). Periksa kunci dan hak aksesnya.")));
-    }
-    if !r.status().is_success() {
-        return Err(ApiListErr::Reachable(format!("Server membalas {st}. Daftar model mungkin tidak disediakan — ketik nama modelnya secara manual.")));
-    }
-    let j: Value = r.json().await.unwrap_or_else(|_| json!({}));
-    let arr = j["data"].as_array().or_else(|| j["models"].as_array()).cloned().unwrap_or_default();
-    let mut names: Vec<String> = arr
-        .iter()
-        .filter_map(|m| m.as_str().map(String::from).or_else(|| m["id"].as_str().map(String::from)).or_else(|| m["name"].as_str().map(String::from)))
-        .collect();
-    names.sort();
-    names.dedup();
-    Ok(names)
-}
-
-fn api_err(e: ApiListErr) -> ApiError {
-    match e {
-        ApiListErr::Fail(m) | ApiListErr::Reachable(m) => ApiError::bad(m),
-    }
-}
-
-async fn models_api_list(body: Bytes) -> Res {
-    let b = parse(&body);
-    let base = clean_base(b["baseUrl"].as_str().unwrap_or(""))?;
-    let key = b["apiKey"].as_str().unwrap_or("").trim().to_string();
-    gate_api(&base, !key.is_empty(), b["force"].as_bool() == Some(true))?;
-    let models = fetch_api_models(&base, &key).await.map_err(api_err)?;
-    Ok(Json(json!({ "host": host_of_url(&base), "models": models })))
-}
-
-async fn models_add_api(State(st): State<AppState>, body: Bytes) -> Res {
-    let b = parse(&body);
-    let mdir = models_dir(&st)?;
-    let base = clean_base(b["baseUrl"].as_str().unwrap_or(""))?;
-    let key = b["apiKey"].as_str().unwrap_or("").trim().to_string();
-    gate_api(&base, !key.is_empty(), b["force"].as_bool() == Some(true))?;
-    let mut names: Vec<String> = Vec::new();
-    for n in b["names"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-        let n = n.trim().to_string();
-        if !n.is_empty() && !names.contains(&n) {
-            names.push(n);
-        }
-    }
-    if names.is_empty() {
-        return Err(ApiError::bad("Pilih atau ketik minimal satu nama model."));
-    }
-    let settings = st.store.load_settings();
-    let mut out: Vec<Value> = Vec::new();
-    for n in names {
-        let dup = registry::list(&mdir).iter().any(|m| m["source"].as_str() == Some("openai") && m["apiName"].as_str() == Some(n.as_str()) && m["baseUrl"].as_str().map(|u| u.trim_end_matches('/')) == Some(base.as_str()));
-        if dup {
-            continue;
-        }
-        let mut entry = json!({ "name": n, "source": "openai", "apiName": n, "baseUrl": base, "ctx": b["ctx"].as_u64().filter(|c| *c > 0).unwrap_or(128_000) });
-        if !key.is_empty() {
-            entry["apiKey"] = json!(key);
-        }
-        out.push(registry::add(&mdir, entry)?);
-    }
-    if out.is_empty() {
-        return Err(ApiError::bad("Model-model itu sudah ada di daftar."));
-    }
-    if b["makeActive"].as_bool() != Some(false) {
-        st.store.save_settings(&json!({ "activeModel": out[0]["id"] }))?;
-    }
-    Ok(Json(Value::Array(out.iter().map(|m| models::public_model(m, &settings, false)).collect())))
-}
-
-async fn models_test(State(st): State<AppState>, Path(id): Path<String>, body: Bytes) -> Res {
-    let mdir = models_dir(&st)?;
-    let m = registry::get(&mdir, &id).filter(|m| m["source"].as_str() == Some("openai")).ok_or_else(|| not_found("Bukan model API."))?;
-    let settings = st.store.load_settings();
-    let e = &settings["engine"];
-    let base = clean_base(m["baseUrl"].as_str().filter(|u| !u.is_empty()).or_else(|| e["openaiUrl"].as_str()).unwrap_or(""))?;
-    let key = m["apiKey"].as_str().filter(|k| !k.is_empty()).or_else(|| e["openaiKey"].as_str()).unwrap_or("").to_string();
-    gate_api(&base, !key.is_empty(), parse(&body)["force"].as_bool() == Some(true))?;
-    match fetch_api_models(&base, &key).await {
-        Ok(list) => Ok(Json(json!({ "ok": true, "host": host_of_url(&base), "count": list.len(), "listed": m["apiName"].as_str().map(|n| list.iter().any(|x| x == n)).unwrap_or(false) }))),
-        Err(ApiListErr::Reachable(_)) => Ok(Json(json!({ "ok": true, "host": host_of_url(&base), "note": "Server terhubung, tetapi tidak menyediakan daftar model." }))),
-        Err(ApiListErr::Fail(msg)) => Err(ApiError::bad(msg)),
-    }
-}
-
-async fn models_relink(State(st): State<AppState>, Path(id): Path<String>, body: Bytes) -> Res {
-    let mdir = models_dir(&st)?;
-    let m = registry::get(&mdir, &id).filter(|m| m["source"].as_str() == Some("local")).ok_or_else(|| not_found("Model tidak ada."))?;
-    let info = models::inspect_local(parse(&body)["path"].as_str().unwrap_or(""))?;
-    if info["complete"].as_bool() != Some(true) {
-        let miss: Vec<&str> = info["missing"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        return Err(ApiError::bad(format!("Pecahan belum lengkap, kurang: {}", miss.join(", "))));
-    }
-    if st.llama.model_id().as_deref() == Some(id.as_str()) {
-        st.llama.stop().await;
-    }
-    let parts: Vec<String> = info["parts"].as_array().into_iter().flatten().filter_map(|p| p["path"].as_str()).map(String::from).collect();
-    let files: Vec<Value> = parts.iter().map(|p| json!(jobs::to_stored(&mdir, FsPath::new(p)))).collect();
-    let linked = parts.iter().all(|p| !storage::inside(FsPath::new(p), &mdir));
-    let patch = json!({ "files": files, "size": info["size"], "quant": if info["quant"].is_null() { m["quant"].clone() } else { info["quant"].clone() }, "linked": linked });
-    let out = registry::update(&mdir, &id, &patch)?.ok_or_else(|| not_found("Model tidak ada."))?;
-    let settings = st.store.load_settings();
-    Ok(Json(models::public_model(&out, &settings, false)))
-}
-
 // ---------------------------------------------------------------- start
 
 pub async fn start() -> io::Result<Running> {
@@ -1489,7 +1368,7 @@ pub async fn start() -> io::Result<Running> {
     };
 
     let (bus, _) = broadcast::channel::<(String, Value)>(256);
-    let st = AppState(Arc::new(Inner { store: Store::new(), port, llama: engine::Llama::new(bus.clone()), runs: runs::Runs::default(), jobs: jobs::Jobs::default(), mcp: mcp::Mcp::new(bus.clone()), skills: skills::Skills::default(), bus }));
+    let st = AppState(Arc::new(Inner { store: Store::new(), port, llama: engine::Llama::new(bus.clone()), runs: runs::Runs::default(), jobs: jobs::Jobs::default(), mcp: mcp::Mcp::new(bus.clone()), skills: skills::Skills::default(), storage_move: Default::default(), ollama: Default::default(), graphify: Default::default(), voice: Arc::new(crate::voice::Voice::default()), bus }));
     jobs::restore(&st);
     vault_init(&st);
     let token = st.store.token();
@@ -1528,11 +1407,6 @@ pub async fn start() -> io::Result<Running> {
         .route("/api/vault/open-obsidian", post(vault_open_obsidian))
         .route("/api/vault/sync-all", post(vault_sync_all))
         .route("/api/vault/settings", put(vault_settings))
-        .route("/api/graphify/status", get(graphify_status))
-        .route("/api/graphify/log", get(graphify_log))
-        .route("/api/graphify/install", post(graphify_unavailable))
-        .route("/api/graphify/build", post(graphify_unavailable))
-        .route("/api/graphify/cancel", post(graphify_cancel))
         .route("/api/mcp", get(mcp_list).post(mcp_add))
         .route("/api/mcp/:name", delete(mcp_remove))
         .route("/api/mcp/:name/restart", post(mcp_restart))
@@ -1545,10 +1419,6 @@ pub async fn start() -> io::Result<Running> {
         .route("/api/skills/read", get(skills_read))
         .route("/api/jobs", get(jobs_list))
         .route("/api/jobs/:id/:act", post(job_action))
-        .route("/api/models/api-list", post(models_api_list))
-        .route("/api/models/add-api", post(models_add_api))
-        .route("/api/models/:id/test", post(models_test))
-        .route("/api/models/:id/relink", post(models_relink))
         .route("/api/models/inspect", post(models_inspect))
         .route("/api/models/install", post(models_install))
         .route("/api/engine/install", post(engine_install))
@@ -1559,6 +1429,13 @@ pub async fn start() -> io::Result<Running> {
         .route("/api/memory/:topic", put(mem_put).delete(mem_delete))
         .route("/api/upload", post(upload))
         .route("/api/file", get(file_get))
+        .merge(crate::apimodels::routes())
+        .merge(crate::apps::routes())
+        .merge(crate::voice::routes())
+        // --- bagian 4 ---
+        .merge(crate::storage_move::routes())
+        .merge(crate::ollama::routes())
+        .merge(crate::graphify::routes())
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(320 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(st.clone(), gate))

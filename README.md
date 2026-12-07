@@ -3,8 +3,8 @@
 Asisten agen lokal: model GGUF pilihan sendiri, MCP + skill, akses komputer. Versi 2 ditulis ulang dalam Rust:
 satu `.exe`, UI web tertanam, jendela WebView2 (tanpa Electron, tanpa Node).
 
-> **Status:** porting bertahap. Fase 1 (inti) sudah ditulis tetapi **belum pernah dikompilasi**; fitur lain
-> (chat, model, agen, MCP, suara) masih di `legacy/node/`. Lihat [docs/PORTING.md](docs/PORTING.md).
+> **Status:** semua fase porting sudah dipindah ke Rust dan lulus `cargo check` + `cargo test` di Linux (tanpa jendela).
+> Build Windows asli (WebView2) dan beberapa jalur Windows/macOS belum dijalankan. Lihat [docs/PORTING.md](docs/PORTING.md) dan [docs/porting/penggabungan.md](docs/porting/penggabungan.md).
 
 ## Membangun (Windows)
 Butuh: [Rust](https://rustup.rs) (toolchain MSVC) dan Visual Studio Build Tools.
@@ -13,7 +13,7 @@ cargo run                 # jendela desktop
 cargo run -- --server     # server saja, URL dicetak di terminal
 cargo build --release     # target\release\neva-agents.exe
 ```
-Setelah build pertama berhasil, **commit `Cargo.lock`**.
+`Cargo.lock` sudah disertakan; commit bersama kode.
 
 ## Rilis ke GitHub dan pembaruan otomatis
 Langkah lengkap: [docs/GITHUB.md](docs/GITHUB.md). Ringkasnya:
@@ -21,15 +21,17 @@ Langkah lengkap: [docs/GITHUB.md](docs/GITHUB.md). Ringkasnya:
 git init && git add . && git commit -m "NeVa Agents 2"
 git remote add origin https://github.com/<akun>/<repo>.git
 git push -u origin main
-.\scripts\release.ps1 2.0.0-alpha.1     # buat tag v2.0.0-alpha.1 dan dorong
+.\scripts\release.ps1 2.1.0     # buat tag v2.1.0 dan dorong
 ```
 Tag `vX.Y.Z` memicu `.github/workflows/release.yml`: build, unduh llama.cpp, buat installer (`NeVa-Agents-Setup-X.Y.Z.exe`),
 zip portabel, `SHA256SUMS.txt`, lalu terbitkan di Releases (tag dengan `-` otomatis pre-release).
 
 ## Struktur
 ```
-src/        kode Rust (home, config, storage, server, window)
+src/        kode Rust: server, agen, model/engine, MCP/skill, suara (voice/f5/whisper), storage_move, ollama, graphify, ...
+tests/      tes integrasi per bagian (bagian1..4)
+docs/porting/  laporan tiap bagian porting + catatan penggabungan
 web/        UI (HTML/CSS/JS), ditanam ke .exe saat build
 installer/  skrip Inno Setup
-legacy/     server Node asli (acuan porting)
+legacy/     acuan Node (hanya `desktop/main.cjs`; server Node asli ada di `base/` pada zip sumber)
 ```

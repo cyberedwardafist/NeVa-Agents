@@ -1,5 +1,5 @@
 //! Loop agen: model → (tool-call → izin → eksekusi → hasil)* → jawaban (port dari `server/agent/loop.js` + `prompt.js`).
-//! Belum dipindah: gambar/vision, skill, vault/pengetahuan, MCP, tools komputer.
+//! Belum dipindah: gambar/vision (pesan pengguna), vault/pengetahuan.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -131,10 +131,12 @@ pub fn build_system_prompt(cwd: &str, home: &str, vault: &str, user_prompt: &str
             "## Lingkungan\n- Sistem: {os_name} ({}), shell bawaan: {shell}\n- Tanggal sekarang: {hari}, {} {bulan} {}, {:02}.{:02}.{:02}\n- Folder kerja saat ini: {cwd}\n- Folder rumah pengguna: {user_home}\n- Penyimpanan NeVa: {home}\n- Vault Obsidian: {vault}",
             std::env::consts::ARCH, now.day(), now.year(), now.hour(), now.minute(), now.second()
         ),
-        "## Cara bekerja\n- Kamu punya tools untuk membaca/menulis berkas, menjalankan perintah, dan mencari di web. Pakai tool saat itu membuat jawaban lebih benar; jangan menebak isi berkas atau hasil perintah.\n- Baca dulu sebelum mengubah. Ubah seperlunya (edit_file untuk perubahan kecil). Setelah mengubah kode, jalankan tes/build bila ada untuk membuktikannya.\n- Untuk pekerjaan multi-langkah, panggil update_tasks agar pengguna melihat kemajuan. Kerjakan satu langkah, periksa hasilnya, baru lanjut.\n- Tool bisa ditolak pengguna. Bila ditolak, jangan memaksa atau mengakali; tanyakan alternatif.\n- Jangan pernah mengarang keluaran tool, path, atau fakta. Bila tool gagal, baca galatnya, perbaiki, coba lagi (maks. 2 kali dengan cara berbeda), lalu laporkan apa adanya.\n- Tindakan yang merusak atau tidak bisa dibatalkan (menghapus banyak berkas, git push --force, format) harus dikonfirmasi dulu lewat pertanyaan singkat, kecuali pengguna sudah memintanya jelas.\n- Jangan menjalankan perintah yang meminta masukan interaktif; gunakan flag non-interaktif.\n- Setelah selesai, beri ringkasan singkat: apa yang dilakukan, hasilnya, dan path berkas penting. Jangan mengulang seluruh langkah.\n- Pengguna hanya melihat Markdown biasa. Sebut path berkas dengan format `kode`.\n- Pengetahuan tahan-lama (bukan fakta tentang pengguna) disimpan dengan note_save ke vault Obsidian; cari yang sudah pernah dibahas dengan note_search sebelum menjawab dari nol.\n- Belum tersedia di versi ini: mengendalikan aplikasi/layar. Jangan berpura-pura memilikinya.".to_string(),
+        "## Cara bekerja\n- Kamu punya tools untuk membaca/menulis berkas, menjalankan perintah, mencari di web, membuka aplikasi, mengambil tangkapan layar, dan memakai aplikasi yang dihubungkan pengguna (tool berawalan mcp__ atau nama aplikasinya). Pakai tool saat itu membuat jawaban lebih benar; jangan menebak isi berkas atau hasil perintah.\n- Baca dulu sebelum mengubah. Ubah seperlunya (edit_file untuk perubahan kecil). Setelah mengubah kode, jalankan tes/build bila ada untuk membuktikannya.\n- Untuk pekerjaan multi-langkah, panggil update_tasks agar pengguna melihat kemajuan. Kerjakan satu langkah, periksa hasilnya, baru lanjut.\n- Tool bisa ditolak pengguna. Bila ditolak, jangan memaksa atau mengakali; tanyakan alternatif.\n- Jangan pernah mengarang keluaran tool, path, atau fakta. Bila tool gagal, baca galatnya, perbaiki, coba lagi (maks. 2 kali dengan cara berbeda), lalu laporkan apa adanya.\n- Tindakan yang merusak atau tidak bisa dibatalkan (menghapus banyak berkas, git push --force, format) harus dikonfirmasi dulu lewat pertanyaan singkat, kecuali pengguna sudah memintanya jelas.\n- Jangan menjalankan perintah yang meminta masukan interaktif; gunakan flag non-interaktif.\n- Setelah selesai, beri ringkasan singkat: apa yang dilakukan, hasilnya, dan path berkas penting. Jangan mengulang seluruh langkah.\n- Pengguna hanya melihat Markdown biasa. Sebut path berkas dengan format `kode`.\n- Pengetahuan tahan-lama (bukan fakta tentang pengguna) disimpan dengan note_save ke vault Obsidian; cari yang sudah pernah dibahas dengan note_search sebelum menjawab dari nol.".to_string(),
     ];
     if mode != "chat" {
-        parts.push("## Mode suara\nJawabanmu akan DIBACAKAN dengan suara: jawab seperti bicara, kalimat pendek dan alami (biasanya 1–4 kalimat), tanpa tabel, daftar panjang, emoji, atau tautan mentah.".to_string());
+        let judul = match mode { "live" => "Live (suara + kamera/layar)", "standby" => "Standby (suara, ringkas)", _ => "Suara" };
+        let live = if mode == "live" { "\n- Gambar terlampir adalah tangkapan kamera/layar pengguna SAAT INI. Pakai bila pertanyaannya menyangkut apa yang terlihat; bila tidak ada hubungannya, abaikan." } else { "" };
+        parts.push(format!("## Mode {judul}\nJawabanmu akan DIBACAKAN dengan suara, jadi:\n- Jawab seperti bicara: kalimat pendek, alami, langsung ke inti (biasanya 1–4 kalimat). Tanpa tabel, tanpa daftar bernomor panjang, tanpa emoji, tanpa tautan mentah.\n- Jangan membacakan kode atau path panjang; tulis kodenya di blok kode (akan ditampilkan di layar, tidak dibacakan) dan cukup sebutkan apa fungsinya.\n- Bila perlu bekerja dengan tool, lakukan lalu laporkan hasilnya singkat.{live}"));
     }
     if !memory.trim().is_empty() {
         parts.push(format!("## Memori tentang pengguna (dibagikan ke semua percakapan)\n{memory}\nSimpan fakta tahan-lama baru dengan memory_save bila pengguna menyebutkannya atau memintanya."));
@@ -187,6 +189,7 @@ struct Env {
     logs_dir: Option<PathBuf>,
     vault_dir: Option<PathBuf>,
     skills_dir: Option<PathBuf>,
+    workspace_dir: Option<PathBuf>,
     mcp_map: HashMap<String, (String, String)>,
 }
 
@@ -207,8 +210,15 @@ fn text_cap(v: &Value, n: usize) -> String {
     v.as_str().unwrap_or("").chars().take(n).collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn set_result(run: &Run, chat: &mut Value, mi: usize, ci: usize, id: &str, status: &str, text: String, is_error: bool, started: Instant) {
-    let result = json!({ "text": text, "isError": is_error || status != "done", "images": [], "ms": started.elapsed().as_millis() as u64 });
+    set_result_img(run, chat, mi, ci, id, status, text, is_error, started, &[]);
+}
+
+/// Seperti `set_result`, dengan daftar gambar hasil tool (jalur berkas; UI membukanya lewat /api/file).
+#[allow(clippy::too_many_arguments)]
+fn set_result_img(run: &Run, chat: &mut Value, mi: usize, ci: usize, id: &str, status: &str, text: String, is_error: bool, started: Instant, images: &[String]) {
+    let result = json!({ "text": text, "isError": is_error || status != "done", "images": images, "ms": started.elapsed().as_millis() as u64 });
     chat["messages"][mi]["toolCalls"][ci]["status"] = json!(status);
     chat["messages"][mi]["toolCalls"][ci]["result"] = result.clone();
     let mut shown = result;
@@ -221,12 +231,13 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
     let cwd = chat["cwd"].as_str().filter(|c| !c.is_empty()).unwrap_or(cx.default_cwd).to_string();
     let loc = cx.app.store.locations();
     let mut defs = tools::definitions();
+    defs.extend(crate::connectors::tools(&cx.app.store.load_settings())); // konektor bawaan (bagian 1)
     let mut mcp_map: HashMap<String, (String, String)> = HashMap::new();
     for t in cx.app.mcp.tools() {
         defs.push(ToolDef { name: intern(&t.name), risk: t.risk, description: t.description.clone(), schema: t.schema.clone() });
         mcp_map.insert(t.name.clone(), (t.server.clone(), t.tool.clone()));
     }
-    let env = Env { cwd: PathBuf::from(&cwd), defs, memory_dir: loc.dir("memory"), logs_dir: loc.dir("logs"), vault_dir: loc.dir("vault"), skills_dir: loc.dir("skills"), mcp_map };
+    let env = Env { cwd: PathBuf::from(&cwd), defs, memory_dir: loc.dir("memory"), logs_dir: loc.dir("logs"), vault_dir: loc.dir("vault"), skills_dir: loc.dir("skills"), workspace_dir: loc.dir("workspace"), mcp_map };
     let specs = tools::specs(&env.defs);
     let mut seen: HashMap<String, u32> = HashMap::new();
     let run = cx.run.clone();
@@ -438,6 +449,8 @@ async fn exec_call(cx: &mut AgentCtx<'_>, env: &Env, chat: &mut Value, mi: usize
         logs_dir: env.logs_dir.clone(),
         vault_dir: env.vault_dir.clone(),
         skills_dir: env.skills_dir.clone(),
+        shots_dir: loc.dir("shots"),
+        images: Vec::new(),
     };
     if let Some((sv, tl)) = env.mcp_map.get(&name) {
         match cx.app.mcp.call(sv, tl, &args_obj, &mut cx.abort).await {
@@ -449,14 +462,27 @@ async fn exec_call(cx: &mut AgentCtx<'_>, env: &Env, chat: &mut Value, mi: usize
         }
         return;
     }
-    match tools::run(&name, &args_obj, &mut tctx).await {
+    if name == "graph_query" {
+        let q = args_obj["question"].as_str().unwrap_or("");
+        if let Some(g) = cx.app.graphify.query(cx.app, q, 1800, std::time::Duration::from_secs(60)).await {
+            let text: String = format!("[graphify]\n{}", g.chars().take(6000).collect::<String>());
+            set_result(&run, chat, mi, ci, &id, "done", text, false, started);
+            return;
+        }
+    }
+    let result = if crate::connectors::is_connector(&name) {
+        crate::connectors::run(&cx.app.store.load_settings(), env.workspace_dir.as_deref(), &name, &args_obj, &mut tctx).await
+    } else {
+        tools::run(&name, &args_obj, &mut tctx).await
+    };
+    match result {
         Ok(out) => {
             if let Some(t) = out.tasks {
                 chat["tasks"] = t.clone();
                 run.push(json!({ "type": "tasks", "tasks": t }));
             }
             let st = if out.is_error { "error" } else { "done" };
-            set_result(&run, chat, mi, ci, &id, st, out.text, out.is_error, started);
+            set_result_img(&run, chat, mi, ci, &id, st, out.text, out.is_error, started, &tctx.images);
         }
         Err(e) => {
             let st = if *cx.abort.borrow() { "denied" } else { "error" };
