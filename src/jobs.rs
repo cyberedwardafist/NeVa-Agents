@@ -282,6 +282,25 @@ pub fn create_engine_job(app: &AppState, which: &str) -> Result<Value, ApiError>
     Ok(insert(app, job))
 }
 
+/// Job "uninstall": hapus model lewat halaman Tambah & unduhan (bongkar dari memori, hapus dari daftar, hapus berkas).
+pub fn create_uninstall_job(app: &AppState, model_id: &str, delete_files: bool) -> Result<Value, ApiError> {
+    if let Some(j) = app.jobs.list().into_iter().find(|j| {
+        j["kind"].as_str() == Some("uninstall") && j["modelId"].as_str() == Some(model_id) && matches!(j["state"].as_str(), Some("queued" | "preparing"))
+    }) {
+        return Ok(j);
+    }
+    let mdir = models_root(app)?;
+    let m = registry::get(&mdir, model_id).ok_or_else(|| ApiError::bad("Model tidak ada."))?;
+    let name = m["name"].as_str().unwrap_or(model_id).to_string();
+    let job = json!({
+        "id": uid("j_"), "kind": "uninstall", "name": name, "modelId": model_id, "deleteFiles": delete_files,
+        "stages": ["bongkar", "daftar", "berkas", "selesai"], "stage": "bongkar", "state": "preparing",
+        "total": 0, "done": 0, "speed": 0, "eta": null, "files": [], "locked": [], "removed": 0, "error": null,
+        "continuation": null, "createdAt": now_ms(),
+    });
+    Ok(insert(app, job))
+}
+
 // ---------------------------------------------------------------- kontrol
 
 pub fn pause(app: &AppState, id: &str) -> bool {
@@ -384,7 +403,11 @@ async fn run(app: AppState, id: String) {
         e.ctl = Some(tx);
     }
     let kind = app.jobs.get(&id).map(|j| j["kind"].as_str().unwrap_or("model").to_string()).unwrap_or_default();
-    let res = if kind == "engine" { run_engine(&app, &id, rx).await } else { run_model(&app, &id, rx).await };
+    let res = match kind.as_str() {
+        "engine" => run_engine(&app, &id, rx).await,
+        "uninstall" => run_uninstall(&app, &id).await,
+        _ => run_model(&app, &id, rx).await,
+    };
     let canceled = app.jobs.get(&id).map(|j| j["state"].as_str() == Some("canceled")).unwrap_or(true);
     match res {
         Ok(()) => {}
@@ -408,6 +431,94 @@ async fn run(app: AppState, id: String) {
         e.ctl = None;
     }
     persist(&app);
+}
+
+async fn run_uninstall(app: &AppState, id: &str) -> Result<(), JErr> {
+    let job = app.jobs.get(id).ok_or_else(|| JErr::Fail("Job tidak ditemukan.".into()))?;
+    let model_id = job["modelId"].as_str().unwrap_or("").to_string();
+    let delete_files = job["deleteFiles"].as_bool().unwrap_or(true);
+    let mdir = app.store.dir("models").ok_or_else(|| JErr::Fail("Pilih lokasi penyimpanan dulu.".into()))?;
+    upd(app, id, true, |j| {
+        j["state"] = json!("preparing");
+        j["stage"] = json!("bongkar");
+        j["error"] = Value::Null;
+    });
+
+    // 1. bongkar dari memori bila model ini sedang dimuat
+    if app.llama.model_id().as_deref() == Some(model_id.as_str()) {
+        app.llama.stop().await;
+    }
+    let model = registry::get(&mdir, &model_id); // diambil sebelum hilang dari daftar (tahu berkas mana yang dihapus)
+
+    // 2. hapus dari daftar (berkas ditangani di langkah 3 supaya kemajuannya terlihat)
+    upd(app, id, true, |j| j["stage"] = json!("daftar"));
+    if model.is_some() {
+        let (ok, _) = registry::remove_report(&mdir, &model_id, false);
+        if !ok {
+            return Err(JErr::Fail("Gagal memperbarui daftar model.".into()));
+        }
+    }
+    if app.store.load_settings()["activeModel"].as_str() == Some(model_id.as_str()) {
+        let next = registry::list(&mdir).first().map(|m| m["id"].clone()).unwrap_or(Value::Null);
+        let _ = app.store.save_settings(&json!({ "activeModel": next }));
+    }
+
+    // 3. hapus berkas terkelola (model "dipakai di tempat" tidak pernah disentuh: berkasnya di luar folder model)
+    upd(app, id, true, |j| j["stage"] = json!("berkas"));
+    let mut locked: Vec<String> = Vec::new();
+    let mut removed = 0u32;
+    if let (true, Some(m)) = (delete_files, model.as_ref()) {
+        if m["source"].as_str() == Some("local") {
+            let mut files: Vec<String> = m["files"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+            if let Some(mm) = m["mmproj"].as_str() {
+                files.push(mm.to_string());
+            }
+            let mut targets: Vec<(String, PathBuf, u64)> = Vec::new();
+            for f in files {
+                let abs = resolve(mdir.join(&f));
+                if storage::inside(&abs, &mdir) && abs.exists() {
+                    let sz = std::fs::metadata(&abs).map(|x| x.len()).unwrap_or(0);
+                    targets.push((f, abs, sz));
+                }
+            }
+            let total: u64 = targets.iter().map(|t| t.2).sum();
+            upd(app, id, true, |j| {
+                j["total"] = json!(total);
+                j["done"] = json!(0u64);
+            });
+            let mut done = 0u64;
+            for (f, abs, sz) in targets {
+                let target = abs.clone();
+                let r = tokio::task::spawn_blocking(move || std::fs::remove_file(&target)).await;
+                if let Ok(Ok(())) = r {
+                    done += sz;
+                    removed += 1;
+                    if let Some(parent) = abs.parent() {
+                        if parent != mdir.as_path() {
+                            let _ = std::fs::remove_dir(parent); // hanya berhasil bila folder sudah kosong
+                        }
+                    }
+                } else {
+                    locked.push(abs.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(f));
+                }
+                upd(app, id, true, |j| j["done"] = json!(done));
+            }
+        }
+    }
+
+    // 4. selesai
+    upd(app, id, true, |j| {
+        j["stage"] = json!("selesai");
+        j["state"] = json!("ready");
+        j["locked"] = json!(locked);
+        j["removed"] = json!(removed);
+        j["note"] = if locked.is_empty() {
+            Value::Null
+        } else {
+            json!(format!("Sudah dihapus dari daftar, tapi {} berkas tidak bisa dihapus (terkunci atau dipakai program lain): {}", locked.len(), locked.join(", ")))
+        };
+    });
+    Ok(())
 }
 
 fn file_mut(job: &mut Value, idx: usize) -> Option<&mut Value> {

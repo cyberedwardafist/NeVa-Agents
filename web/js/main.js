@@ -50,7 +50,7 @@ async function boot() {
   on('job', (j) => {
     const i = S.state.jobs.findIndex((x) => x.id === j.id);
     if (i >= 0) S.state.jobs[i] = j; else S.state.jobs.unshift(j);
-    if (j.state === 'ready' && !j._toasted) { toast(`${j.name} siap dipakai`, 'ok'); refresh(); }
+    if (j.state === 'ready' && !j._toasted) { if (j.kind === 'uninstall') toast(j.locked?.length ? j.note : `${j.name} dihapus`, j.locked?.length ? 'err' : 'ok'); else toast(`${j.name} siap dipakai`, 'ok'); refresh(); }
     if (j.state === 'error' && !j.installed) toast(`${j.name}: ${j.error}`, 'err');
     drawSidebar(true);
   });

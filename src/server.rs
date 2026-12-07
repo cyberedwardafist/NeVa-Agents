@@ -597,6 +597,156 @@ fn in_workspace(st: &AppState, p: &FsPath) -> bool {
     roots.iter().any(|r| storage::inside(p, r))
 }
 
+/// Folder yang boleh diunduh sebagai berkas hasil kerja: hanya folder kerja (bukan folder data/pengaturan NeVa).
+pub(crate) fn in_download_roots(st: &AppState, p: &FsPath) -> bool {
+    let settings = st.store.load_settings();
+    let mut roots: Vec<PathBuf> = settings["workspaces"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).map(PathBuf::from).collect())
+        .unwrap_or_default();
+    if let Some(w) = st.store.locations().dir("workspace") {
+        roots.push(w);
+    }
+    roots.iter().any(|r| storage::inside(p, r))
+}
+
+/// Unduh berkas hasil kerja (tipe apa pun) dari folder kerja; dipakai kartu `present_files` di chat.
+async fn download_get(State(st): State<AppState>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    let p = resolve(q.get("path").map(String::as_str).unwrap_or(""));
+    if !in_download_roots(&st, &p) {
+        return json_error(StatusCode::FORBIDDEN, "Di luar folder kerja yang diizinkan.");
+    }
+    match tokio::fs::metadata(&p).await {
+        Ok(m) if m.is_file() => {}
+        _ => return json_error(StatusCode::NOT_FOUND, "Tidak ada."),
+    }
+    let mime = mime_guess::from_path(&p).first_or_octet_stream().to_string();
+    match crate::rangefile::serve(&p, &headers, &mime).await {
+        Ok(mut res) => {
+            let name: String = p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "berkas".into())
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
+                .collect();
+            // `inline=1` hanya dihormati untuk PDF (panel samping menampilkannya di iframe); selain itu selalu diunduh.
+            let pdf_inline = q.get("inline").map(String::as_str) == Some("1") && mime == "application/pdf";
+            let disp = if pdf_inline { "inline".to_string() } else { format!("attachment; filename=\"{name}\"") };
+            if let Ok(v) = HeaderValue::from_str(&disp) {
+                res.headers_mut().insert(header::CONTENT_DISPOSITION, v);
+            }
+            let csp = if pdf_inline { "frame-ancestors 'self'" } else { "sandbox; default-src 'none'" };
+            res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(csp));
+            res
+        }
+        Err(e) => json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+    }
+}
+
+const PREVIEW_MAX_ENTRIES: usize = 2000;
+
+/// Daftar isi folder atau arsip zip untuk panel samping.
+fn list_entries(p: &FsPath) -> Result<Value, String> {
+    let meta = std::fs::metadata(p).map_err(|_| "Tidak ada.".to_string())?;
+    let mut out: Vec<Value> = Vec::new();
+    let mut truncated = false;
+    if meta.is_dir() {
+        let mut stack = vec![p.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let mut kids: Vec<std::fs::DirEntry> = std::fs::read_dir(&dir).map_err(|e| e.to_string())?.filter_map(Result::ok).collect();
+            kids.sort_by_key(|e| e.file_name());
+            for e in kids {
+                if out.len() >= PREVIEW_MAX_ENTRIES {
+                    truncated = true;
+                    break;
+                }
+                let name = e.file_name().to_string_lossy().into_owned();
+                if matches!(name.as_str(), "node_modules" | ".git" | "target" | "__pycache__") {
+                    continue;
+                }
+                let path = e.path();
+                let ft = match e.file_type() {
+                    Ok(t) => t,
+                    Err(_) => continue,
+                };
+                if ft.is_symlink() {
+                    continue;
+                }
+                let rel = path.strip_prefix(p).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| name.clone());
+                if ft.is_dir() {
+                    out.push(json!({ "name": rel, "dir": true, "size": 0 }));
+                    stack.push(path);
+                } else {
+                    out.push(json!({ "name": rel, "dir": false, "size": e.metadata().map(|m| m.len()).unwrap_or(0) }));
+                }
+            }
+            if truncated {
+                break;
+            }
+        }
+        return Ok(json!({ "kind": "dir", "entries": out, "truncated": truncated }));
+    }
+    let f = std::fs::File::open(p).map_err(|e| e.to_string())?;
+    let mut z = zip::ZipArchive::new(f).map_err(|e| format!("Bukan arsip zip: {e}"))?;
+    for i in 0..z.len() {
+        if i >= PREVIEW_MAX_ENTRIES {
+            truncated = true;
+            break;
+        }
+        let e = z.by_index(i).map_err(|e| e.to_string())?;
+        out.push(json!({ "name": e.name(), "dir": e.is_dir(), "size": e.size() }));
+    }
+    Ok(json!({ "kind": "zip", "entries": out, "truncated": truncated }))
+}
+
+/// Baca satu entri dari zip (dipotong `cap` byte).
+fn read_zip_entry(p: &FsPath, entry: &str, cap: usize) -> Result<(Vec<u8>, String), String> {
+    use std::io::Read;
+    let f = std::fs::File::open(p).map_err(|e| e.to_string())?;
+    let mut z = zip::ZipArchive::new(f).map_err(|e| format!("Bukan arsip zip: {e}"))?;
+    let mut e = z.by_name(entry).map_err(|_| "Entri tidak ada di arsip.".to_string())?;
+    if e.is_dir() {
+        return Err("Ini folder.".into());
+    }
+    let mut buf: Vec<u8> = Vec::new();
+    (&mut e).take(cap as u64).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    let mime = mime_guess::from_path(entry).first_or_octet_stream().to_string();
+    Ok((buf, mime))
+}
+
+async fn preview_list(State(st): State<AppState>, Query(q): Query<HashMap<String, String>>) -> Response {
+    let p = resolve(q.get("path").map(String::as_str).unwrap_or(""));
+    if !in_download_roots(&st, &p) {
+        return json_error(StatusCode::FORBIDDEN, "Di luar folder kerja yang diizinkan.");
+    }
+    match tokio::task::spawn_blocking(move || list_entries(&p)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => json_error(StatusCode::BAD_REQUEST, &e),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+async fn preview_zipentry(State(st): State<AppState>, Query(q): Query<HashMap<String, String>>) -> Response {
+    let p = resolve(q.get("path").map(String::as_str).unwrap_or(""));
+    if !in_download_roots(&st, &p) {
+        return json_error(StatusCode::FORBIDDEN, "Di luar folder kerja yang diizinkan.");
+    }
+    let entry = q.get("entry").cloned().unwrap_or_default();
+    let cap: usize = q.get("cap").and_then(|c| c.parse().ok()).unwrap_or(400_000).min(8_000_000);
+    match tokio::task::spawn_blocking(move || read_zip_entry(&p, &entry, cap)).await {
+        Ok(Ok((bytes, mime))) => {
+            let mut res = Response::new(Body::from(bytes));
+            let h = res.headers_mut();
+            h.insert(header::CONTENT_TYPE, HeaderValue::from_str(&mime).unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")));
+            h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox; default-src 'none'"));
+            res
+        }
+        Ok(Err(e)) => json_error(StatusCode::BAD_REQUEST, &e),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
 async fn file_get(State(st): State<AppState>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
     let p = resolve(q.get("path").map(String::as_str).unwrap_or(""));
     if !in_workspace(&st, &p) {
@@ -987,6 +1137,11 @@ async fn models_delete(State(st): State<AppState>, Path(id): Path<String>, Query
         st.store.save_settings(&json!({ "activeModel": next }))?;
     }
     Ok(Json(json!({ "ok": ok, "locked": locked })))
+}
+
+/// Hapus model sebagai job (proses terlihat di halaman Tambah & unduhan). `?files=0` = hanya dari daftar.
+async fn models_uninstall(State(st): State<AppState>, Path(id): Path<String>, Query(q): Query<HashMap<String, String>>) -> Res {
+    Ok(Json(jobs::create_uninstall_job(&st, &id, q.get("files").map(String::as_str) != Some("0"))?))
 }
 
 async fn models_activate(State(st): State<AppState>, Path(id): Path<String>) -> Res {
@@ -1396,6 +1551,7 @@ pub async fn start() -> io::Result<Running> {
         .route("/api/models/inspect-local", post(models_inspect_local))
         .route("/api/models/import-local", post(models_import_local))
         .route("/api/models/:id", axum::routing::patch(models_patch).delete(models_delete))
+        .route("/api/models/:id/uninstall", post(models_uninstall))
         .route("/api/models/:id/activate", post(models_activate))
         .route("/api/models/:id/load", post(models_load))
         .route("/api/engine/unload", post(engine_unload))
@@ -1429,6 +1585,9 @@ pub async fn start() -> io::Result<Running> {
         .route("/api/memory/:topic", put(mem_put).delete(mem_delete))
         .route("/api/upload", post(upload))
         .route("/api/file", get(file_get))
+        .route("/api/download", get(download_get))
+        .route("/api/preview/list", get(preview_list))
+        .route("/api/preview/zipentry", get(preview_zipentry))
         .merge(crate::apimodels::routes())
         .merge(crate::apps::routes())
         .merge(crate::voice::routes())

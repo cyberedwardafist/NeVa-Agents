@@ -1,8 +1,11 @@
 # Changelog
 
-## 2.1.4
+## 2.1.5
 - Agen sanggup mengerjakan satu proyek utuh: batas langkah per giliran naik dari 40 ke 200; prompt "Proyek besar" (rencana dulu, tahap demi tahap, build/tes tiap tahap).
 - `PROYEK.md` di folder kerja dan daftar tugas (`update_tasks`) disuntikkan ke system prompt tiap langkah, jadi tetap diingat walau riwayat percakapan dipangkas; "lanjutkan" meneruskan dari tahap terakhir.
+- Hapus model sekarang berupa proses: setelah konfirmasi, NeVa pindah ke halaman Tambah & unduhan dan menampilkan kartu penghapusan (membongkar dari memori, hapus dari daftar, hapus berkas dengan progres ukuran, selesai). Berkas terkunci dilaporkan di kartu. Endpoint baru `POST /api/models/:id/uninstall` (`?files=0` = hanya dari daftar); `DELETE /api/models/:id` lama tetap ada.
+- Panel samping untuk berkas hasil kerja (klik kartu berkas): Word/Excel/PowerPoint tampil isinya (teks), zip dan folder tampil daftar berkasnya (klik berkas untuk membukanya), plus gambar, PDF, markdown, CSV, JSON, dan kode. Tool tulis/ubah/baca berkas punya tombol untuk melihat berkasnya di panel. Endpoint baru: `/api/preview/list`, `/api/preview/zipentry`.
+- Tool baru `present_files`: NeVa menyerahkan berkas hasil kerja (termasuk zip proyek) lewat kartu unduh di chat; endpoint `/api/download` hanya untuk folder kerja.
 - NeVa bisa memperbarui dirinya sendiri lewat chat: lokasi kode sumber terdeteksi otomatis (atau ditanyakan sekali dan disimpan di memori), lalu `cargo check`/`cargo test`, catatan CHANGELOG, dan arahan menjalankan ulang.
 
 ## 2.1.0

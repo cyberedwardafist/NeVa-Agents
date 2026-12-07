@@ -69,6 +69,12 @@ pub fn definitions() -> Vec<ToolDef> {
             schema: json!({ "type": "object", "properties": { "tasks": { "type": "array", "items": { "type": "object", "properties": { "text": { "type": "string" }, "status": { "type": "string", "enum": ["pending", "in_progress", "completed"] } }, "required": ["text", "status"] } } }, "required": ["tasks"] }),
         },
         ToolDef {
+            name: "present_files",
+            risk: "meta",
+            description: "Serahkan berkas hasil kerja ke pengguna: muncul kartu unduh di chat. Panggil setelah berkas selesai dibuat dan diuji (dokumen, laporan, gambar, zip proyek). Berkas atau folder harus ada di folder kerja. Kartu membuka panel samping untuk memeriksa hasil (isi Office, daftar isi zip/folder, kode, gambar). Folder boleh diserahkan langsung.".into(),
+            schema: json!({ "type": "object", "properties": { "paths": { "type": "array", "items": { "type": "string" }, "description": "path berkas yang diserahkan (maks. 20)" } }, "required": ["paths"] }),
+        },
+        ToolDef {
             name: "memory_save",
             risk: "meta",
             description: "Simpan fakta/preferensi pengguna yang tahan lama ke memori bersama (berlaku di semua percakapan). Satu baris ringkas per fakta. Jangan simpan rahasia/kata sandi.".into(),
@@ -175,7 +181,7 @@ pub fn describe(name: &str, a: &Value) -> Option<String> {
     }
 }
 
-fn resolve_in(cwd: &Path, p: &str) -> PathBuf {
+pub fn resolve_in(cwd: &Path, p: &str) -> PathBuf {
     let p = p.trim();
     let p = if p.is_empty() { "." } else { p };
     let expanded = if p == "~" || p.starts_with("~/") || p.starts_with("~\\") {

@@ -5,7 +5,7 @@ import { S, on, emit } from './store.js';
 import { postGuarded, patchGuarded } from './safety.js';
 import { changeLocation } from './storage-ui.js';
 
-const STAGE = { salin: 'Menyalin', unduh: 'Mengunduh', verifikasi: 'Memverifikasi', mesin: 'Memasang mesin', siapkan: 'Menyiapkan', muat: 'Memuat', siap: 'Siap' };
+const STAGE = { bongkar: 'Membongkar dari memori', daftar: 'Menghapus dari daftar', berkas: 'Menghapus berkas', selesai: 'Selesai', salin: 'Menyalin', unduh: 'Mengunduh', verifikasi: 'Memverifikasi', mesin: 'Memasang mesin', siapkan: 'Menyiapkan', muat: 'Memuat', siap: 'Siap' };
 const STATE_TXT = { queued: 'Mengantre…', downloading: 'Mengunduh', verifying: 'Memverifikasi berkas', preparing: 'Menyiapkan', loading: 'Memuat model ke memori', paused: 'Dijeda', error: 'Gagal', ready: 'Siap dipakai', canceled: 'Dibatalkan' };
 const ACTIVE = ['queued', 'downloading', 'verifying', 'preparing', 'loading'];
 
@@ -373,7 +373,16 @@ function modelRow(m, rt, active) {
       isApi ? btn('Uji koneksi', 'bolt', async () => { const r = await postGuarded(`/api/models/${m.id}/test`); if (!r) return; toast(r.note || `Terhubung ke ${r.host}${r.listed === false ? ' — nama model tidak ada di daftar server' : ''}`, r.listed === false ? undefined : 'ok'); })
       : !m.loaded ? (m.missing ? null : btn('Muat', 'bolt', async () => { toast(`Memuat ${m.name}…`); await post(`/api/models/${m.id}/load`); toast(`${m.name} siap`, 'ok'); await refresh(); })) : btn('Bongkar', 'x', async () => { await post('/api/engine/unload'); await refresh(); }),
       m.source === 'local' || isApi ? ico('Atur', 'gear', () => editModel(m)) : null,
-      ico('Hapus', 'trash', async () => { if (await confirmBox(`Hapus ${m.name}?`, m.linked ? 'Hanya dihapus dari daftar NeVa — berkas aslimu di hardisk tidak disentuh.' : m.source === 'local' ? 'Berkas model akan dihapus dari disk.' : 'Hanya dihapus dari daftar NeVa.')) { const r = await del(`/api/models/${m.id}`); await refresh(); if (r?.locked?.length) toast(`Dihapus dari daftar, tapi berkas ini tidak bisa dihapus (terkunci/dipakai program lain): ${r.locked.join(', ')}`, 'err'); } }, 'danger')));
+      ico('Hapus', 'trash', async () => {
+        const why = m.linked ? 'Hanya dihapus dari daftar NeVa — berkas aslimu di hardisk tidak disentuh.' : m.source === 'local' ? 'Berkas model akan dihapus dari disk.' : 'Hanya dihapus dari daftar NeVa.';
+        if (!await confirmBox(`Hapus ${m.name}?`, `${why} Prosesnya tampil di halaman Tambah & unduhan.`)) return;
+        try {
+          const job = await post(`/api/models/${m.id}/uninstall`);
+          if (!S.state.jobs.some((x) => x.id === job.id)) S.state.jobs.unshift(job);
+          emit('state');
+          location.hash = '#/model/tambah';
+        } catch (e) { toast(e.message, 'err'); }
+      }, 'danger')));
 }
 
 // ===== Halaman 2: Tambah & unduhan =====
@@ -391,7 +400,7 @@ function addView(box) {
   const drawJobs = () => {
     const jobs = S.state.jobs.filter((j) => j.state !== 'canceled').sort((a, b) => ACTIVE.includes(b.state) - ACTIVE.includes(a.state));
     const run = jobs.filter((j) => ACTIVE.includes(j.state)).length;
-    jobsHead.replaceChildren(h('h3', {}, icon('download'), 'Sedang diunduh & dipasang', run ? h('span', { class: 'cnt live' }, run) : null));
+    jobsHead.replaceChildren(h('h3', {}, icon('download'), 'Sedang diunduh, dipasang & dihapus', run ? h('span', { class: 'cnt live' }, run) : null));
     if (!jobs.length) { jobsBox.replaceChildren(h('div', { class: 'empty' }, h('b', {}, 'Tidak ada unduhan'), 'Model yang sedang diunduh, disalin, atau dimuat akan tampil di sini lengkap dengan kecepatan dan sisa waktu.')); return; }
     jobsBox.replaceChildren(...jobs.map(jobCard));
   };
@@ -400,13 +409,35 @@ function addView(box) {
 }
 
 export function jobProgress(j) {
+  if (j.kind === 'uninstall') return j.state === 'ready' ? 1 : j.stage === 'berkas' && j.total ? j.done / j.total : null;
   if (j.stage === 'unduh' || j.stage === 'salin') return j.total ? j.done / j.total : null;
   if (j.stage === 'verifikasi') return j.verifyTotal ? Math.min(1, (j.verified || 0) / j.verifyTotal) : null;
   if (j.stage === 'mesin') return j.engineTotal ? j.engineDone / j.engineTotal : (j.kind === 'engine' && j.total ? j.done / j.total : null);
   return j.state === 'ready' ? 1 : null;
 }
 
+const UNINSTALL_TXT = { queued: 'Mengantre…', preparing: 'Menghapus…', paused: 'Dijeda', error: 'Gagal', ready: 'Selesai dihapus' };
+function uninstallCard(j) {
+  const running = ['queued', 'preparing'].includes(j.state);
+  const idx = j.stages.indexOf(j.stage);
+  const p = jobProgress(j);
+  const closeJob = () => post(`/api/jobs/${j.id}/dismiss`).then(() => { S.state.jobs = S.state.jobs.filter((x) => x.id !== j.id); emit('state'); });
+  const acts = [];
+  if (j.state === 'paused' || j.state === 'error') acts.push(btn(j.state === 'paused' ? 'Lanjut' : 'Coba lagi', j.state === 'paused' ? 'play' : 'refresh', () => post(`/api/jobs/${j.id}/resume`), true));
+  if (!running) acts.push(btn('Tutup', 'x', closeJob));
+  return h('div', { class: `job st-${j.state} ${running ? 'run' : ''} ${j.state === 'error' ? 'err' : ''}` },
+    h('div', { class: 'job-top' }, h('div', { class: 'job-ic' }, icon('trash')),
+      h('div', { class: 'job-t' }, h('h3', { title: j.name }, `Hapus ${j.name}`), h('div', { class: 'sub' }, j.deleteFiles === false ? 'Hanya dari daftar NeVa' : 'Daftar dan berkas model'),
+        h('span', { class: `tag st-${j.state} ${j.state === 'ready' ? 'ok' : ''}` }, UNINSTALL_TXT[j.state] || j.state))),
+    h('div', { class: `bar ${p == null && running ? 'indet' : ''}` }, h('i', { style: { width: `${Math.round((p ?? (j.state === 'ready' ? 1 : 0)) * 100)}%` } })),
+    j.total ? h('div', { class: 'job-nums' }, num(`${bytes(j.done)} / ${bytes(j.total)}`, 'Terhapus'), num(j.removed ? `${j.removed}` : '—', 'Berkas')) : null,
+    h('div', { class: 'steps' }, j.stages.map((s, i) => h('div', { class: `s ${i < idx || j.state === 'ready' ? 'done' : i === idx ? 'cur' : ''}` }, STAGE[s]))),
+    j.error ? h('div', { class: 'errtx' }, j.error) : j.note ? h('div', { class: 'note' }, j.note) : null,
+    acts.length ? h('div', { class: 'acts' }, acts) : null);
+}
+
 function jobCard(j) {
+  if (j.kind === 'uninstall') return uninstallCard(j);
   const p = jobProgress(j);
   const running = ['queued', 'downloading', 'verifying', 'preparing', 'loading'].includes(j.state);
   const idx = j.stages.indexOf(j.stage);

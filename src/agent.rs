@@ -227,13 +227,22 @@ fn set_result_img(run: &Run, chat: &mut Value, mi: usize, ci: usize, id: &str, s
     run.push(json!({ "type": "tool_result", "callId": id, "status": status, "result": shown }));
 }
 
+fn set_result_files(run: &Run, chat: &mut Value, mi: usize, ci: usize, id: &str, status: &str, text: String, started: Instant, files: &[Value]) {
+    let result = json!({ "text": text, "isError": status != "done", "files": files, "ms": started.elapsed().as_millis() as u64 });
+    chat["messages"][mi]["toolCalls"][ci]["status"] = json!(status);
+    chat["messages"][mi]["toolCalls"][ci]["result"] = result.clone();
+    run.push(json!({ "type": "tool_result", "callId": id, "status": status, "result": result }));
+}
+
 const PROJECT_RULES: &str = r#"## Proyek besar
 - Bila permintaan berupa membuat atau mengubah satu proyek utuh (aplikasi, situs, tool, banyak berkas), jangan langsung menulis kode. Mulai dengan rencana singkat: tujuan, teknologi, struktur folder, urutan tahap. Simpan ke `PROYEK.md` di folder proyek, lalu panggil update_tasks berisi semua tahap.
 - Kerjakan tahap demi tahap: tulis berkas, jalankan build/tes, perbaiki sampai lolos, tandai selesai, lanjut ke tahap berikutnya. Jangan berhenti di tengah untuk bertanya hal yang bisa kamu putuskan sendiri; tanya hanya bila ada pilihan besar yang benar-benar ambigu, satu pertanyaan, di awal.
 - Pecah per modul: satu berkas satu tanggung jawab, tulis per berkas (jangan satu panggilan raksasa). Sesuaikan ukuran tiap berkas dengan konteks model.
 - Setiap satu tahap selesai, perbarui `PROYEK.md` (status tahap, keputusan penting, cara menjalankan). Bila riwayat percakapan sudah dipangkas atau pengguna menulis "lanjutkan", baca `PROYEK.md` dan daftar tugas dulu, lalu teruskan dari tahap yang belum selesai.
 - Bila folder kerja bukan proyek yang dimaksud, buat subfolder baru bernama proyek di dalamnya.
-- Di akhir, jalankan proyek atau tesnya sekali sebagai bukti, lalu ringkas cara menjalankannya dan apa yang belum selesai."#;
+- Di akhir, jalankan proyek atau tesnya sekali sebagai bukti, lalu ringkas cara menjalankannya dan apa yang belum selesai.
+- Serahkan hasilnya dengan present_files; kartunya membuka panel samping tempat pengguna memeriksa hasilnya (Word/Excel/PowerPoint tampil isinya, zip dan folder tampil daftar berkasnya, kode dan gambar tampil langsung). Satu berkas: serahkan langsung. Proyek banyak berkas: serahkan folder proyeknya (daftar isi tampil di panel), dan bila pengguna butuh satu berkas untuk diunduh, zip dulu dengan run_command (Windows: `Compress-Archive -Path <folder>\* -DestinationPath <nama>.zip`; Linux/macOS: `zip -r <nama>.zip <folder>`, tanpa node_modules/target/.git) lalu serahkan zip-nya juga. Simpan hasil di folder kerja; berkas di luar folder kerja tidak bisa dilihat. Setelah present_files, jangan menyebut ulang isi berkas, cukup sebut nama dan fungsinya.
+- Sama untuk permintaan biasa yang menghasilkan berkas (dokumen, laporan, gambar, data): buat berkasnya di folder kerja, lalu present_files."#;
 
 /// Folder kode sumber NeVa bila aplikasi dijalankan dari hasil `cargo run`/`cargo build` (naik dari lokasi .exe sampai ketemu Cargo.toml neva-agents).
 fn detect_self_source() -> Option<PathBuf> {
@@ -532,6 +541,32 @@ async fn exec_call(cx: &mut AgentCtx<'_>, env: &Env, chat: &mut Value, mi: usize
             set_result(&run, chat, mi, ci, &id, "done", text, false, started);
             return;
         }
+    }
+    if name == "present_files" {
+        let list: Vec<String> = args_obj["paths"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
+        let mut files: Vec<Value> = Vec::new();
+        let mut notes: Vec<String> = Vec::new();
+        for raw in list.iter().take(20) {
+            let p = tools::resolve_in(&env.cwd, raw);
+            match std::fs::metadata(&p) {
+                Ok(m) => {
+                    if crate::server::in_download_roots(cx.app, &p) {
+                        let fname = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        files.push(json!({ "path": s(&p), "name": fname, "size": if m.is_file() { m.len() } else { 0 }, "dir": m.is_dir() }));
+                    } else {
+                        notes.push(format!("{raw}: di luar folder kerja yang diizinkan. Salin dulu ke folder kerja, lalu panggil present_files lagi."));
+                    }
+                }
+                Err(_) => notes.push(format!("{raw}: tidak ditemukan.")),
+            }
+        }
+        let mut text = if files.is_empty() { "Tidak ada berkas yang bisa diserahkan.".to_string() } else { format!("{} berkas diserahkan ke pengguna (kartu unduh tampil di chat).", files.len()) };
+        for n in &notes {
+            text.push_str(&format!("\n- {n}"));
+        }
+        let st = if files.is_empty() { "error" } else { "done" };
+        set_result_files(&run, chat, mi, ci, &id, st, text, started, &files);
+        return;
     }
     let result = if crate::connectors::is_connector(&name) {
         crate::connectors::run(&cx.app.store.load_settings(), env.workspace_dir.as_deref(), &name, &args_obj, &mut tctx).await

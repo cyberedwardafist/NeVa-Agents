@@ -5,15 +5,17 @@ import { S, on, emit, activeModel } from './store.js';
 import { renderMd } from './md.js';
 import { openAddModel } from './models.js';
 import { modePicker, dictationButton } from './modes.js';
+import { openTarget, closePanel } from './filepanel.js';
+import { extOf, fmtBytes } from './fputil.js';
 
 const TOOL_LABEL = {
   read_file: 'Baca berkas', write_file: 'Tulis berkas', edit_file: 'Ubah berkas', list_dir: 'Lihat folder', search_files: 'Cari di berkas',
   run_command: 'Jalankan perintah', web_search: 'Cari di web', web_fetch: 'Buka halaman', open_path: 'Buka', launch_app: 'Jalankan aplikasi',
   screenshot: 'Tangkapan layar', send_keys: 'Kirim tombol', use_skill: 'Pakai skill',
-  update_tasks: 'Perbarui tugas', memory_save: 'Simpan memori', memory_read: 'Baca memori', anythingllm_ask: 'Tanya AnythingLLM',
+  update_tasks: 'Perbarui tugas', present_files: 'Serahkan berkas', memory_save: 'Simpan memori', memory_read: 'Baca memori', anythingllm_ask: 'Tanya AnythingLLM',
   comfyui_generate: 'Buat gambar (ComfyUI)', upscayl_run: 'Upscayl', buzz_transcribe: 'Transkripsi (Buzz)',
 };
-const TOOL_ICON = { read_file: 'file', write_file: 'file', edit_file: 'edit', search_files: 'search', run_command: 'term', web_search: 'globe', web_fetch: 'globe', screenshot: 'image', comfyui_generate: 'image', upscayl_run: 'image', list_dir: 'folder', use_skill: 'bolt', update_tasks: 'menu' };
+const TOOL_ICON = { read_file: 'file', write_file: 'file', edit_file: 'edit', search_files: 'search', run_command: 'term', web_search: 'globe', web_fetch: 'globe', screenshot: 'image', comfyui_generate: 'image', upscayl_run: 'image', list_dir: 'folder', use_skill: 'bolt', update_tasks: 'menu', present_files: 'download' };
 const MODE_LABEL = { tanya: 'Tanya dulu', 'auto-edit': 'Edit otomatis', penuh: 'Akses penuh' };
 const toolLabel = (n) => TOOL_LABEL[n] || (n.startsWith('mcp__') ? n.split('__').slice(1).join(' · ') : n);
 const argSummary = (name, a = {}) => a.command || a.path || a.query || a.url || a.target || a.app || a.prompt || a.question || a.name || a.keys || (a.tasks ? `${a.tasks.length} tugas` : '') || '';
@@ -51,8 +53,9 @@ const userBubble = (text, images = []) => h('div', { class: 'msg user' }, h('div
 export function mountChat(main, id) {
   teardown();
   V = { id, chat: null, refs: new Map(), es: null, busy: false, files: [], lastAssistant: null, statusEl: null, stick: true, modelId: null };
-  const root = h('div', { style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 } });
-  main.replaceChildren(root);
+  const root = h('div', { class: 'chatroot', style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 } });
+  V.shell = h('div', { class: 'chatshell' }, root);
+  main.replaceChildren(V.shell);
   V.root = root;
   V.top = h('div', { class: 'topbar' });
   V.scroll = h('div', { class: 'scroll' });
@@ -74,6 +77,7 @@ export function mountChat(main, id) {
 }
 
 export function teardown() {
+  closePanel();
   if (V?.es) V.es.close();
   V = null;
 }
@@ -169,6 +173,10 @@ function addCall(refs, c) {
   const resBox = h('div');
   const det = h('div', { class: 'det' }, h('div', { class: 'lbl' }, 'Argumen'), h('pre', {}, JSON.stringify(c.args, null, 2)), resBox);
   const sum = h('summary', {}, statusIcon(c.status || 'running'), icon(TOOL_ICON[c.name] || 'bolt'), h('span', { class: 'nm' }, nm), h('span', { class: 'ds' }, desc));
+  if (['write_file', 'edit_file', 'read_file'].includes(c.name) && typeof c.args?.path === 'string') {
+    const p = absPath(c.args.path);
+    sum.append(h('button', { class: 'ic-btn', title: 'Lihat di panel samping', onclick: (e) => { e.preventDefault(); e.stopPropagation(); openFile({ path: p, name: p.split(/[\\/]/).pop() }); } }, icon('file')));
+  }
   const el = h('details', { class: 'tool' }, sum, det);
   const ref = { el, sum, resBox, out, name: c.name };
   refs.calls.set(c.callId, ref);
@@ -177,9 +185,25 @@ function addCall(refs, c) {
   if (c.result) fillResult(ref, c.status, c.result);
 }
 
+const openFile = (f) => { if (V?.shell) openTarget(V.shell, { path: f.path, name: f.name, dir: !!f.dir }); };
+const fileCard = (f) => h('div', { class: 'filecard', role: 'button', tabindex: 0, title: f.path, onclick: () => openFile(f), onkeydown: (e) => { if (e.key === 'Enter') openFile(f); } },
+  icon(f.dir ? 'folder' : 'file'), h('span', { class: 'fn' }, f.name),
+  h('span', { class: 'faint small' }, f.dir ? 'Folder' : `${extOf(f.name).toUpperCase() || 'Berkas'} · ${fmtBytes(f.size || 0)}`),
+  f.dir ? null : h('a', { class: 'ic-btn', href: `/api/download?path=${encodeURIComponent(f.path)}`, download: f.name, title: 'Unduh', onclick: (e) => e.stopPropagation() }, icon('download')));
+
+/** Path mutlak dari argumen tool (relatif terhadap folder kerja percakapan). */
+const absPath = (p) => {
+  if (!p) return '';
+  if (/^[A-Za-z]:[\\/]/.test(p) || p.startsWith('/') || p.startsWith('\\\\')) return p;
+  const cwd = V?.chat?.cwd || S.state.settings.workspaces?.[0] || '';
+  return cwd ? `${cwd.replace(/[\\/]+$/, '')}/${p.replace(/^\.?[\\/]/, '')}` : p;
+};
+
 function fillResult(ref, status, r) {
   ref.sum.firstChild.replaceWith(statusIcon(status));
   ref.resBox.replaceChildren(h('div', { class: 'lbl' }, status === 'done' ? 'Hasil' : 'Hasil / galat'), h('pre', {}, r.text || '(kosong)'));
+  for (const f of r.files || []) ref.resBox.append(fileCard(f));
+  if (r.files?.length) ref.el.open = true;
   for (const f of r.images || []) ref.resBox.append(h('img', { class: 'shot', src: `/api/file?path=${encodeURIComponent(f)}`, alt: 'gambar hasil' }));
   if (r.ms != null) ref.sum.append(h('span', { class: 'faint small' }, r.ms < 1000 ? `${r.ms} ms` : `${(r.ms / 1000).toFixed(1)} dtk`));
 }
@@ -253,7 +277,7 @@ function handle(ev) {
     case 'tool_waiting': { const c = V.callIndex?.get(ev.callId); if (c) c.sum.firstChild.replaceWith(statusIcon('waiting')); break; }
     case 'tool_running': { const c = V.callIndex?.get(ev.callId); if (c) c.sum.firstChild.replaceWith(statusIcon('running')); break; }
     case 'tool_output': { const c = V.callIndex?.get(ev.callId); if (c) { c.el.open = true; if (!c.live) { c.live = h('pre', {}); c.resBox.append(h('div', { class: 'lbl' }, 'Keluaran langsung'), c.live); } c.live.textContent = (c.live.textContent + ev.delta).slice(-6000); } break; }
-    case 'tool_result': { const c = V.callIndex?.get(ev.callId); if (c) { fillResult(c, ev.status, ev.result); if (ev.result.images?.length) c.el.open = true; } document.getElementById('ap-' + ev.callId)?.remove(); break; }
+    case 'tool_result': { const c = V.callIndex?.get(ev.callId); if (c) { fillResult(c, ev.status, ev.result); if (ev.result.images?.length) c.el.open = true; if (ev.result.files?.length) openFile(ev.result.files[0]); } document.getElementById('ap-' + ev.callId)?.remove(); break; }
     case 'tasks': renderTasks(ev.tasks); break;
     case 'done': {
       setStatus(null); V.es?.close(); V.es = null; setBusy(false);
