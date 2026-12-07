@@ -232,8 +232,11 @@ async fn graphify_status_tanpa_pemasangan_dan_build_ditolak() {
     let (code, b) = app.api("POST", "/api/graphify/build", Some(json!({}))).await;
     assert_eq!(code, 400);
     assert!(b["error"].as_str().unwrap().contains("belum terpasang"), "{b}");
-    let (code, _) = app.api("POST", "/api/graphify/install", Some(json!({}))).await;
-    assert_eq!(code, 400); // Python tidak ada di PATH
+    // Python tidak ada di PATH (di Windows launcher `py.exe` ada di folder sistem dan tetap ditemukan, jadi dilewati)
+    if !cfg!(windows) {
+        let (code, _) = app.api("POST", "/api/graphify/install", Some(json!({}))).await;
+        assert_eq!(code, 400);
+    }
     let (_, v) = app.api("GET", "/api/vault/status", None).await;
     assert_eq!(v["graphify"]["installed"], json!(false));
     assert_eq!(app.api("POST", "/api/graphify/cancel", None).await.1["ok"], json!(false));

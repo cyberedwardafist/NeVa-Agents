@@ -133,9 +133,20 @@ pub fn app_root() -> PathBuf {
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
 }
 
+/// Folder rumah pengguna. Di Windows `dirs::home_dir()` memakai API sistem dan mengabaikan `USERPROFILE`;
+/// env itu didahulukan supaya bisa dialihkan (tes, sandbox) dan tidak menulis ke profil sungguhan.
+fn user_home() -> Option<PathBuf> {
+    if cfg!(windows) {
+        if let Some(v) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(v));
+        }
+    }
+    dirs::home_dir()
+}
+
 fn pointer_candidates() -> Vec<PathBuf> {
     let mut v = vec![app_root().join(POINTER)];
-    if let Some(h) = dirs::home_dir() {
+    if let Some(h) = user_home() {
         v.push(h.join(format!(".{POINTER}")));
     }
     v

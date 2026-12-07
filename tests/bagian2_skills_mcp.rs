@@ -354,7 +354,9 @@ async fn mcp_perintah_tidak_ada_menjadi_galat_jelas_bukan_menggantung() {
     let (st, r) = app.api("POST", "/api/mcp", Some(json!({ "config": cfg, "force": true }))).await;
     assert_eq!(st, 200, "{r}");
     let s = app.mcp_settled("hilang", "galat").await;
-    assert!(s["error"].as_str().unwrap().contains("Tidak bisa menjalankan"), "{s}");
+    // di Windows perintah non-.exe dijalankan lewat cmd.exe, yang start lalu langsung keluar: galatnya "menutup sambungan"
+    let e = s["error"].as_str().unwrap();
+    assert!(e.contains("Tidak bisa menjalankan") || (cfg!(windows) && e.contains("menutup sambungan")), "{s}");
 }
 
 #[tokio::test]

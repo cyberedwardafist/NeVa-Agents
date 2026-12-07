@@ -32,3 +32,4 @@ Hasil: satu pohon `rust/` dari `rust-bagian1..4.zip`. `cargo check --all-targets
 - Dengan `libgtk-3-dev` + `libwebkit2gtk-4.1-dev`: `cargo check --all-targets`, `cargo clippy --all-targets -- -D warnings` bersih (termasuk `window.rs` asli), `cargo test` = 131 lulus.
 - `cargo run -- --server` + `curl`: rute bagian 1-4 membalas sesuai (state, catalog, voice, storage, ollama, graphify, api-list 409 UNSAFE, test/relink 404, connect cursor).
 - Masih belum teruji: build target Windows (`cfg(windows)`, WebView2), `--mcp-cursor` pada build rilis, engine suara/graphify asli.
+- CI Windows (GitHub Actions): `home.rs` kini mendahulukan `USERPROFILE` untuk penunjuk di folder rumah (`dirs::home_dir()` di Windows mengabaikan env, sehingga tes menulis ke profil runner dan saling mengganggu). Tes yang khusus Unix diberi `cfg(unix)`; tes `remap`, `find_cursor`, MCP "perintah tidak ada" dan graphify "install tanpa Python" disesuaikan untuk Windows.
