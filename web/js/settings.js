@@ -8,18 +8,19 @@ import { pickPath } from './models.js';
 import { putGuarded } from './safety.js';
 import { mountSuara } from './settings-suara.js';
 import { mountMemori } from './settings-memori.js';
+import { mountUpdate } from './settings-update.js';
 import { ACCENTS, loadLook, saveLook, resetLook, setTheme } from './look.js';
 
 let tab = 'umum';
 const MODES = [['tanya', 'Tanya dulu', 'Membaca otomatis. Menulis berkas, menjalankan perintah, membuka aplikasi, dan alat MCP meminta izinmu setiap kali.'], ['auto-edit', 'Edit otomatis', 'Berkas di folder kerja boleh dibaca/ditulis tanpa tanya. Perintah shell dan kontrol komputer tetap ditanya.'], ['penuh', 'Akses penuh', 'Tidak bertanya sama sekali. Hanya perintah yang pasti merusak sistem yang tetap diblokir. Pakai dengan sadar.']];
 
 export function mountSettings(main, sub) {
-  if (['umum', 'izin', 'mesin', 'suara', 'memori', 'tampilan'].includes(sub)) tab = sub;
+  if (['umum', 'izin', 'mesin', 'suara', 'memori', 'tampilan', 'pembaruan'].includes(sub)) tab = sub;
   const body = h('div');
-  const tabs = h('div', { class: 'tabs' }, [['umum', 'Umum'], ['izin', 'Izin & akses'], ['mesin', 'Mesin & model'], ['suara', 'Suara'], ['memori', 'Memori & penyimpanan'], ['tampilan', 'Tampilan']].map(([k, l]) => h('button', { class: tab === k ? 'on' : '', onclick: () => { location.hash = `#/pengaturan/${k}`; } }, l)));
+  const tabs = h('div', { class: 'tabs' }, [['umum', 'Umum'], ['izin', 'Izin & akses'], ['mesin', 'Mesin & model'], ['suara', 'Suara'], ['memori', 'Memori & penyimpanan'], ['tampilan', 'Tampilan'], ['pembaruan', 'Pembaruan']].map(([k, l]) => h('button', { class: tab === k ? 'on' : '', onclick: () => { location.hash = `#/pengaturan/${k}`; } }, l)));
   main.replaceChildren(h('div', { class: 'topbar' }, h('button', { class: 'ic-btn burger', onclick: toggleSidebar, 'aria-label': 'Buka/tutup sidebar', title: 'Buka/tutup sidebar (Ctrl B)' }, icon('menu')), h('h1', {}, '')),
     h('div', { class: 'page' }, h('div', { class: 'page-in' }, h('h1', {}, 'Pengaturan'), tabs, body)));
-  ({ umum, izin, mesin, suara, memori, tampilan })[tab](body).catch((e) => body.replaceChildren(h('div', { class: 'callout err' }, e.message)));
+  ({ umum, izin, mesin, suara, memori, tampilan, pembaruan })[tab](body).catch((e) => body.replaceChildren(h('div', { class: 'callout err' }, e.message)));
   return () => {};
 }
 
@@ -203,6 +204,7 @@ async function mesin(box) {
 }
 
 async function memori(box) { await mountMemori(box); }
+async function pembaruan(box) { await mountUpdate(box); }
 void toggle; void emit;
 
 // ---------- Suara: panel tersendiri (settings-suara.js) ----------

@@ -147,6 +147,6 @@ export function modal(content, { onClose } = {}) {
 export function confirmBox(title, text, okLabel = 'Hapus', danger = true) {
   return new Promise((res) => {
     const m = modal(h('div', {}, h('h2', {}, title), h('p', { class: 'lead' }, text),
-      h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: () => { m.close(); res(false); } }, 'Batal'), h('button', { class: `btn ${danger ? 'danger' : 'pri'}`, onclick: () => { m.close(); res(true); } }, okLabel))), { onClose: () => res(false) });
+      h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: () => { res(false); m.close(); } }, 'Batal'), h('button', { class: `btn ${danger ? 'danger' : 'pri'}`, onclick: () => { res(true); m.close(); } }, okLabel))), { onClose: () => res(false) });
   });
 }

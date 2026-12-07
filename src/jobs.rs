@@ -282,6 +282,49 @@ pub fn create_engine_job(app: &AppState, which: &str) -> Result<Value, ApiError>
     Ok(insert(app, job))
 }
 
+/// Nama folder khusus (di dalam folder model) tempat GGUF llama.cpp "dilepas". Tidak terdaftar di NeVa, jadi tidak tampil di aplikasi.
+pub const RELEASED_DIR: &str = "_dilepas";
+
+/// True bila berkas model ini dipindah (bukan dihapus) saat dilepas: model llama.cpp lokal yang berkasnya dikelola NeVa.
+fn keep_gguf(m: &Value, settings: &Value) -> bool {
+    m["source"].as_str() == Some("local") && crate::models::via_of(m, settings) == "llama.cpp" && m["linked"].as_bool() != Some(true)
+}
+
+/// Pindahkan satu berkas; rename dulu (instan di disk yang sama), kalau gagal salin lalu hapus asli.
+fn move_file(src: &Path, dest: &Path) -> std::io::Result<()> {
+    if let Some(p) = dest.parent() {
+        std::fs::create_dir_all(p)?;
+    }
+    if std::fs::rename(src, dest).is_ok() {
+        return Ok(());
+    }
+    std::fs::copy(src, dest)?;
+    if let Err(e) = std::fs::remove_file(src) {
+        let _ = std::fs::remove_file(dest);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Tujuan yang belum dipakai: `base/<nama>`, atau `base/<nama>-2.gguf` dst bila sudah ada.
+fn free_dest(base: &Path, rel: &str) -> PathBuf {
+    let first = base.join(rel);
+    if !first.exists() {
+        return first;
+    }
+    let (stem, ext) = match rel.rsplit_once('.') {
+        Some((a, b)) => (a.to_string(), format!(".{b}")),
+        None => (rel.to_string(), String::new()),
+    };
+    for n in 2..1000 {
+        let c = base.join(format!("{stem}-{n}{ext}"));
+        if !c.exists() {
+            return c;
+        }
+    }
+    first
+}
+
 /// Job "uninstall": hapus model lewat halaman Tambah & unduhan (bongkar dari memori, hapus dari daftar, hapus berkas).
 pub fn create_uninstall_job(app: &AppState, model_id: &str, delete_files: bool) -> Result<Value, ApiError> {
     if let Some(j) = app.jobs.list().into_iter().find(|j| {
@@ -292,8 +335,10 @@ pub fn create_uninstall_job(app: &AppState, model_id: &str, delete_files: bool) 
     let mdir = models_root(app)?;
     let m = registry::get(&mdir, model_id).ok_or_else(|| ApiError::bad("Model tidak ada."))?;
     let name = m["name"].as_str().unwrap_or(model_id).to_string();
+    // Model llama.cpp (GGUF terkelola) tidak dihapus: berkasnya dipindah ke folder khusus supaya bisa diurus manual.
+    let keep = delete_files && keep_gguf(&m, &app.store.load_settings());
     let job = json!({
-        "id": uid("j_"), "kind": "uninstall", "name": name, "modelId": model_id, "deleteFiles": delete_files,
+        "id": uid("j_"), "kind": "uninstall", "name": name, "modelId": model_id, "deleteFiles": delete_files, "keepFiles": keep,
         "stages": ["bongkar", "daftar", "berkas", "selesai"], "stage": "bongkar", "state": "preparing",
         "total": 0, "done": 0, "speed": 0, "eta": null, "files": [], "locked": [], "removed": 0, "error": null,
         "continuation": null, "createdAt": now_ms(),
@@ -437,6 +482,7 @@ async fn run_uninstall(app: &AppState, id: &str) -> Result<(), JErr> {
     let job = app.jobs.get(id).ok_or_else(|| JErr::Fail("Job tidak ditemukan.".into()))?;
     let model_id = job["modelId"].as_str().unwrap_or("").to_string();
     let delete_files = job["deleteFiles"].as_bool().unwrap_or(true);
+    let keep = job["keepFiles"].as_bool().unwrap_or(false);
     let mdir = app.store.dir("models").ok_or_else(|| JErr::Fail("Pilih lokasi penyimpanan dulu.".into()))?;
     upd(app, id, true, |j| {
         j["state"] = json!("preparing");
@@ -467,6 +513,7 @@ async fn run_uninstall(app: &AppState, id: &str) -> Result<(), JErr> {
     upd(app, id, true, |j| j["stage"] = json!("berkas"));
     let mut locked: Vec<String> = Vec::new();
     let mut removed = 0u32;
+    let released = mdir.join(RELEASED_DIR).join(registry::slug(model.as_ref().and_then(|m| m["name"].as_str()).unwrap_or(&model_id)));
     if let (true, Some(m)) = (delete_files, model.as_ref()) {
         if m["source"].as_str() == Some("local") {
             let mut files: Vec<String> = m["files"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
@@ -487,9 +534,19 @@ async fn run_uninstall(app: &AppState, id: &str) -> Result<(), JErr> {
                 j["done"] = json!(0u64);
             });
             let mut done = 0u64;
+            if keep {
+                upd(app, id, true, |j| j["movedTo"] = json!(released.to_string_lossy()));
+            }
             for (f, abs, sz) in targets {
                 let target = abs.clone();
-                let r = tokio::task::spawn_blocking(move || std::fs::remove_file(&target)).await;
+                let r = if keep {
+                    // dari "models/<sub>/x.gguf" ke "_dilepas/<model>/x.gguf" (nama bawaan dipertahankan)
+                    let name = abs.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.clone());
+                    let dest = free_dest(&released, &name);
+                    tokio::task::spawn_blocking(move || move_file(&target, &dest)).await
+                } else {
+                    tokio::task::spawn_blocking(move || std::fs::remove_file(&target)).await
+                };
                 if let Ok(Ok(())) = r {
                     done += sz;
                     removed += 1;
@@ -512,10 +569,13 @@ async fn run_uninstall(app: &AppState, id: &str) -> Result<(), JErr> {
         j["state"] = json!("ready");
         j["locked"] = json!(locked);
         j["removed"] = json!(removed);
-        j["note"] = if locked.is_empty() {
-            Value::Null
+        j["note"] = if !locked.is_empty() {
+            let verb = if keep { "dipindah" } else { "dihapus" };
+            json!(format!("Sudah dilepas dari daftar, tapi {} berkas tidak bisa {} (terkunci atau dipakai program lain): {}", locked.len(), verb, locked.join(", ")))
+        } else if keep && removed > 0 {
+            json!(format!("Berkas GGUF tidak dihapus — dipindah ke folder khusus (tidak tampil di NeVa): {}", released.to_string_lossy()))
         } else {
-            json!(format!("Sudah dihapus dari daftar, tapi {} berkas tidak bisa dihapus (terkunci atau dipakai program lain): {}", locked.len(), locked.join(", ")))
+            Value::Null
         };
     });
     Ok(())

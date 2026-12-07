@@ -484,17 +484,34 @@ async fn events(State(st): State<AppState>) -> Response {
 
 // ---------------------------------------------------------------- pembaruan (GitHub Releases)
 
-async fn update_check() -> Res {
-    Ok(Json(updater::check().await?))
+fn upd_err(status: StatusCode, f: updater::Fail) -> ApiError {
+    ApiError::new(status, f.message).with_extra("detail", json!(f.detail)).with_extra("hint", json!(f.hint))
 }
 
-async fn update_apply() -> Res {
-    updater::apply().await?;
-    // Installer senyap sudah berjalan dan akan menutup/menjalankan ulang aplikasi; keluar sebentar lagi.
-    tokio::spawn(async {
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-        std::process::exit(0);
-    });
+async fn update_check() -> Res {
+    updater::check().await.map(Json).map_err(|f| upd_err(StatusCode::BAD_GATEWAY, f))
+}
+
+/// Mulai pembaruan di latar belakang dan kembali segera; kemajuan dibaca lewat GET /api/update/status.
+async fn update_apply(State(st): State<AppState>) -> Res {
+    updater::start(st).map_err(|f| upd_err(StatusCode::BAD_REQUEST, f))?;
+    Ok(Json(json!({ "ok": true, "started": true })))
+}
+
+async fn update_status() -> Res {
+    Ok(Json(updater::status()))
+}
+
+async fn update_cancel() -> Res {
+    Ok(Json(json!({ "ok": updater::cancel() })))
+}
+
+async fn update_last() -> Res {
+    Ok(Json(updater::last()))
+}
+
+async fn update_last_dismiss() -> Res {
+    updater::dismiss_last();
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -1581,6 +1598,10 @@ pub async fn start() -> io::Result<Running> {
         .route("/api/engines/detect", get(engines_detect))
         .route("/api/update/check", get(update_check))
         .route("/api/update/apply", post(update_apply))
+        .route("/api/update/status", get(update_status))
+        .route("/api/update/cancel", post(update_cancel))
+        .route("/api/update/last", get(update_last))
+        .route("/api/update/last/dismiss", post(update_last_dismiss))
         .route("/api/memory", get(mem_list))
         .route("/api/memory/:topic", put(mem_put).delete(mem_delete))
         .route("/api/upload", post(upload))

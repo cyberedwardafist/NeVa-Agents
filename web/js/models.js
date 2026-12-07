@@ -374,8 +374,11 @@ function modelRow(m, rt, active) {
       : !m.loaded ? (m.missing ? null : btn('Muat', 'bolt', async () => { toast(`Memuat ${m.name}…`); await post(`/api/models/${m.id}/load`); toast(`${m.name} siap`, 'ok'); await refresh(); })) : btn('Bongkar', 'x', async () => { await post('/api/engine/unload'); await refresh(); }),
       m.source === 'local' || isApi ? ico('Atur', 'gear', () => editModel(m)) : null,
       ico('Hapus', 'trash', async () => {
-        const why = m.linked ? 'Hanya dihapus dari daftar NeVa — berkas aslimu di hardisk tidak disentuh.' : m.source === 'local' ? 'Berkas model akan dihapus dari disk.' : 'Hanya dihapus dari daftar NeVa.';
-        if (!await confirmBox(`Hapus ${m.name}?`, `${why} Prosesnya tampil di halaman Tambah & unduhan.`)) return;
+        const rel = !m.linked && m.source === 'local' && m.via === 'llama.cpp';
+        const why = m.linked ? 'Hanya dihapus dari daftar NeVa — berkas aslimu di hardisk tidak disentuh.'
+          : rel ? 'Model dilepas dari NeVa. Berkas GGUF-nya tidak dihapus — dipindah ke folder khusus (_dilepas) di folder model, jadi tidak tampil di aplikasi dan tidak berdampak apa pun. Kamu bisa mengurusnya manual di sana.'
+          : m.source === 'local' ? 'Berkas model akan dihapus dari disk.' : 'Hanya dihapus dari daftar NeVa.';
+        if (!await confirmBox(`${rel ? 'Lepas' : 'Hapus'} ${m.name}?`, `${why} Prosesnya tampil di halaman Tambah & unduhan.`, rel ? 'Lepas' : 'Hapus', !rel)) return;
         try {
           const job = await post(`/api/models/${m.id}/uninstall`);
           if (!S.state.jobs.some((x) => x.id === job.id)) S.state.jobs.unshift(job);
@@ -417,21 +420,24 @@ export function jobProgress(j) {
 }
 
 const UNINSTALL_TXT = { queued: 'Mengantre…', preparing: 'Menghapus…', paused: 'Dijeda', error: 'Gagal', ready: 'Selesai dihapus' };
+const RELEASE_TXT = { queued: 'Mengantre…', preparing: 'Melepas…', paused: 'Dijeda', error: 'Gagal', ready: 'Selesai dilepas' };
 function uninstallCard(j) {
   const running = ['queued', 'preparing'].includes(j.state);
   const idx = j.stages.indexOf(j.stage);
   const p = jobProgress(j);
+  const keep = j.keepFiles === true;
+  const stageTxt = (st) => (keep && st === 'berkas' ? 'Memindahkan berkas ke folder khusus' : STAGE[st]);
   const closeJob = () => post(`/api/jobs/${j.id}/dismiss`).then(() => { S.state.jobs = S.state.jobs.filter((x) => x.id !== j.id); emit('state'); });
   const acts = [];
   if (j.state === 'paused' || j.state === 'error') acts.push(btn(j.state === 'paused' ? 'Lanjut' : 'Coba lagi', j.state === 'paused' ? 'play' : 'refresh', () => post(`/api/jobs/${j.id}/resume`), true));
   if (!running) acts.push(btn('Tutup', 'x', closeJob));
   return h('div', { class: `job st-${j.state} ${running ? 'run' : ''} ${j.state === 'error' ? 'err' : ''}` },
     h('div', { class: 'job-top' }, h('div', { class: 'job-ic' }, icon('trash')),
-      h('div', { class: 'job-t' }, h('h3', { title: j.name }, `Hapus ${j.name}`), h('div', { class: 'sub' }, j.deleteFiles === false ? 'Hanya dari daftar NeVa' : 'Daftar dan berkas model'),
-        h('span', { class: `tag st-${j.state} ${j.state === 'ready' ? 'ok' : ''}` }, UNINSTALL_TXT[j.state] || j.state))),
+      h('div', { class: 'job-t' }, h('h3', { title: j.name }, `${keep ? 'Lepas' : 'Hapus'} ${j.name}`), h('div', { class: 'sub' }, j.deleteFiles === false ? 'Hanya dari daftar NeVa' : keep ? 'Dari daftar; berkas GGUF dipindah, tidak dihapus' : 'Daftar dan berkas model'),
+        h('span', { class: `tag st-${j.state} ${j.state === 'ready' ? 'ok' : ''}` }, (keep ? RELEASE_TXT : UNINSTALL_TXT)[j.state] || j.state))),
     h('div', { class: `bar ${p == null && running ? 'indet' : ''}` }, h('i', { style: { width: `${Math.round((p ?? (j.state === 'ready' ? 1 : 0)) * 100)}%` } })),
-    j.total ? h('div', { class: 'job-nums' }, num(`${bytes(j.done)} / ${bytes(j.total)}`, 'Terhapus'), num(j.removed ? `${j.removed}` : '—', 'Berkas')) : null,
-    h('div', { class: 'steps' }, j.stages.map((s, i) => h('div', { class: `s ${i < idx || j.state === 'ready' ? 'done' : i === idx ? 'cur' : ''}` }, STAGE[s]))),
+    j.total ? h('div', { class: 'job-nums' }, num(`${bytes(j.done)} / ${bytes(j.total)}`, keep ? 'Dipindah' : 'Terhapus'), num(j.removed ? `${j.removed}` : '—', 'Berkas')) : null,
+    h('div', { class: 'steps' }, j.stages.map((s, i) => h('div', { class: `s ${i < idx || j.state === 'ready' ? 'done' : i === idx ? 'cur' : ''}` }, stageTxt(s)))),
     j.error ? h('div', { class: 'errtx' }, j.error) : j.note ? h('div', { class: 'note' }, j.note) : null,
     acts.length ? h('div', { class: 'acts' }, acts) : null);
 }

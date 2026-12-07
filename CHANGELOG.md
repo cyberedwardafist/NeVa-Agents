@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.1.6
+- Melepas model llama.cpp (berkas GGUF terkelola NeVa) tidak lagi menghapus berkasnya: GGUF dipindah ke folder khusus `_dilepas/<nama-model>/` di dalam folder model, jadi hilang dari daftar NeVa tetapi tetap bisa diurus manual. Kartu proses menampilkan "Lepas" + langkah "Memindahkan berkas ke folder khusus" dan lokasi barunya. Model Ollama/API dan model "dipakai di tempat" tetap seperti sebelumnya.
+- Pengaturan punya tab **Pembaruan**: menampilkan versi terpasang, tombol "Periksa pembaruan" (versi terbaru, ukuran, catatan rilis), dan tombol pasang.
+- Pembaruan sekarang proses bertahap yang kelihatan: cek rilis, unduh SHA256SUMS.txt, unduh installer (progres, kecepatan, sisa waktu), cocokkan SHA256, jalankan installer, pasang berkas. Daftar berkas (SHA256SUMS.txt, installer, lalu berkas yang dipasang installer dari log-nya) dan log bergaya terminal tampil langsung dengan animasi.
+- Setiap galat menyebut tahap, pesan, detail teknis (URL, kode HTTP, rantai galat OS, kode keluar installer) dan saran; tombol "Salin laporan" menyalin semuanya. Rilis tanpa installer atau tanpa SHA256SUMS.txt dijelaskan alasannya, bukan diam-diam dianggap "sudah terbaru".
+- Unduhan bisa dibatalkan, macet 30 detik dilaporkan, ukuran dibandingkan dengan yang dijanjikan GitHub.
+- Installer dijalankan dengan `/LOG`; setelah NeVa terbuka lagi, hasil (versi berubah atau tidak, daftar berkas terpasang, log bila gagal) tampil di tab Pembaruan.
+- Endpoint baru: `GET /api/update/status`, `POST /api/update/cancel`, `GET /api/update/last`, `POST /api/update/last/dismiss`. `POST /api/update/apply` kini langsung kembali dan berjalan di latar belakang.
+- Spanduk pembaruan di pojok kini membuka tab Pembaruan, tidak lagi memasang tanpa progres.
+
 ## 2.1.5
 - Agen sanggup mengerjakan satu proyek utuh: batas langkah per giliran naik dari 40 ke 200; prompt "Proyek besar" (rencana dulu, tahap demi tahap, build/tes tiap tahap).
 - `PROYEK.md` di folder kerja dan daftar tugas (`update_tasks`) disuntikkan ke system prompt tiap langkah, jadi tetap diingat walau riwayat percakapan dipangkas; "lanjutkan" meneruskan dari tahap terakhir.
