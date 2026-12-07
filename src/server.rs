@@ -981,12 +981,12 @@ async fn models_delete(State(st): State<AppState>, Path(id): Path<String>, Query
     if st.llama.model_id().as_deref() == Some(id.as_str()) {
         st.llama.stop().await;
     }
-    let ok = registry::remove(&mdir, &id, q.get("files").map(String::as_str) != Some("0"));
+    let (ok, locked) = registry::remove_report(&mdir, &id, q.get("files").map(String::as_str) != Some("0"));
     if st.store.load_settings()["activeModel"].as_str() == Some(id.as_str()) {
         let next = registry::list(&mdir).first().map(|m| m["id"].clone()).unwrap_or(Value::Null);
         st.store.save_settings(&json!({ "activeModel": next }))?;
     }
-    Ok(Json(json!({ "ok": ok })))
+    Ok(Json(json!({ "ok": ok, "locked": locked })))
 }
 
 async fn models_activate(State(st): State<AppState>, Path(id): Path<String>) -> Res {

@@ -361,7 +361,7 @@ function modelRow(m, rt, active) {
     m.missing ? h('span', { class: 'tag bad' }, 'berkas tidak ditemukan') : null,
   ];
   const sub = m.missing ? 'Berkas dipindah, dihapus, atau hardisk belum tersambung.' : isApi ? '' : m.repo || (m.apiName && m.apiName !== m.name ? m.apiName : '');
-  const ico = (label, ic, fn, extra = '') => h('button', { class: `btn sm ico ${extra}`, title: label, 'aria-label': label, onclick: (ev) => { ev.currentTarget.disabled = true; Promise.resolve(fn()).catch((x) => toast(x.message, 'err')).finally(() => { ev.currentTarget.disabled = false; }); } }, icon(ic));
+  const ico = (label, ic, fn, extra = '') => h('button', { class: `btn sm ico ${extra}`, title: label, 'aria-label': label, onclick: (ev) => { const b = ev.currentTarget; b.disabled = true; Promise.resolve(fn()).catch((x) => toast(x.message, 'err')).finally(() => { b.disabled = false; }); } }, icon(ic));
   return h('div', { class: `mrow ${isActive ? 'act' : ''} ${m.missing ? 'miss' : ''}` }, sign(rt),
     h('div', { class: 'mi' },
       h('div', { class: 'mn' }, h('span', { class: 'nm', title: m.name }, m.name), isActive ? h('span', { class: 'badge' }, 'Aktif') : null, m.loaded ? h('span', { class: 'tag ok' }, 'di memori') : null),
@@ -373,7 +373,7 @@ function modelRow(m, rt, active) {
       isApi ? btn('Uji koneksi', 'bolt', async () => { const r = await postGuarded(`/api/models/${m.id}/test`); if (!r) return; toast(r.note || `Terhubung ke ${r.host}${r.listed === false ? ' — nama model tidak ada di daftar server' : ''}`, r.listed === false ? undefined : 'ok'); })
       : !m.loaded ? (m.missing ? null : btn('Muat', 'bolt', async () => { toast(`Memuat ${m.name}…`); await post(`/api/models/${m.id}/load`); toast(`${m.name} siap`, 'ok'); await refresh(); })) : btn('Bongkar', 'x', async () => { await post('/api/engine/unload'); await refresh(); }),
       m.source === 'local' || isApi ? ico('Atur', 'gear', () => editModel(m)) : null,
-      ico('Hapus', 'trash', async () => { if (await confirmBox(`Hapus ${m.name}?`, m.linked ? 'Hanya dihapus dari daftar NeVa — berkas aslimu di hardisk tidak disentuh.' : m.source === 'local' ? 'Berkas model akan dihapus dari disk.' : 'Hanya dihapus dari daftar NeVa.')) { await del(`/api/models/${m.id}`); await refresh(); } }, 'danger')));
+      ico('Hapus', 'trash', async () => { if (await confirmBox(`Hapus ${m.name}?`, m.linked ? 'Hanya dihapus dari daftar NeVa — berkas aslimu di hardisk tidak disentuh.' : m.source === 'local' ? 'Berkas model akan dihapus dari disk.' : 'Hanya dihapus dari daftar NeVa.')) { const r = await del(`/api/models/${m.id}`); await refresh(); if (r?.locked?.length) toast(`Dihapus dari daftar, tapi berkas ini tidak bisa dihapus (terkunci/dipakai program lain): ${r.locked.join(', ')}`, 'err'); } }, 'danger')));
 }
 
 // ===== Halaman 2: Tambah & unduhan =====
@@ -433,7 +433,7 @@ function jobCard(j) {
     acts.length ? h('div', { class: 'acts' }, acts) : null);
 }
 const num = (v, l) => h('div', {}, h('b', {}, v), h('span', {}, l));
-const btn = (label, ic, fn, pri = false, extra = '') => h('button', { class: `btn sm ${pri ? 'pri' : ''} ${extra}`, onclick: (e) => { e.currentTarget.disabled = true; Promise.resolve(fn()).catch((x) => toast(x.message, 'err')); } }, icon(ic), label);
+const btn = (label, ic, fn, pri = false, extra = '') => h('button', { class: `btn sm ${pri ? 'pri' : ''} ${extra}`, onclick: (e) => { const b = e.currentTarget; b.disabled = true; Promise.resolve(fn()).catch((x) => toast(x.message, 'err')).finally(() => { b.disabled = false; }); } }, icon(ic), label);
 
 export async function refresh() { S.state = await get('/api/state'); emit('state'); }
 

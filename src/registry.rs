@@ -120,12 +120,14 @@ pub fn update(dir: &Path, id: &str, patch: &Value) -> io::Result<Option<Value>> 
     Ok(Some(with_abs(dir, &models[i])))
 }
 
-pub fn remove(dir: &Path, id: &str, delete_files: bool) -> bool {
+/// Hapus model dari daftar (dan berkas terkelolanya). Hasil: (berhasil, berkas terkelola yang gagal dihapus, mis. terkunci di Windows).
+pub fn remove_report(dir: &Path, id: &str, delete_files: bool) -> (bool, Vec<String>) {
+    let mut locked: Vec<String> = Vec::new();
     let models = read(dir);
-    let Some(m) = models.iter().find(|x| x["id"].as_str() == Some(id)).cloned() else { return false };
+    let Some(m) = models.iter().find(|x| x["id"].as_str() == Some(id)).cloned() else { return (false, locked) };
     let rest: Vec<Value> = models.into_iter().filter(|x| x["id"].as_str() != Some(id)).collect();
     if write(dir, &rest).is_err() {
-        return false;
+        return (false, locked);
     }
     if delete_files && m["source"].as_str() == Some("local") {
         let mut files: Vec<String> = m["files"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
@@ -135,10 +137,10 @@ pub fn remove(dir: &Path, id: &str, delete_files: bool) -> bool {
         for f in files {
             let abs = resolve(dir.join(&f));
             // Model "dipakai di tempat": berkas asli milik pengguna, tidak pernah dihapus.
-            if storage::inside(&abs, dir) {
-                let _ = fs::remove_file(abs);
+            if storage::inside(&abs, dir) && abs.exists() && fs::remove_file(&abs).is_err() {
+                locked.push(abs.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(f));
             }
         }
     }
-    true
+    (true, locked)
 }
