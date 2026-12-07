@@ -5,7 +5,9 @@
 //! Tidak memakai helper bersama antar-bagian (berkas ini berdiri sendiri).
 
 use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -64,6 +66,7 @@ class H(BaseHTTPRequestHandler):
 ThreadingHTTPServer(('127.0.0.1', port), H).serve_forever()
 "#;
 
+#[cfg(unix)]
 const FAKE_WHISPER: &str = r#"
 import sys, os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -85,6 +88,7 @@ class H(BaseHTTPRequestHandler):
 ThreadingHTTPServer(('127.0.0.1', port), H).serve_forever()
 "#;
 
+#[cfg(unix)]
 const FAKE_PIPER: &str = r#"
 import sys, os, struct
 a = sys.argv[1:]
@@ -238,6 +242,7 @@ fn pid_alive(pid: u32) -> bool {
     Command::new("kill").args(["-0", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
 }
 
+#[cfg(unix)]
 async fn wait_for<F: FnMut() -> bool>(mut f: F, ms: u64) -> bool {
     for _ in 0..(ms / 50) {
         if f() {

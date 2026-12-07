@@ -5,9 +5,12 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Stdio};
+#[cfg(unix)]
 use std::time::Duration;
 
+#[cfg(unix)]
 use axum::routing::get;
+#[cfg(unix)]
 use axum::Router;
 use serde_json::{json, Value};
 
@@ -74,6 +77,7 @@ impl App {
     }
 }
 
+#[cfg(unix)]
 const FAKE: &str = r#"#!/bin/sh
 if [ "$1" = "serve" ]; then
   exec python3 - <<'PY'
@@ -89,6 +93,7 @@ PY
 fi
 "#;
 
+#[cfg(unix)]
 fn pack_fake(dir: &std::path::Path) -> (String, Vec<u8>) {
     let src = dir.join("pkg").join("bin");
     fs::create_dir_all(&src).unwrap();
