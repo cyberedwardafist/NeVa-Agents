@@ -1,7 +1,9 @@
 # Changelog
 
-## 2.1.3
-- Versi dinaikkan ke 2.1.3 (`Cargo.toml`, `Cargo.lock`).
+## 2.1.4
+- Agen sanggup mengerjakan satu proyek utuh: batas langkah per giliran naik dari 40 ke 200; prompt "Proyek besar" (rencana dulu, tahap demi tahap, build/tes tiap tahap).
+- `PROYEK.md` di folder kerja dan daftar tugas (`update_tasks`) disuntikkan ke system prompt tiap langkah, jadi tetap diingat walau riwayat percakapan dipangkas; "lanjutkan" meneruskan dari tahap terakhir.
+- NeVa bisa memperbarui dirinya sendiri lewat chat: lokasi kode sumber terdeteksi otomatis (atau ditanyakan sekali dan disimpan di memori), lalu `cargo check`/`cargo test`, catatan CHANGELOG, dan arahan menjalankan ulang.
 
 ## 2.1.0
 - Semua fase porting Node → Rust selesai; tidak ada rute `/api/*` yang dipakai UI yang masih `NOT_PORTED`.

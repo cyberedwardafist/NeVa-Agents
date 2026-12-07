@@ -21,7 +21,8 @@ use crate::server::AppState;
 use crate::store::{now_ms, save, uid};
 use crate::tools::{self, ToolCtx, ToolDef};
 
-const MAX_STEPS: usize = 40;
+const MAX_STEPS: usize = 200; // proyek besar butuh banyak langkah per giliran
+const PROJECT_NOTE: &str = "PROYEK.md";
 const MODEL_RESULT_CAP: usize = 12_000;
 
 pub fn est_tokens(t: &str) -> usize {
@@ -226,6 +227,64 @@ fn set_result_img(run: &Run, chat: &mut Value, mi: usize, ci: usize, id: &str, s
     run.push(json!({ "type": "tool_result", "callId": id, "status": status, "result": shown }));
 }
 
+const PROJECT_RULES: &str = r#"## Proyek besar
+- Bila permintaan berupa membuat atau mengubah satu proyek utuh (aplikasi, situs, tool, banyak berkas), jangan langsung menulis kode. Mulai dengan rencana singkat: tujuan, teknologi, struktur folder, urutan tahap. Simpan ke `PROYEK.md` di folder proyek, lalu panggil update_tasks berisi semua tahap.
+- Kerjakan tahap demi tahap: tulis berkas, jalankan build/tes, perbaiki sampai lolos, tandai selesai, lanjut ke tahap berikutnya. Jangan berhenti di tengah untuk bertanya hal yang bisa kamu putuskan sendiri; tanya hanya bila ada pilihan besar yang benar-benar ambigu, satu pertanyaan, di awal.
+- Pecah per modul: satu berkas satu tanggung jawab, tulis per berkas (jangan satu panggilan raksasa). Sesuaikan ukuran tiap berkas dengan konteks model.
+- Setiap satu tahap selesai, perbarui `PROYEK.md` (status tahap, keputusan penting, cara menjalankan). Bila riwayat percakapan sudah dipangkas atau pengguna menulis "lanjutkan", baca `PROYEK.md` dan daftar tugas dulu, lalu teruskan dari tahap yang belum selesai.
+- Bila folder kerja bukan proyek yang dimaksud, buat subfolder baru bernama proyek di dalamnya.
+- Di akhir, jalankan proyek atau tesnya sekali sebagai bukti, lalu ringkas cara menjalankannya dan apa yang belum selesai."#;
+
+/// Folder kode sumber NeVa bila aplikasi dijalankan dari hasil `cargo run`/`cargo build` (naik dari lokasi .exe sampai ketemu Cargo.toml neva-agents).
+fn detect_self_source() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let mut dir = exe.parent()?.to_path_buf();
+    for _ in 0..6 {
+        let cargo = dir.join("Cargo.toml");
+        if cargo.is_file() && std::fs::read_to_string(&cargo).map(|t| t.contains("name = \"neva-agents\"")).unwrap_or(false) {
+            return Some(dir);
+        }
+        if !dir.pop() {
+            break;
+        }
+    }
+    None
+}
+
+/// Tambahan system prompt untuk mode chat: aturan proyek besar, cara memperbarui NeVa sendiri, rencana tugas aktif, dan isi PROYEK.md
+/// (tiga terakhir bertahan walau riwayat percakapan dipangkas).
+fn project_section(cwd: &str, tasks: &Value) -> String {
+    let mut out = format!("\n\n{PROJECT_RULES}");
+
+    let sumber = match detect_self_source() {
+        Some(d) => format!("Kode sumber NeVa: `{}` (terdeteksi otomatis).", s(&d)),
+        None => "Lokasi kode sumber NeVa belum terdeteksi. Cek memori (topik neva-sumber); bila belum ada, tanyakan lokasinya sekali, lalu simpan dengan memory_save topik neva-sumber.".to_string(),
+    };
+    out.push_str(&format!(
+        "\n\n## Memperbarui NeVa sendiri\n- {sumber}\n- Bila pengguna minta mengubah atau menambah fitur NeVa, kerjakan di kode sumber itu seperti proyek biasa: baca `CHANGELOG.md` dan `docs/PORTING.md`, cari modul terkait dengan search_files, ubah seperlunya, jalankan `cargo check` lalu `cargo test`, dan tambahkan catatan di `CHANGELOG.md`.\n- Aplikasi yang sedang berjalan tidak bisa menimpa dirinya sendiri. Setelah perubahan lolos, minta pengguna menutup NeVa lalu menjalankan `cargo run` atau `cargo build --release`. Jangan menghentikan proses NeVa sendiri dan jangan menyentuh folder data pengguna.\n- Jangan mengubah aturan keamanan (`permissions.rs`, `safety*.rs`) kecuali pengguna memintanya dengan jelas."
+    ));
+
+    if let Some(arr) = tasks.as_array().filter(|a| !a.is_empty()) {
+        out.push_str("\n\n## Daftar tugas saat ini\n");
+        for t in arr.iter().take(40) {
+            let mark = match t["status"].as_str() {
+                Some("completed") => "[x]",
+                Some("in_progress") => "[>]",
+                _ => "[ ]",
+            };
+            out.push_str(&format!("- {mark} {}\n", t["text"].as_str().unwrap_or("")));
+        }
+    }
+
+    if let Ok(note) = std::fs::read_to_string(Path::new(cwd).join(PROJECT_NOTE)) {
+        let note: String = note.chars().take(6000).collect();
+        if !note.trim().is_empty() {
+            out.push_str(&format!("\n\n## Catatan proyek (`{PROJECT_NOTE}` di folder kerja)\n{note}"));
+        }
+    }
+    out
+}
+
 /// Satu giliran jawaban (dengan sebanyak mungkin langkah tool). Hasil: "done" | "length" | "aborted" | "max_steps".
 pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'static str, String> {
     let cwd = chat["cwd"].as_str().filter(|c| !c.is_empty()).unwrap_or(cx.default_cwd).to_string();
@@ -249,7 +308,11 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
         let settings = cx.app.store.load_settings();
         let user_prompt = settings["systemPrompt"].as_str().unwrap_or("").to_string();
         let memory = env.memory_dir.as_deref().map(tools::memory_index).unwrap_or_default();
-        let sys = json!({ "role": "system", "content": build_system_prompt(&cwd, cx.home, cx.vault, &user_prompt, cx.mode, &memory, &env.skills_dir.as_deref().map(crate::skills::skills_prompt).unwrap_or_default()) });
+        let mut sys_text = build_system_prompt(&cwd, cx.home, cx.vault, &user_prompt, cx.mode, &memory, &env.skills_dir.as_deref().map(crate::skills::skills_prompt).unwrap_or_default());
+        if cx.mode == "chat" {
+            sys_text.push_str(&project_section(&cwd, &chat["tasks"]));
+        }
+        let sys = json!({ "role": "system", "content": sys_text });
         let budget = ((ctx_of(cx.model) as f64 * 0.8) as usize).saturating_sub(est_tokens(&specs.to_string())).saturating_sub(600).max(1500);
         let history = to_openai(chat["messages"].as_array().map(|v| v.as_slice()).unwrap_or(&[]));
         let mut all = vec![sys];
