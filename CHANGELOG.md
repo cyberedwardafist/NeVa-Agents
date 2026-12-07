@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.1.3
+- Versi dinaikkan ke 2.1.3 (`Cargo.toml`, `Cargo.lock`).
+
 ## 2.1.0
 - Semua fase porting Node → Rust selesai; tidak ada rute `/api/*` yang dipakai UI yang masih `NOT_PORTED`.
 - Model API online (api-list, add-api, tes koneksi, impor eksternal, relink) dengan gerbang keamanan alamat/kunci; katalog 24 entri dan konektor bawaan (AnythingLLM, ComfyUI, Upscayl, Buzz); retry/timeout stream.
