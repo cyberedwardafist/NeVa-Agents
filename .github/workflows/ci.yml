@@ -13,4 +13,4 @@ jobs:
       - name: Cek kompilasi
         run: cargo check --all-targets
       - name: Tes
-        run: cargo test
+        run: cargo test --no-fail-fast

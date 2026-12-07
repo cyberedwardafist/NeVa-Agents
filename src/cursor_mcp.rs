@@ -399,21 +399,24 @@ mod tests {
     #[test]
     fn env_kustom_didahulukan_lalu_path() {
         let d = tmp("find");
-        let custom = d.join("kustom-cursor");
-        let onpath = d.join("cursor");
+        // di Windows pencarian PATH memakai PATHEXT (.exe), jadi berkas uji diberi ekstensi itu
+        let win = cfg!(windows);
+        let ext = if win { ".exe" } else { "" };
+        let custom = d.join(format!("kustom-cursor{ext}"));
+        let onpath = d.join(format!("cursor{ext}"));
         std::fs::write(&custom, "x").unwrap();
         std::fs::write(&onpath, "x").unwrap();
         let path = d.to_string_lossy().to_string();
         let sep_env = envmap(&[("CURSOR_COMMAND", &custom.to_string_lossy()), ("PATH", &path)]);
-        assert_eq!(find_cursor(Kind::Editor, &sep_env, false, false), Some(custom.clone()));
+        assert_eq!(find_cursor(Kind::Editor, &sep_env, win, false), Some(custom.clone()));
         let only_path = envmap(&[("PATH", &path)]);
-        assert_eq!(find_cursor(Kind::Editor, &only_path, false, false), Some(onpath.clone()));
+        assert_eq!(find_cursor(Kind::Editor, &only_path, win, false), Some(onpath.clone()));
         // env kustom yang tidak ada diabaikan
         let bad = envmap(&[("CURSOR_COMMAND", "/tidak/ada/cursor"), ("PATH", &path)]);
-        assert_eq!(find_cursor(Kind::Editor, &bad, false, false), Some(onpath));
+        assert_eq!(find_cursor(Kind::Editor, &bad, win, false), Some(onpath));
         // agent: nama `cursor-agent` lalu `agent`
-        std::fs::write(d.join("agent"), "x").unwrap();
-        assert_eq!(find_cursor(Kind::Agent, &only_path, false, false), Some(d.join("agent")));
+        std::fs::write(d.join(format!("agent{ext}")), "x").unwrap();
+        assert_eq!(find_cursor(Kind::Agent, &only_path, win, false), Some(d.join(format!("agent{ext}"))));
         let _ = std::fs::remove_dir_all(&d);
     }
 

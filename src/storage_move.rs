@@ -720,7 +720,8 @@ mod tests {
     fn remap_memindahkan_jalur_kerja() {
         let old = PathBuf::from("/data/lama/workspace");
         let new = PathBuf::from("/data/baru/workspace");
-        assert_eq!(remap("/data/lama/workspace/proyek", &old, &new), "/data/baru/workspace/proyek");
+        // bandingkan sebagai jalur (pemisah `/` vs `\` berbeda per OS)
+        assert_eq!(PathBuf::from(remap("/data/lama/workspace/proyek", &old, &new)), new.join("proyek"));
         assert_eq!(remap("/lain/proyek", &old, &new), "/lain/proyek");
     }
 }
