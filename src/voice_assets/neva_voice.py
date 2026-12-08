@@ -13,8 +13,13 @@ STATE = {'stt': {'model': None, 'name': None, 'loading': False, 'error': None},
 
 # ---- preset model F5-TTS ----------------------------------------------------------------
 TTS_PRESETS = {
-    'indof5': {'arch': 'F5TTS_Base', 'repo': 'Wikidepia/IndoF5', 'prefix': ''},          # bahasa Indonesia
-    'f5v1': {'arch': 'F5TTS_v1_Base', 'repo': 'SWivid/F5-TTS', 'prefix': 'F5TTS_v1_Base/'},  # Inggris + Mandarin
+    # nama berkas ditulis tetap: tidak perlu meminta daftar berkas ke internet setiap memuat model
+    'indof5': {'arch': 'F5TTS_v1_Base', 'repo': 'Eempostor/F5-TTS-INDO-FINETUNE-V2',      # bahasa Indonesia
+               'ckpt': 'f5_tts_indo_v2.pt', 'vocab': 'vocab.txt'},
+    'indovesper': {'arch': 'F5TTS_v1_Base', 'repo': 'VesperGrovemane/f5_indo',            # cadangan Indonesia
+                   'ckpt': 'f5_indo/f5_indo.pt', 'vocab': 'f5_indo/vocab.txt'},
+    'f5v1': {'arch': 'F5TTS_v1_Base', 'repo': 'SWivid/F5-TTS',                            # Inggris + Mandarin
+             'ckpt': 'F5TTS_v1_Base/model_1250000.safetensors', 'vocab': 'F5TTS_v1_Base/vocab.txt'},
 }
 VOCODER_REPO = 'charactr/vocos-mel-24khz'
 STT_CHOICES = ['distil-large-v3', 'distil-medium.en', 'distil-small.en', 'large-v3-turbo']
@@ -46,28 +51,32 @@ def make_tqdm(label):
             return r
     return P
 
-def pick_files(repo, prefix):
-    from huggingface_hub import list_repo_files
-    files = [f for f in list_repo_files(repo) if f.startswith(prefix)]
-    ck = [f for f in files if f.endswith('.safetensors')] or [f for f in files if f.endswith('.pt')]
-    if not ck: raise RuntimeError(f'Berkas model tidak ditemukan di {repo}')
-    def step(f):
-        d = ''.join(c for c in os.path.basename(f) if c.isdigit()); return int(d) if d else 0
-    ck.sort(key=step)
-    vocab = [f for f in files if os.path.basename(f).lower() in ('vocab.txt', 'vocab.json')]
-    if not vocab: raise RuntimeError(f'vocab.txt tidak ditemukan di {repo}')
-    return ck[-1], vocab[0]
+def cached(repo, name, cache=None, **kw):
+    """Pakai berkas di cache bila sudah ada (jalan tanpa internet), kalau belum baru unduh."""
+    from huggingface_hub import hf_hub_download
+    try:
+        return hf_hub_download(repo, name, cache_dir=cache, local_files_only=True)
+    except Exception:
+        return hf_hub_download(repo, name, cache_dir=cache, **kw)
 
 def fetch_tts(preset, cache=None):
-    from huggingface_hub import hf_hub_download
     p = TTS_PRESETS[preset]
-    ck, vocab = pick_files(p['repo'], p['prefix'])
     emit(phase='unduh', name=p['repo'], done=0, total=0)
-    c = hf_hub_download(p['repo'], ck, cache_dir=cache, tqdm_class=make_tqdm(p['repo']))
-    v = hf_hub_download(p['repo'], vocab, cache_dir=cache)
-    from huggingface_hub import snapshot_download
-    snapshot_download(VOCODER_REPO, cache_dir=cache, tqdm_class=make_tqdm('vocos'))
+    c = cached(p['repo'], p['ckpt'], cache, tqdm_class=make_tqdm(p['repo']))
+    v = cached(p['repo'], p['vocab'], cache)
+    for f in ('config.yaml', 'pytorch_model.bin'):     # vocoder
+        cached(VOCODER_REPO, f, cache)
     return c, v
+
+def explain(e):
+    n = type(e).__name__; m = str(e)
+    if n in ('RepositoryNotFoundError', 'GatedRepoError') or '401 Client Error' in m:
+        return 'Repo model di Hugging Face tidak bisa diakses (dihapus, privat, atau token salah). Pilih model lain di Model & kualitas.'
+    if n == 'EntryNotFoundError': return 'Berkas model tidak ada lagi di repo. Pilih model lain di Model & kualitas.'
+    if n in ('ConnectionError', 'ConnectError', 'ConnectTimeout', 'ReadTimeout', 'LocalEntryNotFoundError'):
+        return 'Tidak bisa terhubung ke Hugging Face. Periksa koneksi internet lalu coba lagi.'
+    if getattr(e, 'errno', None) == 28: return 'Disk penuh. Kosongkan ruang di drive folder NeVa.'
+    return f'{n}: {m}'
 
 def fetch_stt(name, cache=None):
     from huggingface_hub import snapshot_download
@@ -155,7 +164,7 @@ def load_tts(preset, ckpt='', vocab='', device_pref='auto'):
         else:
             arch = TTS_PRESETS[preset]['arch']; ck, vo = fetch_tts(preset, os.environ.get('HF_HOME'))
         emit(phase='muat', name='F5-TTS')
-        cur['model'] = F5TTS(model=arch, ckpt_file=ck, vocab_file=vo, device=dev); cur['key'] = key; STATE['device'] = dev
+        cur['model'] = F5TTS(model=arch, ckpt_file=ck, vocab_file=vo, device=dev, hf_cache_dir=os.environ.get('HF_HOME')); cur['key'] = key; STATE['device'] = dev
         return cur['model']
     except Exception as e:
         cur['error'] = str(e); raise
@@ -215,7 +224,7 @@ class H(BaseHTTPRequestHandler):
                 self.send_header('X-Neva-Ms', str(ms)); self.send_header('X-Neva-Audio-Sec', f'{sec:.2f}'); self.end_headers(); self.wfile.write(audio); return
             self._json(404, {'error': 'tidak ada'})
         except Exception as e:
-            self._json(500, {'error': f'{type(e).__name__}: {e}'})
+            self._json(500, {'error': explain(e)})
 
 def main():
     ap = argparse.ArgumentParser(); sub = ap.add_subparsers(dest='cmd', required=True)
@@ -233,7 +242,7 @@ def main():
             else: fetch_tts(a.preset, os.environ.get('HF_HOME'))
             emit(phase='selesai')
         except Exception as e:
-            emit(phase='gagal', error=f'{type(e).__name__}: {e}'); sys.exit(1)
+            emit(phase='gagal', error=explain(e)); sys.exit(1)
         return
     srv = ThreadingHTTPServer(('127.0.0.1', a.port), H); srv.daemon_threads = True
     emit(phase='siap', port=a.port)

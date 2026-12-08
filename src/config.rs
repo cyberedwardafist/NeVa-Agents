@@ -87,7 +87,7 @@ pub fn default_settings(workspace: Option<&Path>) -> Value {
         "voice": {
             "wakeWord": "neva",
             "stt": { "kind": "auto", "binary": "", "model": "", "url": "", "apiKey": "", "openaiModel": "whisper-1", "lang": "id", "hint": "",
-                     "distil": { "model": "distil-large-v3", "device": "auto", "compute": "auto" } },
+                     "distil": { "model": "large-v3-turbo", "device": "auto", "compute": "auto" } },
             "tts": { "kind": "browser", "binary": "", "model": "", "url": "", "apiKey": "", "openaiModel": "tts-1", "voice": "", "rate": 1,
                      "f5": { "voiceId": "", "preset": "indof5", "ckpt": "", "vocab": "", "nfe": 32, "speed": 1, "device": "auto" } }
         },

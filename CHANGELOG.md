@@ -1,6 +1,13 @@
 # Changelog
 
-## Belum dirilis
+## 2.1.8
+- **Tema latar**: tombol palet kini polos dan sejajar dengan tombol hapus; pilihan tema berjejer dua dengan panel yang lebih ringkas.
+- **Model suara F5-TTS**: repo `Wikidepia/IndoF5` tidak bisa diakses lagi, diganti `Eempostor/F5-TTS-INDO-FINETUNE-V2` (lisensi CC-BY-NC, non-komersial), dengan cadangan `VesperGrovemane/f5_indo`. Model di cache dipakai lebih dulu, pesan galat unduhan diperjelas.
+- **Pendengaran**: model bawaan menjadi `large-v3-turbo` (multibahasa). Uji pendengaran mengirim WAV. Model whisper.cpp yang baru diunduh langsung dipakai. Server OpenAI punya kolom Model.
+- **Piper** wajib punya `.onnx.json`. Alamat server berakhiran `/v1` tidak lagi digandakan.
+- Pengaturan → Suara: status kartu ikut diperbarui, progres unduhan dilanjutkan saat halaman dibuka lagi, dan label "Suara NeVa" menyebut apa yang kurang.
+
+## 2.1.7
 - **Tema latar**: tombol palet di pojok kanan atas membuka panel di sisi kanan berisi pilihan latar bergambar: *Bawaan*, *Ubur-ubur pixel* (laut dalam 8-bit), *Cyberpunk* (kota neon, matahari, hujan) dan *Alam* (bukit, pinus, awan). Gambar dibuat sebagai SVG di `js/scenes.js` (tanpa berkas gambar, tetap jalan offline); warna panel dan aksen ikut berganti. Ada saklar "Animasi latar" dan mengikuti pengaturan *reduced motion* sistem. Pilihan disimpan di peramban (`neva.scene`). File baru: `web/js/scenes.js`, `web/css/scenes.css`.
 - Pesan pengguna punya baris aksi di bawahnya (muncul saat kursor diarahkan; selalu terlihat di layar sentuh): penanda versi ‹ 1/2 ›, waktu relatif ("2 menit lalu", menyegar sendiri), **Kirim ulang**, **Edit** (pesan jadi kotak teks; Enter kirim, Esc batal) dan **Salin**.
 - Edit dan kirim ulang (termasuk tombol Ulangi di jawaban asisten) tidak lagi menghapus yang lama: pesan beserta jawabannya disimpan sebagai versi sebelumnya dan bisa dibuka lewat ‹ ›. Pesan yang diedit tidak membawa gambar lampirannya.

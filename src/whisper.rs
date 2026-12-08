@@ -135,6 +135,7 @@ impl Whisper {
         *self.cancel.lock().unwrap() = Some(tx);
         *self.inst.lock().unwrap() = Inst { state: "downloading".into(), size: Some(size.to_string()), done: 0, total: 0, error: None };
         let inst = self.inst.clone();
+        let app2 = app.clone();
         tokio::spawn(async move {
             let i2 = inst.clone();
             let res = crate::jobs::download(&url, &dest, 0, &token, &mut rx, &mut move |p| {
@@ -153,6 +154,8 @@ impl Whisper {
             let mut g = inst.lock().unwrap();
             match res {
                 Ok(()) => {
+                    // tanpa ini model "small" yang lama tetap dipilih otomatis
+                    let _ = app2.store.save_settings(&json!({ "voice": { "stt": { "model": crate::home::s(&dest) } } }));
                     g.state = "ready".into();
                     let n = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
                     g.done = n;

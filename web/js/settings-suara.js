@@ -4,6 +4,7 @@ import { h, icon, toast, confirmBox } from './util.js';
 import { get, post, put, del } from './api.js';
 import { S } from './store.js';
 import { loadCfg, saveCfg } from './voice.js';
+import { encodeWav } from './voice-core.js';
 
 const V = () => S.state.settings.voice;
 const dtk = (ms) => `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} dtk`;
@@ -59,6 +60,15 @@ async function startRec({ max = 20000, deviceId = '', onLevel, onTick } = {}) {
   return { stop: () => { if (mr.state !== 'inactive') mr.stop(); return done; }, done };
 }
 
+// whisper-server hanya membaca WAV, jadi rekaman peramban (webm/ogg) diubah dulu seperti di mode Voice.
+async function toWav(blob) {
+  const ac = new (window.AudioContext || window.webkitAudioContext)();
+  try {
+    const a = await ac.decodeAudioData(await blob.arrayBuffer());
+    return new Blob([encodeWav([a.getChannelData(0)], a.sampleRate, 16000).buffer], { type: 'audio/wav' });
+  } catch { return blob; } finally { ac.close().catch(() => {}); }
+}
+
 // Daftar langkah yang diperbarui di tempat (animasi tidak mengulang tiap polling).
 function stepList() {
   const el = h('ol', { class: 'sv-steps' }); const rows = new Map();
@@ -99,7 +109,9 @@ export async function mountSuara(box, { save }) {
   const load = async () => { [vs, st] = await Promise.all([get('/api/voice/status'), get('/api/voice/f5')]); };
   const reload = async () => { await load(); if (alive()) redraw(); };
   const patch = async (p, msg) => { await save(p, msg); await reload(); };                    // pilihan: gambar ulang panel
-  const patchLite = async (p, msg) => { await save(p, msg); await load(); drawFlow(); };       // kolom teks: jangan rebut fokus
+  const lives = new Set();
+  const liveStatus = (f) => { const box = h('div'); const draw = () => box.replaceChildren(statusRow(...f())); draw.box = box; lives.add(draw); draw(); return box; };
+  const patchLite = async (p, msg) => { await save(p, msg); await load(); drawFlow(); lives.forEach((d) => (d.box.isConnected ? d() : lives.delete(d))); };       // kolom teks: jangan rebut fokus
   const sv = (k) => (v) => patchLite({ voice: k(v) });
   await load();
 
@@ -111,10 +123,16 @@ export async function mountSuara(box, { save }) {
 
   // ---------- alur (juga berfungsi sebagai tab)
   const activeVoice = () => st.voices.find((v) => v.id === st.activeVoice);
+  const ttsWhy = () => {
+    if (vs.tts.kind !== 'f5tts') return 'Belum siap';
+    if (!st.installed) return 'Mesin belum dipasang';
+    if (!activeVoice()) return st.voices.length ? 'Pilih suara' : 'Belum ada suara';
+    return activeVoice().refText ? 'Belum siap' : 'Isi teks rekaman';
+  };
   const NODES = [
     ['mic', 'mic', 'Mikrofon & perilaku', () => `${cfg.wake ? `Kata panggil “Hai ${V().wakeWord || 'neva'}”` : 'Tanpa kata panggil'} · ${cfg.auto ? 'percakapan terus' : 'sekali bicara'}`, null],
     ['dengar', 'ear', 'Pendengaran', () => (vs.stt.ready ? STT_NAME[vs.stt.kind] || vs.stt.kind : 'Belum siap'), () => vs.stt.ready],
-    ['bicara', 'speaker', 'Suara NeVa', () => (vs.tts.ready ? `${TTS_NAME[vs.tts.kind] || vs.tts.kind}${vs.tts.kind === 'f5tts' && activeVoice() ? ` · ${activeVoice().name}` : ''}` : 'Belum siap'), () => vs.tts.ready],
+    ['bicara', 'speaker', 'Suara NeVa', () => (vs.tts.ready ? `${TTS_NAME[vs.tts.kind] || vs.tts.kind}${vs.tts.kind === 'f5tts' && activeVoice() ? ` · ${activeVoice().name}` : ''}` : ttsWhy()), () => vs.tts.ready],
   ];
   let pane = lastPane || (vs.stt.ready ? 'bicara' : 'dengar');
   function drawFlow() {
@@ -161,7 +179,7 @@ export async function mountSuara(box, { save }) {
           run ? h('button', { type: 'button', class: 'btn', onclick: () => del('/api/voice/f5/install').catch(() => {}) }, 'Batal')
             : h('button', { type: 'button', class: `btn ${st.installed ? 'sm' : 'pri'}`, onclick: startInstall }, icon('download'), st.installed ? 'Periksa model' : 'Pasang mesin suara')),
         run ? h('div', { class: 'sv-note' }, `Berjalan ${dtk(i.elapsed)} — jangan tutup NeVa.`) : null,
-        i.state === 'error' ? h('div', { class: 'callout err' }, i.error) : null);
+        i.state === 'error' && !i.steps?.some((s) => s.state === 'err') ? h('div', { class: 'callout err' }, i.error) : null);
     };
     draws.push(draw); installDraws.push(draw); return el;
   }
@@ -226,7 +244,7 @@ export async function mountSuara(box, { save }) {
       { k: 'whisper.cpp', icon: 'cpp', title: 'whisper.cpp', desc: 'Lokal, ringan, mendukung bahasa Indonesia.' },
       { k: 'openai', icon: 'api', title: 'Server OpenAI', desc: 'faster-whisper-server, LocalAI, dan sejenisnya.' },
     ];
-    const engines = h('div'); const cfgBox = h('div', { class: 'sv-stack' }); const langBox = h('div'); let otherLang = false;
+    const engines = h('div'); const cfgBox = h('div', { class: 'sv-stack' }); const langBox = h('div'); let otherLang = false; let whSize = 'small';
     const dl = h('div', { class: 'sv-dl' }); const sttInstall = installCard();
     const drawDl = () => {
       const i = vs.install; const pct = i.total ? Math.round((i.done / i.total) * 100) : null;
@@ -244,22 +262,25 @@ export async function mountSuara(box, { save }) {
     const sttKindPatch = (k) => patch({ voice: { stt: { kind: k } } }, 'Mesin pendengaran diganti');
     onDraw(() => {
       const kind = V().stt.kind; const d = V().stt.distil || {};
+      const modelField = () => field('Model pendengaran', select(st.sttModels, d.model || 'large-v3-turbo', (v) => patch({ voice: { stt: { distil: { model: v } } } }, 'Model diganti (diunduh saat dipakai pertama kali)')));
       engines.replaceChildren(card('Mesin pendengaran', 'Mengubah ucapanmu menjadi teks. Semua pilihan lokal berjalan tanpa internet.', choices(kinds, kind, sttKindPatch)));
       const blocks = [];
-      if (kind === 'auto') blocks.push(card('Otomatis', null, statusRow(vs.stt.ready, vs.stt.ready ? `Aktif: ${STT_NAME[vs.stt.kind] || vs.stt.kind}` : 'Belum ada mesin pendengaran yang siap. Pasang salah satu di bawah, atau pilih mesin tertentu di atas.'), sttInstall));
+      if (kind === 'auto') blocks.push(card('Otomatis', null, statusRow(vs.stt.ready, vs.stt.ready ? `Aktif: ${STT_NAME[vs.stt.kind] || vs.stt.kind}` : 'Belum ada mesin pendengaran yang siap. Pasang salah satu di bawah, atau pilih mesin tertentu di atas.'), sttInstall,
+        st.installed ? modelField() : null, st.installed ? deviceField() : null));
       if (kind === 'distil-whisper') blocks.push(card('distil-whisper', 'Whisper yang disuling: jauh lebih cepat, dijalankan oleh mesin lokal yang sama dengan F5-TTS.', sttInstall,
-        field('Model pendengaran', select(st.sttModels, d.model || 'distil-large-v3', (v) => patch({ voice: { stt: { distil: { model: v } } } }, 'Model diganti (diunduh saat dipakai pertama kali)'))), deviceField()));
+        modelField(), deviceField()));
       if (kind === 'whisper.cpp') {
-        const sizeSel = select(Object.entries(vs.sizes).map(([k, mb]) => [k, `${k} (~${mb >= 1000 ? `${(mb / 1000).toFixed(1)} GB` : `${mb} MB`})`]), 'small', () => {});
+        const sizeSel = select(Object.entries(vs.sizes).map(([k, mb]) => [k, `${k} (~${mb >= 1000 ? `${(mb / 1000).toFixed(1)} GB` : `${mb} MB`})`]), whSize, (v) => { whSize = v; });
         drawDl();
-        blocks.push(card('whisper.cpp', 'Program whisper-server dari proyek whisper.cpp dengan model ggml.', statusRow(vs.stt.ready, vs.stt.ready ? 'Siap dipakai' : 'Belum siap: butuh program dan model'),
+        blocks.push(card('whisper.cpp', 'Program whisper-server dari proyek whisper.cpp dengan model ggml.', liveStatus(() => [vs.stt.ready, vs.stt.ready ? 'Siap dipakai' : 'Belum siap: butuh program dan model']),
           field('Program whisper-server', text(V().stt.binary, 'whisper-server (kosong = cari otomatis)', sv((v) => ({ stt: { binary: v.trim() } }))), 'Unduh dari github.com/ggml-org/whisper.cpp/releases (Windows: whisper-bin-x64.zip). Boleh dikosongkan bila ada di PATH atau folder suara.'),
           field('Berkas model (ggml-*.bin)', text(V().stt.model, 'ggml-small.bin (kosong = cari di folder suara)', sv((v) => ({ stt: { model: v.trim() } }))), `Folder suara NeVa: ${vs.dir}`),
           field('Unduh model', h('div', { class: 'sv-row sv-row-l' }, sizeSel, h('button', { type: 'button', class: 'btn', disabled: vs.install.state === 'downloading', onclick: async () => { try { await post('/api/voice/whisper-model', { size: sizeSel.value }); await load(); redraw(); watchDl(); } catch (e) { toast(e.message, 'err'); } } }, icon('download'), 'Unduh')),
             '“small” seimbang untuk bahasa Indonesia, “base” lebih ringan, “medium” paling akurat.'), dl));
       }
-      if (kind === 'openai') blocks.push(card('Server OpenAI-kompatibel', 'Alamat server yang menyediakan /v1/audio/transcriptions.', statusRow(vs.stt.ready, vs.stt.ready ? 'Siap dipakai' : 'Isi alamat server'),
-        field('Alamat server', text(V().stt.url, 'http://127.0.0.1:8000', sv((v) => ({ stt: { url: v.trim() } })))), field('Kunci API', text(V().stt.apiKey, 'opsional', sv((v) => ({ stt: { apiKey: v } })), { type: 'password' }))));
+      if (kind === 'openai') blocks.push(card('Server OpenAI-kompatibel', 'Alamat server yang menyediakan /v1/audio/transcriptions.', liveStatus(() => [vs.stt.ready, vs.stt.ready ? 'Alamat terisi (coba lewat Uji pendengaran)' : 'Isi alamat server']),
+        field('Alamat server', text(V().stt.url, 'http://127.0.0.1:8000', sv((v) => ({ stt: { url: v.trim() } })))), field('Kunci API', text(V().stt.apiKey, 'opsional', sv((v) => ({ stt: { apiKey: v } })), { type: 'password' })),
+        field('Model', text(V().stt.openaiModel, 'whisper-1', sv((v) => ({ stt: { openaiModel: v.trim() || 'whisper-1' } }))))));
       cfgBox.replaceChildren(...blocks);
 
       // bahasa
@@ -271,6 +292,7 @@ export async function mountSuara(box, { save }) {
         segK === 'x' ? field('Kode bahasa', text(lang, 'mis. ja, ms, jv', sv((v) => ({ stt: { lang: v.trim() || 'id' } })), { style: { maxWidth: '160px' } }), 'Kode dua huruf ISO 639-1.') : null, warn));
     });
     main.append(engines, cfgBox, langBox);
+    if (vs.install.state === 'downloading') watchDl();
 
     // uji pendengaran
     const live = bars(44); const out = h('div', { class: 'sv-out' }); let rec = null;
@@ -280,11 +302,12 @@ export async function mountSuara(box, { save }) {
       try { rec = await startRec({ max: 15000, deviceId: cfg.micId, onLevel: live.push }); } catch { return toast('Mikrofon tidak bisa dipakai. Periksa izin akses mikrofon.', 'err'); }
       btn.classList.add('live'); btn.lastChild.textContent = 'Berhenti & transkrip'; out.replaceChildren();
       const r = rec;
-      r.done.then(async ({ blob, mime }) => {
+      r.done.then(async ({ blob }) => {
         if (rec === r) rec = null; btn.classList.remove('live'); btn.lastChild.textContent = 'Mulai bicara'; live.reset();
         out.replaceChildren(wave(), h('span', { class: 'sv-note' }, 'Mendengarkan…')); const t0 = performance.now();
         try {
-          const rs = await fetch('/api/voice/stt', { method: 'POST', headers: { 'Content-Type': mime || 'audio/webm' }, body: blob, credentials: 'same-origin' });
+          const wav = await toWav(blob);
+          const rs = await fetch('/api/voice/stt', { method: 'POST', headers: { 'Content-Type': wav.type || 'audio/webm' }, body: wav, credentials: 'same-origin' });
           const j = await rs.json(); if (!rs.ok) throw new Error(j.error || `Galat ${rs.status}`);
           out.replaceChildren(h('blockquote', { class: 'sv-heard' }, j.text ? `“${j.text}”` : '(tidak ada ucapan terdeteksi)'), h('div', { class: 'sv-note' }, `Selesai ${dtk(j.ms || performance.now() - t0)} · mesin ${j.engine || '-'}`));
         } catch (e) { out.replaceChildren(h('div', { class: 'callout err' }, e.message)); }
@@ -331,7 +354,7 @@ export async function mountSuara(box, { save }) {
           h('div', { class: 'sv-or', 'aria-hidden': 'true' }, 'atau'),
           h('div', { class: 'sv-add-src' }, h('div', { class: 'sv-add-lab' }, 'Unggah berkas'), drop, file,
             h('p', { class: 'sv-hint' }, 'Terbaik 6–12 detik, satu pembicara, tanpa musik atau gema.'))),
-        picked, h('div', { class: 'sv-grid2' }, field('Nama suara', nameIn), field('Teks rekaman (opsional)', textIn, 'Isi bila rekamanmu berbahasa Indonesia. Kosong = ditranskrip otomatis, tapi distil-whisper hanya mengerti Inggris.')), h('div', { class: 'sv-row sv-row-l' }, go), jobBox);
+        picked, h('div', { class: 'sv-grid2' }, field('Nama suara', nameIn), field('Teks rekaman (opsional)', textIn, 'Kosong = ditranskrip otomatis. Model distil-* hanya mengerti Inggris; untuk Indonesia pakai large-v3-turbo atau isi sendiri.')), h('div', { class: 'sv-row sv-row-l' }, go), jobBox);
 
       const sync = () => { go.disabled = !chosen || running || !st.installed; };
       function choose(f, o = {}) {
@@ -395,7 +418,7 @@ export async function mountSuara(box, { save }) {
           h('button', { type: 'button', class: 'ic-btn', title: 'Hapus suara', 'aria-label': `Hapus ${v.name}`, onclick: async () => { if (await confirmBox(`Hapus suara “${v.name}”?`, 'Rekaman dan contohnya ikut terhapus.')) { try { await del(`/api/voice/f5/voices/${v.id}`); await reload(); } catch (e) { toast(e.message, 'err'); } } } }, icon('trash'))),
         h('div', { class: 'sv-clips' }, clipBtn('Rekaman asli', `/api/voice/f5/voices/${v.id}/audio/ref${v1}`), v.hasSample ? clipBtn('Hasil F5-TTS', `/api/voice/f5/voices/${v.id}/audio/contoh${v1}`) : null),
         h('details', { class: 'sv-ref', open: v.needsReview }, h('summary', {}, 'Teks rekaman'),
-          v.needsReview ? h('div', { class: 'callout warn' }, v.refText ? 'Periksa teks: transkrip otomatis bisa salah (distil-whisper hanya mengerti Inggris). Teks yang tepat membuat suara lebih mirip.' : 'Teks rekaman belum ada. Tulis kalimat yang diucapkan, lalu simpan.') : null,
+          v.needsReview ? h('div', { class: 'callout warn' }, v.refText ? `Periksa teks: transkrip otomatis bisa salah${st.sttModel.startsWith('distil-') ? ' (model distil hanya mengerti Inggris)' : ''}. Teks yang tepat membuat suara lebih mirip.` : 'Teks rekaman belum ada. Tulis kalimat yang diucapkan, lalu simpan.') : null,
           tx, h('div', { class: 'sv-row sv-row-l' }, h('button', { type: 'button', class: 'btn sm', onclick: async () => { try { await put(`/api/voice/f5/voices/${v.id}`, { refText: tx.value }); toast('Teks tersimpan. Contoh suara lama dihapus, coba lagi di Studio uji.', 'ok'); await reload(); } catch (e) { toast(e.message, 'err'); } } }, 'Simpan teks'))),
         on ? h('div', { class: 'sv-voice-foot on' }, icon('check'), 'Dipakai NeVa') : h('button', { type: 'button', class: 'btn sm sv-use', onclick: () => patch({ voice: { tts: { f5: { voiceId: v.id } } } }, 'Suara dipakai') }, 'Pakai suara ini'));
     };
@@ -426,11 +449,11 @@ export async function mountSuara(box, { save }) {
     fillVoices(); try { speechSynthesis.onvoiceschanged = fillVoices; } catch { /* abaikan */ }
     webVoice.onchange = () => { cfg.voiceName = webVoice.value; saveCfg(cfg); };
     const other = (k) => {
-      const t = V().tts; const ready = vs.tts.ready && vs.tts.kind === k;
-      if (k === 'piper') return card('Piper', 'Mesin suara lokal dari proyek rhasspy/piper.', statusRow(ready, ready ? 'Siap dipakai' : 'Belum siap: butuh program piper dan suara .onnx'),
+      const t = V().tts; const ready = () => vs.tts.ready && vs.tts.kind === k;
+      if (k === 'piper') return card('Piper', 'Mesin suara lokal dari proyek rhasspy/piper.', liveStatus(() => [ready(), ready() ? 'Siap dipakai' : 'Belum siap: butuh program piper, suara .onnx, dan .onnx.json']),
         field('Program piper', text(t.binary, 'piper (kosong = cari otomatis)', sv((v) => ({ tts: { binary: v.trim() } }))), 'Dari github.com/rhasspy/piper atau OHF-Voice/piper1-gpl. Boleh dikosongkan bila ada di PATH atau folder suara.'),
         field('Suara Piper (.onnx)', text(t.model, 'id_ID-….onnx (kosong = cari di folder suara)', sv((v) => ({ tts: { model: v.trim() } }))), `Letakkan .onnx (+ .json) di folder suara NeVa: ${vs.dir}`));
-      if (k === 'openai') return card('Server OpenAI-kompatibel', 'Alamat server yang menyediakan /v1/audio/speech.', statusRow(ready, ready ? 'Siap dipakai' : 'Isi alamat server'),
+      if (k === 'openai') return card('Server OpenAI-kompatibel', 'Alamat server yang menyediakan /v1/audio/speech.', liveStatus(() => [ready(), ready() ? 'Alamat terisi (coba lewat Studio uji)' : 'Isi alamat server']),
         h('div', { class: 'sv-grid2' }, field('Alamat server', text(t.url, 'http://127.0.0.1:8880', sv((v) => ({ tts: { url: v.trim() } })))), field('Kunci API', text(t.apiKey, 'opsional', sv((v) => ({ tts: { apiKey: v } })), { type: 'password' })),
           field('Model', text(t.openaiModel, 'tts-1', sv((v) => ({ tts: { openaiModel: v.trim() || 'tts-1' } })))), field('Nama suara', text(t.voice, 'alloy, af_bella, …', sv((v) => ({ tts: { voice: v.trim() } }))))));
       return card('Suara browser', 'Memakai suara bawaan sistem. Tidak perlu pemasangan, kualitas tergantung perangkat.', statusRow(true, 'Selalu tersedia'), field('Suara', webVoice, 'Juga dipakai sebagai cadangan bila mesin lain gagal.'));
@@ -475,4 +498,5 @@ export async function mountSuara(box, { save }) {
   }
 
   redraw(); showPane(pane);
+  if (st.install.state === 'running') watchInstall();
 }

@@ -300,11 +300,13 @@ pub fn find_whisper_model(st: &Store, custom: &str) -> Option<PathBuf> {
 }
 
 pub fn find_piper_voice(st: &Store, custom: &str) -> Option<PathBuf> {
+    // piper butuh berkas konfigurasi <nama>.onnx.json di sebelah modelnya
+    let has_cfg = |p: &Path| Path::new(&format!("{}.json", p.display())).exists();
     if !custom.is_empty() && Path::new(custom).exists() {
-        return Some(PathBuf::from(custom));
+        return Some(PathBuf::from(custom)).filter(|p| has_cfg(p));
     }
     let dir = voice_dir(st)?;
-    let mut f: Vec<String> = std::fs::read_dir(&dir).ok()?.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| n.to_lowercase().ends_with(".onnx")).collect();
+    let mut f: Vec<String> = std::fs::read_dir(&dir).ok()?.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| n.to_lowercase().ends_with(".onnx") && has_cfg(&dir.join(n))).collect();
     f.sort();
     f.first().map(|n| dir.join(n))
 }
@@ -324,6 +326,11 @@ pub fn multipart(fields: &[(&str, String)], file_field: &str, filename: &str, mi
 }
 
 // ---------------------------------------------------------------- STT
+
+fn api_base(url: &str) -> String {
+    let u = url.trim().trim_end_matches('/');
+    u.strip_suffix("/v1").unwrap_or(u).to_string()
+}
 
 pub fn stt_kind(st: &Store) -> String {
     let c = vcfg(st);
@@ -387,7 +394,7 @@ pub async fn transcribe(app: &AppState, buf: Bytes, mime: &str, wake: bool, engi
     } else {
         fields.push(("model", or(&s["openaiModel"], "whisper-1")));
         let (ct, body) = multipart(&fields, "file", filename, mime, &buf);
-        let url = s["url"].as_str().unwrap_or("").trim_end_matches('/').to_string();
+        let url = api_base(s["url"].as_str().unwrap_or(""));
         let mut rb = reqwest::Client::new().post(format!("{url}/v1/audio/transcriptions")).header(header::CONTENT_TYPE, ct).body(body).timeout(Duration::from_secs(120));
         if let Some(k) = s["apiKey"].as_str().filter(|k| !k.is_empty()) {
             rb = rb.bearer_auth(k);
@@ -426,7 +433,7 @@ pub async fn synthesize(app: &AppState, text: &str, voice_id: Option<&str>, spee
         return f5::synthesize(app, clean, voice_id, speed).await;
     }
     if kind == "openai" {
-        let url = t["url"].as_str().unwrap_or("").trim_end_matches('/').to_string();
+        let url = api_base(t["url"].as_str().unwrap_or(""));
         if url.is_empty() {
             return Err(E::msg("Alamat server suara belum diisi."));
         }
@@ -448,7 +455,7 @@ pub async fn synthesize(app: &AppState, text: &str, voice_id: Option<&str>, spee
         let bin = find_bin(&app.store, t["binary"].as_str().unwrap_or(""), "piper");
         let voice = find_piper_voice(&app.store, t["model"].as_str().unwrap_or(""));
         let Some(bin) = bin else { return Err(E::msg("Perintah piper tidak ditemukan. Isi lokasinya di Pengaturan → Suara.")) };
-        let Some(voice) = voice else { return Err(E::msg("Suara Piper (.onnx) belum ada di folder suara.")) };
+        let Some(voice) = voice else { return Err(E::msg("Suara Piper belum lengkap: butuh berkas .onnx dan .onnx.json.")) };
         let out = std::env::temp_dir().join(format!("neva-tts-{}-{}.wav", std::process::id(), now_ms()));
         let r = run_piper(&bin, &voice, &out, clean).await;
         let data = match r {

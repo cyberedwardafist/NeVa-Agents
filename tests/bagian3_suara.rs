@@ -364,8 +364,12 @@ async fn f5_unggah_rekaman_jadi_suara_siap_lalu_uji_tts_dan_stt() {
     assert_eq!(st["installed"], true);
     assert_eq!(st["voices"], json!([]));
     assert_eq!(st["preset"], "indof5");
-    assert_eq!(st["sttModel"], "distil-large-v3");
-    assert_eq!(st["englishOnlyWarning"], true); // bahasa id + model distil (hanya Inggris)
+    assert_eq!(st["sttModel"], "large-v3-turbo");
+    assert_eq!(st["englishOnlyWarning"], false); // bawaan multibahasa, cocok untuk bahasa id
+    // sisa tes ini memeriksa alur model distil (hanya Inggris)
+    app.api("PUT", "/api/settings", Some(json!({ "voice": { "stt": { "distil": { "model": "distil-large-v3" } } } }))).await;
+    let (_, st, _) = app.api("GET", "/api/voice/f5", None).await;
+    assert_eq!(st["englishOnlyWarning"], true);
 
     assert_eq!(app.raw("POST", "/api/voice/f5/voices?name=x", vec![0u8; 100], "application/octet-stream").await.status().as_u16(), 400);
 
@@ -566,8 +570,10 @@ async fn piper_tiruan_menghasilkan_wav_dan_pesan_jelas_bila_tidak_lengkap() {
     write_exec(&app.voice_dir(), "piper", &py, &script);
     let (st, j, _) = app.api("POST", "/api/voice/tts", Some(json!({ "text": "halo" }))).await;
     assert_eq!(st, 502);
-    assert!(j["error"].as_str().unwrap().contains("Suara Piper (.onnx) belum ada"), "{j}");
+    assert!(j["error"].as_str().unwrap().contains("Suara Piper belum lengkap"), "{j}");
     std::fs::write(app.voice_dir().join("id.onnx"), b"onnx").unwrap();
+    assert_eq!(app.api("GET", "/api/voice/status", None).await.1["tts"]["ready"], false); // belum ada .onnx.json
+    std::fs::write(app.voice_dir().join("id.onnx.json"), b"{}").unwrap();
     let (_, s, _) = app.api("GET", "/api/voice/status", None).await;
     assert_eq!(s["tts"]["ready"], true);
     assert!(s["tts"]["voice"].as_str().unwrap().ends_with("id.onnx"));

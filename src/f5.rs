@@ -30,8 +30,9 @@ pub const STT_MODELS: [(&str, &str); 4] = [
     ("distil-small.en", "distil-small.en (paling ringan, hanya Inggris)"),
     ("large-v3-turbo", "large-v3-turbo (bukan distil, tapi multibahasa termasuk Indonesia)"),
 ];
-pub const TTS_PRESETS: [(&str, &str); 3] = [
-    ("indof5", "IndoF5 — bahasa Indonesia (disarankan)"),
+pub const TTS_PRESETS: [(&str, &str); 4] = [
+    ("indof5", "Indonesia V2 — Eempostor (disarankan)"),
+    ("indovesper", "Indonesia cadangan — f5_indo"),
     ("f5v1", "F5-TTS v1 — Inggris & Mandarin"),
     ("custom", "Kustom — pilih berkas model sendiri"),
 ];
@@ -375,7 +376,7 @@ fn stt_query(c: &Value, extra: &[(&str, String)]) -> String {
     let s = &c["stt"];
     let d = &s["distil"];
     let mut p: Vec<(&str, String)> = vec![
-        ("model", or(&d["model"], "distil-large-v3")),
+        ("model", or(&d["model"], "large-v3-turbo")),
         ("lang", s["lang"].as_str().unwrap_or("").to_string()),
         ("device", or(&d["device"], "auto")),
         ("compute", or(&d["compute"], "auto")),
@@ -449,7 +450,7 @@ pub async fn synthesize(app: &AppState, text: &str, voice_id: Option<&str>, spee
 pub async fn warm_stt(app: &AppState) -> Result<(), E> {
     let c = vcfg(&app.store);
     let d = &c["stt"]["distil"];
-    let body = json!({ "what": "stt", "model": or(&d["model"], "distil-large-v3"), "device": or(&d["device"], "auto"), "compute": or(&d["compute"], "auto") });
+    let body = json!({ "what": "stt", "model": or(&d["model"], "large-v3-turbo"), "device": or(&d["device"], "auto"), "compute": or(&d["compute"], "auto") });
     app.voice.f5.call(&app.store, "/warm", Some(serde_json::to_vec(&body).unwrap_or_default()), "application/json", Duration::from_secs(3600)).await?;
     Ok(())
 }
@@ -645,7 +646,7 @@ async fn run_job_inner(app: &AppState, id: &str, buf: Bytes, given_text: &str, f
         let r = f5.call(st, &format!("/stt?{}", stt_query(&c, &[])), Some(wav), "application/octet-stream", Duration::from_secs(180)).await.map_err(|e| e.msg)?;
         let j: Value = r.json().await.map_err(|e| e.to_string())?;
         ref_text = j["text"].as_str().unwrap_or("").trim().to_string();
-        let model = or(&c["stt"]["distil"]["model"], "distil-large-v3");
+        let model = or(&c["stt"]["distil"]["model"], "large-v3-turbo");
         needs_review = english_only(&model) && or(&c["tts"]["f5"]["preset"], "indof5") != "f5v1";
         let detail = if ref_text.is_empty() { "Tidak ada ucapan terdeteksi".to_string() } else { format!("“{}{}”", trunc(&ref_text, 70), if ref_text.chars().count() > 70 { "…" } else { "" }) };
         finish(f5, id, "transkrip", t0, Some(detail));
@@ -712,7 +713,7 @@ impl F5 {
         let st = &app.store;
         let c = vcfg(st);
         let f = &c["tts"]["f5"];
-        let model = or(&c["stt"]["distil"]["model"], "distil-large-v3");
+        let model = or(&c["stt"]["distil"]["model"], "large-v3-turbo");
         let voices = list_voices(st);
         let act = voices.iter().find(|v| v["id"] == f["voiceId"]).and_then(|v| v["id"].as_str()).unwrap_or("").to_string();
         let job_active = self.jobs.lock().unwrap().map.values().any(|j| j.state == "running");
@@ -807,6 +808,11 @@ async fn exec(cmd: &str, args: &[String], env: &[(&str, String)], on_line: Arc<d
     }
     let tl = tail.lock().unwrap().clone();
     let last3: Vec<&str> = tl.trim().lines().collect();
+    // skrip sidecar melaporkan sebabnya sebagai JSON: tampilkan pesannya saja
+    let why = last3.iter().rev().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|j| j["phase"] == "gagal");
+    if let Some(msg) = why.as_ref().and_then(|j| j["error"].as_str()) {
+        return Err(msg.to_string());
+    }
     Err(format!("Perintah gagal (kode {}): {}", status.code().map(|c| c.to_string()).unwrap_or_else(|| "?".into()), last3[last3.len().saturating_sub(3)..].join(" | ")))
 }
 
@@ -928,7 +934,7 @@ async fn run_install(app: &AppState, inst: &Arc<Mutex<Inst>>, mut cancel: watch:
         })
     };
     let c = vcfg(st);
-    let stt_model = or(&c["stt"]["distil"]["model"], "distil-large-v3");
+    let stt_model = or(&c["stt"]["distil"]["model"], "large-v3-turbo");
     begin_i(inst, cur, "model-stt");
     exec(&vpy_s, &[script.clone(), "prefetch".into(), "stt".into(), "--model".into(), stt_model.clone()], &env, dl("model-stt", inst.clone()), &mut cancel).await?;
     ist(inst, "model-stt", |s| {
