@@ -1,0 +1,111 @@
+/* Tema latar (js/scenes.js). Dimuat paling akhir agar menang atas glass.css / dashboard.css.
+   Tiap scene mengganti seluruh palet (termasuk aksen) lewat html:root[data-scene=...]; saklar terang/gelap tidak berlaku selama scene aktif. */
+#scene{position:fixed;inset:0;z-index:-1;pointer-events:none;overflow:hidden;opacity:0;transition:opacity .25s ease}
+#scene svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+html[data-scene] body::before{display:none}
+/* gambar harus terbaca: panel utama hampir bening, tanpa blur; sidebar hanya buram tipis */
+html[data-scene] #main{-webkit-backdrop-filter:none;backdrop-filter:none}
+html[data-scene] #sidebar{-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px)}
+
+/* ---- palet ---- */
+html:root[data-scene=ubur]{
+  --bg:#061225;--bg2:#061225;--surface:rgba(14,36,66,.66);--surface2:rgba(14,36,66,.44);
+  --glass:rgba(10,30,58,.42);--glass-soft:rgba(6,18,38,.16);--glass2:rgba(8,24,46,.86);
+  --edge:rgba(160,225,255,.16);--line:rgba(160,225,255,.14);--line2:rgba(160,225,255,.26);
+  --text:#E6F4FF;--muted:#A9C6DB;--faint:#7F9DB4;
+  --accent:#6EE7E0;--accent2:#2BB8C9;--accent-soft:rgba(110,231,224,.18);--accent-ink:#04222A;
+  --user:rgba(40,90,140,.55);--code:rgba(6,18,37,.7);--hi:rgba(255,255,255,.08);
+  --danger:#FF8F8F;--danger-soft:#3B2025;--warn:#FFD27A;--warn-soft:#3A2F18;--ok:#6CE0A8;
+  --shadow:0 1px 1px rgba(0,0,0,.4),0 12px 32px rgba(0,0,0,.45);color-scheme:dark}
+html:root[data-scene=cyber]{
+  --bg:#0a0618;--bg2:#0a0618;--surface:rgba(30,12,60,.68);--surface2:rgba(30,12,60,.46);
+  --glass:rgba(24,10,50,.44);--glass-soft:rgba(14,6,32,.16);--glass2:rgba(18,8,40,.88);
+  --edge:rgba(255,80,190,.24);--line:rgba(255,80,190,.18);--line2:rgba(255,80,190,.34);
+  --text:#F6EAFF;--muted:#C7B2E0;--faint:#9C86BC;
+  --accent:#FF4FB0;--accent2:#22D3EE;--accent-soft:rgba(255,79,176,.2);--accent-ink:#1A0220;
+  --user:rgba(120,30,130,.5);--code:rgba(10,4,28,.75);--hi:rgba(255,255,255,.08);
+  --danger:#FF8F8F;--danger-soft:#3B2025;--warn:#FFE45E;--warn-soft:#3A3218;--ok:#5EEAD4;
+  --shadow:0 0 0 1px rgba(255,79,176,.10),0 12px 32px rgba(0,0,0,.5);color-scheme:dark}
+html:root[data-scene=alam]{
+  --bg:#EAF2E4;--bg2:#E3EDDC;--surface:rgba(255,255,255,.72);--surface2:rgba(255,255,255,.55);
+  --glass:rgba(255,255,255,.46);--glass-soft:rgba(255,255,255,.16);--glass2:rgba(255,255,255,.86);
+  --edge:rgba(40,95,65,.18);--line:rgba(40,95,65,.16);--line2:rgba(40,95,65,.30);
+  --text:#1E2B22;--muted:#55665A;--faint:#6A7B6F;
+  --accent:#3C7D4F;--accent2:#86BF98;--accent-soft:rgba(60,125,79,.14);--accent-ink:#fff;
+  --user:rgba(255,255,255,.72);--code:#EEF3E8;--hi:rgba(255,255,255,.7);
+  --danger:#B4452F;--danger-soft:#F7E3DC;--warn:#A8700F;--warn-soft:#F8EBD0;--ok:#2E7D57;
+  --shadow:0 1px 1px rgba(40,70,50,.05),0 12px 32px rgba(40,70,50,.12);color-scheme:light}
+
+/* ---- warna piksel ubur-ubur (warna dasar = color pada grupnya) ---- */
+.pb{fill:currentColor;fill-opacity:.85}
+.pd{fill:color-mix(in srgb,currentColor 55%,#021)}
+.ph{fill:color-mix(in srgb,currentColor 35%,#fff)}
+.pg{fill:#fff;fill-opacity:.9}
+.pt{fill:currentColor;fill-opacity:.6}
+.pk{fill:currentColor}
+#scene svg,.sc-thumb svg{shape-rendering:auto}
+html[data-scene=ubur] #scene rect{shape-rendering:crispEdges}
+
+/* ---- animasi ---- */
+.sc-bob{animation:sc-bob var(--bd,7s) steps(14) infinite alternate;animation-delay:var(--bl,0s)}
+@keyframes sc-bob{from{transform:translateY(0)}to{transform:translateY(-34px)}}
+.sc-ta{animation:sc-fa 1.2s steps(1) infinite}.sc-tb{animation:sc-fb 1.2s steps(1) infinite}
+@keyframes sc-fa{0%{opacity:1}50%{opacity:0}}
+@keyframes sc-fb{0%{opacity:0}50%{opacity:1}}
+.sc-rise{animation:sc-rise var(--d,12s) linear infinite;animation-delay:var(--l,0s)}
+@keyframes sc-rise{0%{transform:translateY(0);opacity:0}10%{opacity:.7}90%{opacity:.5}100%{transform:translateY(-1000px);opacity:0}}
+.sc-tw{animation:sc-tw var(--d,3s) ease-in-out infinite alternate;animation-delay:var(--l,0s)}
+@keyframes sc-tw{from{opacity:.15}to{opacity:.9}}
+.sc-ray{animation:sc-ray 9s ease-in-out infinite alternate}
+@keyframes sc-ray{from{opacity:.35}to{opacity:1}}
+.sc-rain{animation:sc-rain var(--d,1s) linear infinite;animation-delay:var(--l,0s)}
+@keyframes sc-rain{from{transform:translate(0,0)}to{transform:translate(-110px,1000px)}}
+.sc-car{animation:sc-car var(--d,20s) linear infinite;animation-delay:var(--l,0s)}
+@keyframes sc-car{from{transform:translateX(-200px)}to{transform:translateX(1800px)}}
+.sc-blink{animation:sc-blink 1.6s steps(1) infinite}
+@keyframes sc-blink{0%{opacity:1}50%{opacity:.1}}
+.sc-glow{animation:sc-gl 4s ease-in-out infinite alternate}
+@keyframes sc-gl{from{opacity:.55}to{opacity:1}}
+.sc-cloud{animation:sc-drift var(--d,90s) ease-in-out infinite alternate;animation-delay:var(--l,0s)}
+@keyframes sc-drift{from{transform:translateX(-80px)}to{transform:translateX(220px)}}
+.sc-bird{animation:sc-fly var(--d,45s) linear infinite;animation-delay:var(--l,0s)}
+@keyframes sc-fly{from{transform:translateX(-120px)}to{transform:translateX(1800px)}}
+.sc-pol{animation:sc-pol var(--d,9s) ease-in-out infinite alternate;animation-delay:var(--l,0s)}
+@keyframes sc-pol{from{transform:translate(0,0);opacity:.2}to{transform:translate(40px,-70px);opacity:.95}}
+html[data-scene-anim=off] #scene *{animation:none!important}
+html[data-scene-anim=off] #scene .sc-tb{display:none}
+@media (prefers-reduced-motion:reduce){#scene *{animation:none!important}#scene .sc-tb{display:none}}
+.sc-thumb *{animation:none!important}
+.sc-thumb .sc-tb{display:none}
+
+/* ---- tombol & panel ---- */
+.sc-btn{position:fixed;top:18px;right:20px;z-index:55;width:36px;height:36px;display:grid;place-items:center;padding:0;border-radius:12px;border:1px solid var(--edge);background:var(--glass2);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);color:var(--text);box-shadow:var(--shadow);transition:background .15s,color .15s}
+.sc-btn:hover{background:var(--accent-soft);color:var(--accent)}
+.sc-btn[aria-expanded=true]{background:var(--accent);color:var(--accent-ink)}
+.sc-btn svg{width:19px;height:19px}
+.sc-drawer{position:fixed;top:64px;right:12px;bottom:12px;width:min(344px,calc(100vw - 24px));z-index:58;display:flex;flex-direction:column;background:var(--glass2);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);border:1px solid var(--edge);border-radius:22px;box-shadow:var(--shadow);transform:translateX(calc(100% + 24px));opacity:0;visibility:hidden;transition:transform .3s cubic-bezier(.2,.8,.2,1),opacity .2s,visibility 0s .3s}
+.sc-drawer.open{transform:none;opacity:1;visibility:visible;transition:transform .3s cubic-bezier(.2,.8,.2,1),opacity .2s}
+.sc-head{display:flex;align-items:center;justify-content:space-between;padding:16px 16px 4px 18px}
+.sc-head b{font:600 16px var(--sans)}
+.sc-sub{margin:0;padding:0 18px 12px;font-size:13px;line-height:1.45;color:var(--muted)}
+.sc-list{flex:1;min-height:0;overflow:auto;padding:4px 14px 14px;display:flex;flex-direction:column;gap:12px}
+.sc-card{display:block;width:100%;text-align:left;padding:0;border:1px solid var(--edge);border-radius:16px;background:var(--surface);overflow:hidden;color:var(--text);flex:none;transition:border-color .15s,transform .15s}
+.sc-card:hover{border-color:var(--line2);transform:translateY(-1px)}
+.sc-card[aria-pressed=true]{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.sc-thumb{aspect-ratio:16/9;position:relative;overflow:hidden;background:var(--bg2)}
+.sc-thumb svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+.sc-thumb.def{background:radial-gradient(42% 38% at 12% 8%,rgba(127,181,164,.55),transparent 70%),radial-gradient(38% 42% at 92% 18%,rgba(46,107,106,.28),transparent 70%),radial-gradient(46% 40% at 70% 100%,rgba(222,203,152,.5),transparent 70%),#F3F1E6}
+.sc-meta{display:flex;align-items:center;gap:10px;padding:10px 12px}
+.sc-meta b{display:block;font-size:14px}
+.sc-meta small{display:block;font-size:12.5px;color:var(--muted);margin-top:1px}
+.sc-check{margin-left:auto;color:var(--accent);opacity:0;display:inline-flex}
+.sc-card[aria-pressed=true] .sc-check{opacity:1}
+.sc-foot{display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--edge);padding:12px 18px;font-size:13px;color:var(--muted);cursor:pointer}
+.sc-foot input{accent-color:var(--accent);width:16px;height:16px}
+.sc-card:focus-visible,.sc-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* sisakan ruang agar tombol di pojok tidak menutup isi */
+.topbar{padding-right:64px}
+.kn-side{top:58px}
+@media (max-width:1500px){#main .page-in{padding-right:60px}}
+@media (prefers-reduced-motion:reduce){.sc-drawer,#scene{transition:none}}

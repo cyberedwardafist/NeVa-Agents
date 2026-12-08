@@ -40,15 +40,97 @@ export async function ask(text, { images = [], mode = 'chat' } = {}) {
       V.chat = c; V.id = c.id; renderTop(); emit('chats'); history.replaceState(null, '', `#/c/${c.id}`); S.route = { page: 'chat', id: c.id };
     }
     if (V.list.querySelector('.hero2')) V.list.replaceChildren();
-    V.list.append(userBubble(text, images)); scrollEnd(true);
+    V.list.append(userBubble(text, images, Date.now())); scrollEnd(true);
     if (!S.state.models.length) { openAddModel({ continuation: { chatId: V.chat.id, text } }); return true; }
     try { await post(`/api/chats/${V.chat.id}/run`, { text, modelId: V.modelId, images, mode }); }
     catch (e) { if (e.code === 'NO_MODEL') { openAddModel({ continuation: { chatId: V.chat.id, text } }); return true; } throw e; }
     subscribe(); emit('chats'); return true;
   } catch (e) { toast(e.message, 'err'); setBusy(false); return false; }
 }
-const userBubble = (text, images = []) => h('div', { class: 'msg user' }, h('div', { class: 'bubble' },
-  ...images.map((src) => h('img', { class: 'shot', style: { maxHeight: '140px', display: 'block', marginBottom: '6px' }, src: /^data:/.test(src) ? src : `/api/file?path=${encodeURIComponent(src)}`, alt: 'gambar dibagikan' })), text));
+const userBubble = (text, images = [], ts = Date.now(), mid = '', ver = null) => {
+  const bubble = h('div', { class: 'bubble' }, ...images.map((src) => h('img', { class: 'shot', style: { maxHeight: '140px', display: 'block', marginBottom: '6px' }, src: /^data:/.test(src) ? src : `/api/file?path=${encodeURIComponent(src)}`, alt: 'gambar dibagikan' })), text);
+  const el = h('div', { class: 'msg user' }, h('div', { class: 'ubox' }, bubble, userActs(text, ts, ver)));
+  el._text = text; if (mid) el.dataset.mid = mid;
+  return el;
+};
+
+/** Baris aksi di bawah pesan pengguna: versi (‹ 1/2 ›), waktu, kirim ulang, edit, salin. Kelasnya sengaja bukan .acts (yang dibersihkan finalize). */
+function userActs(text, ts, ver) {
+  const btn = (ic, title, fn) => h('button', { class: 'ic-btn', title, 'aria-label': title, onclick: (e) => fn(e.currentTarget.closest('.msg.user')) }, icon(ic));
+  const nav = ver && ver.n > 1 ? h('span', { class: 'vernav' },
+    h('button', { class: 'ic-btn', title: 'Versi sebelumnya', 'aria-label': 'Versi sebelumnya', disabled: ver.i <= 0, onclick: (e) => switchVer(e.currentTarget.closest('.msg.user'), ver.i - 1) }, icon('back')),
+    h('span', { class: 'faint small' }, `${ver.i + 1}/${ver.n}`),
+    h('button', { class: 'ic-btn', title: 'Versi berikutnya', 'aria-label': 'Versi berikutnya', disabled: ver.i >= ver.n - 1, onclick: (e) => switchVer(e.currentTarget.closest('.msg.user'), ver.i + 1) }, icon('chev'))) : null;
+  return h('div', { class: 'uacts' },
+    nav,
+    h('span', { class: 'faint small rel', 'data-ts': ts, title: new Date(ts).toLocaleString('id-ID') }, rel(ts)),
+    btn('retry', 'Kirim ulang', resendUser),
+    btn('edit', 'Edit pesan', editUser),
+    btn('copy', 'Salin', () => { navigator.clipboard.writeText(text); toast('Tersalin', 'ok'); }));
+}
+
+function canAct() {
+  if (!V?.chat) return false;
+  if (V.busy) { toast('Tunggu jawaban selesai dulu', 'err'); return false; }
+  return true;
+}
+
+/** Id pesan di server. Pesan yang baru dikirim belum punya id di layar, jadi dicari lewat urutannya. */
+async function userMid(el) {
+  if (el.dataset.mid) return el.dataset.mid;
+  const users = [...V.list.querySelectorAll('.msg.user')].filter((e) => !e.closest('.pendwrap'));
+  const n = users.indexOf(el);
+  const c = await get(`/api/chats/${V.chat.id}`);
+  const id = c.messages.filter((m) => m.role === 'user')[n]?.id;
+  if (!id) throw new Error('Pesan belum tersimpan, coba lagi sebentar.');
+  el.dataset.mid = id; return id;
+}
+
+async function switchVer(el, to) {
+  if (!canAct()) return;
+  try {
+    const messageId = await userMid(el);
+    await post(`/api/chats/${V.chat.id}/version`, { messageId, to });
+    await load(V.chat.id);
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function resendUser(el) {
+  if (!canAct()) return;
+  try {
+    const messageId = await userMid(el);
+    await post(`/api/chats/${V.chat.id}/retry`, { modelId: V.modelId, messageId });
+    await load(V.chat.id); emit('chats');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+function editUser(el) {
+  if (!canAct() || el.classList.contains('editing')) return;
+  const ubox = el.querySelector('.ubox');
+  const ta = h('textarea', { class: 'uedit', value: el._text, rows: 1, 'aria-label': 'Edit pesan' });
+  const fit = () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight, 320)}px`; };
+  const cancel = () => { el.classList.remove('editing'); el.replaceChildren(ubox); };
+  const save = async () => {
+    const t = ta.value.trim();
+    if (!t) return;
+    if (t === el._text.trim()) { cancel(); return; }
+    if (!canAct()) return;
+    try {
+      const messageId = await userMid(el);
+      await post(`/api/chats/${V.chat.id}/edit`, { messageId, text: t, modelId: V.modelId });
+      await load(V.chat.id); emit('chats');
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  ta.addEventListener('input', fit);
+  ta.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') { ev.preventDefault(); cancel(); }
+    else if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); save(); }
+  });
+  el.classList.add('editing');
+  el.replaceChildren(h('div', { class: 'ubox editbox' }, ta, h('div', { class: 'uedit-row' },
+    h('button', { class: 'btn', onclick: cancel }, 'Batal'), h('button', { class: 'btn pri', onclick: save }, 'Kirim'))));
+  fit(); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+}
 
 export function mountChat(main, id) {
   teardown();
@@ -96,6 +178,7 @@ async function load(id) {
   renderTop();
   renderAll(msgs, chat.pending);
   renderTasks(chat.tasks);
+  finalize(msgs);
   if (chat.run) subscribe();
   scrollEnd(true);
 }
@@ -135,7 +218,7 @@ const pendingBubble = (text) => h('div', { class: 'pendwrap' }, h('div', { class
   h('div', { class: 'pend-note' }, h('span', { class: 'spin' }), 'Menunggu model selesai dipasang — perintah ini dijalankan otomatis.'));
 
 function appendMsg(m) {
-  if (m.role === 'user') { V.list.append(userBubble(m.content, m.images || [])); return; }
+  if (m.role === 'user') { V.list.append(userBubble(m.content, m.images || [], m.ts || Date.now(), m.id, m.ver || null)); return; }
   const refs = { think: null, tools: h('div'), text: h('div', { class: 'md' }), root: null, calls: new Map(), msg: m };
   const root = h('div', { class: 'msg ai' }, h('div', { class: 'body' }, refs.text, refs.tools));
   refs.root = root;
@@ -144,19 +227,37 @@ function appendMsg(m) {
   if (!m.content) refs.text.hidden = true;
   for (const c of m.toolCalls || []) addCall(refs, { callId: c.id, name: c.name, args: safeJson(c.args), desc: c.desc, status: c.status, result: c.result });
   if (m.error) refs.root.append(h('div', { class: 'callout err' }, m.error));
-  addMeta(refs, m.stats);
   V.refs.set(m.id, refs);
   V.list.append(root);
 }
 
 function safeJson(s) { if (typeof s !== 'string') return s || {}; try { return JSON.parse(s); } catch { return { _: s }; } }
 
+/** Judul singkat blok berpikir: kalimat pertama, dipotong. */
+function thinkTitle(t) {
+  const line = String(t || '').split('\n').map((x) => x.replace(/[*_`#>]/g, '').trim()).find(Boolean) || '';
+  const sent = (line.match(/^.{12,}?[.!?:](\s|$)/) || [line])[0].trim();
+  return sent ? (sent.length > 80 ? `${sent.slice(0, 77).trimEnd()}…` : sent) : 'Proses berpikir';
+}
+
 function makeThink(text, live) {
   const tx = h('div', { class: 'tx' }, text);
-  const label = h('span', {}, live ? 'Berpikir…' : 'Proses berpikir');
+  const label = h('span', {}, live ? 'Berpikir…' : thinkTitle(text));
+  const dur = h('span', { class: 'faint small' });
   const sp = live ? h('span', { class: 'spin' }) : icon('brain');
-  const el = h('details', { class: 'think' }, h('summary', {}, sp, label, icon('chevd')), tx);
-  return { el, tx, label, sp, finish() { label.textContent = 'Proses berpikir'; sp.replaceWith(icon('brain')); } };
+  const el = h('details', { class: 'think' }, h('summary', {}, sp, label, dur, icon('chevd')), tx);
+  const t0 = Date.now();
+  let done = !live;
+  return {
+    el, tx, label, sp,
+    finish() {
+      if (done) return;
+      done = true;
+      label.textContent = thinkTitle(tx.textContent);
+      dur.textContent = `· ${Math.max(1, Math.round((Date.now() - t0) / 1000))} dtk`;
+      sp.replaceWith(icon('brain'));
+    },
+  };
 }
 
 function statusIcon(st) {
@@ -166,28 +267,176 @@ function statusIcon(st) {
   return h('span', { class: 'st-ic' }, h('span', { class: 'spin' }));
 }
 
+const IMG_RE = /\.(png|jpe?g|gif|webp|bmp|avif)$/i;
+const imgUrl = (p) => `/api/file?path=${encodeURIComponent(p)}`;
+const baseName = (p) => String(p).split(/[\\/]/).pop();
+
+let pop = null;
+const hidePop = () => { pop?.remove(); pop = null; };
+/** Pratinjau besar saat kursor di atas thumbnail: gambar + nama berkas. */
+function showPop(anchor, src, name) {
+  hidePop();
+  const img = h('img', { src: imgUrl(src), alt: name });
+  pop = h('div', { class: 'thumb-pop', role: 'tooltip' }, img, h('div', { class: 'cap' }, name));
+  document.body.append(pop);
+  const r = anchor.getBoundingClientRect();
+  const w = Math.min(440, window.innerWidth - 24);
+  pop.style.width = `${w}px`;
+  pop.style.left = `${Math.max(12, Math.min(window.innerWidth - w - 12, r.right - w))}px`;
+  const place = () => { const hgt = pop?.offsetHeight || 0; pop && (pop.style.top = `${r.top - hgt - 10 < 8 ? r.bottom + 10 : r.top - hgt - 10}px`); };
+  place(); img.onload = place;
+}
+
+/** Layar penuh: klik di luar gambar, tombol ×, atau Esc untuk menutup. */
+function lightbox(src, name) {
+  hidePop();
+  const close = () => { box.remove(); document.removeEventListener('keydown', onKey); };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  const box = h('div', { class: 'lightbox', role: 'dialog', 'aria-label': name, onclick: (e) => { if (e.target === box) close(); } },
+    h('button', { class: 'lb-x', title: 'Tutup (Esc)', 'aria-label': 'Tutup', onclick: close }, icon('x')),
+    h('img', { src: imgUrl(src), alt: name }), h('div', { class: 'lb-cap' }, name));
+  document.body.append(box); document.addEventListener('keydown', onKey);
+}
+
+function thumbOf(src, name = baseName(src)) {
+  const t = h('img', { class: 'thumb', src: imgUrl(src), alt: name, loading: 'lazy', onclick: (e) => { e.preventDefault(); e.stopPropagation(); lightbox(src, name); } });
+  t.addEventListener('mouseenter', () => showPop(t, src, name));
+  t.addEventListener('mouseleave', hidePop);
+  t.addEventListener('error', () => t.remove());
+  return t;
+}
+
+/** Gambar yang terkait satu pemanggilan alat: berkas gambar yang dibaca/ditulis, gambar hasil, atau berkas gambar yang diserahkan. */
+function imagesOf(name, args, result) {
+  const out = [];
+  if (['read_file', 'write_file', 'edit_file'].includes(name) && typeof args?.path === 'string' && IMG_RE.test(args.path)) out.push(absPath(args.path));
+  for (const f of result?.images || []) out.push(f);
+  for (const f of result?.files || []) if (!f.dir && IMG_RE.test(f.name || f.path || '')) out.push(f.path);
+  return [...new Set(out)];
+}
+
+const CAT = { run_command: 'run', read_file: 'read', list_dir: 'read', search_files: 'read', write_file: 'write', edit_file: 'write', web_search: 'web', web_fetch: 'web', present_files: 'share' };
+const CAT_TXT = { run: (n) => `menjalankan ${n} perintah`, read: (n) => `membaca ${n} berkas`, write: (n) => `menulis ${n} berkas`, web: (n) => `membuka ${n} sumber web`, share: () => 'membagikan berkas' };
+
+/** Ringkasan satu baris untuk semua alat yang dipakai satu pesan, mis. "Menjalankan 18 perintah, membaca 3 berkas dan 2 alat lain". */
+function summarize(calls) {
+  const n = {};
+  for (const c of calls) { const k = CAT[c.name] || 'other'; n[k] = (n[k] || 0) + 1; }
+  const parts = ['run', 'read', 'write', 'web', 'share'].filter((k) => n[k]).map((k) => CAT_TXT[k](n[k]));
+  if (n.other) parts.push(`${n.other} alat lain`);
+  let t = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} dan ${parts.at(-1)}` : parts[0] || '';
+  t = t.charAt(0).toUpperCase() + t.slice(1);
+  const bad = calls.filter((c) => c.status === 'error' || c.status === 'denied').length;
+  return bad ? `${t} · ${bad} gagal` : t;
+}
+
+function makeGroup() {
+  const sp = h('span', { class: 'ag-i' }), label = h('span', { class: 'ag-t' }), ds = h('span', { class: 'ag-d' });
+  const list = h('div', { class: 'ag-list' });
+  const thumbs = h('span', { class: 'thumbs' });
+  const el = h('details', { class: 'agroup' }, h('summary', {}, sp, label, ds, icon('chevd'), thumbs), list);
+  return { el, sp, label, ds, list, thumbs };
+}
+
+function groupOf(refs) {
+  if (refs.group) return refs.group;
+  refs.group = makeGroup();
+  refs.tools.append(refs.group.el);
+  return refs.group;
+}
+
+/**
+ * Satu giliran bisa berisi beberapa pesan asisten (langkah antara + jawaban akhir). Setelah selesai, semua langkah antara
+ * (judul berpikir, narasi, alat) digabung jadi satu kelompok yang bisa dibuka di atas jawaban akhir, seperti di Claude.
+ */
+function consolidate() {
+  if (!V) return;
+  const byRoot = new Map([...V.refs.values()].map((r) => [r.root, r]));
+  const turns = []; let cur = [];
+  for (const el of [...V.list.children]) {
+    if (el.classList.contains('ai') && byRoot.has(el)) cur.push(byRoot.get(el));
+    else if (el.classList.contains('user') || el.classList.contains('pendwrap')) { if (cur.length) turns.push(cur); cur = []; }
+  }
+  if (cur.length) turns.push(cur);
+  for (const turn of turns) {
+    if (turn.length < 2) continue;
+    const last = turn.at(-1);
+    const hasFinal = !!last.msg.content && last.calls.size === 0;
+    const inter = hasFinal ? turn.slice(0, -1) : turn;
+    const host = hasFinal ? last : turn.at(-1);
+    const g = makeGroup();
+    const mrefs = { calls: new Map(), group: g };
+    for (const r of inter) {
+      if (r.think) g.list.append(r.think.el);
+      if (r.msg.content) { r.text.classList.remove('cursor'); g.list.append(h('div', { class: 'narr' }, r.text)); }
+      if (r.group) for (const row of [...r.group.list.children]) g.list.append(row);
+      for (const [id, c] of r.calls) { c.refs = mrefs; mrefs.calls.set(id, c); }
+      if (r !== host) r.root.remove();
+      else { r.think = null; r.text = h('div', { class: 'md' }); r.text.hidden = true; r.tools.replaceChildren(); r.group = null; }
+    }
+    updateGroup(mrefs);
+    if (g.list.querySelector('img.shot')) g.el.open = true;
+    host.root.querySelector('.body').prepend(g.el);
+  }
+}
+
+/** Baris ringkas: saat ada alat berjalan tampil alat itu (dengan putaran), selesai tampil ringkasan semua alat. */
+function updateGroup(refs) {
+  const g = refs.group;
+  if (!g) return;
+  const calls = [...refs.calls.values()];
+  const imgs = [...new Set(calls.flatMap((c) => c.imgs || []))].slice(-3);
+  if (imgs.join() !== g.imgKey) { g.imgKey = imgs.join(); g.thumbs.replaceChildren(...imgs.map((p) => thumbOf(p))); }
+  const live = calls.filter((c) => c.status === 'running' || c.status === 'waiting');
+  if (live.length) {
+    const c = live.at(-1);
+    g.sp.replaceChildren(h('span', { class: 'spin' }));
+    g.label.textContent = c.status === 'waiting' ? `${toolLabel(c.name)}: menunggu izinmu` : `${toolLabel(c.name)}…`;
+    g.ds.textContent = c.desc || '';
+    if (c.status === 'waiting' && !g.el.open) { g.el.open = true; g.auto = true; }
+  } else {
+    if (g.auto) { g.el.open = false; g.auto = false; } // dibuka otomatis untuk izin: tutup lagi setelah selesai
+    const bad = calls.some((c) => c.status === 'error' || c.status === 'denied');
+    g.sp.replaceChildren(icon(bad ? 'warn' : 'check'));
+    g.label.textContent = summarize(calls);
+    g.ds.textContent = '';
+  }
+}
+
+/** Pasang thumbnail di baris alat (sebelum durasi) dan ingat daftarnya untuk baris ringkas. */
+function setImgs(ref, list) {
+  if (!list.length || list.join() === ref.imgs.join()) return;
+  ref.imgs = list;
+  ref.thumbs?.remove();
+  ref.thumbs = h('span', { class: 'thumbs' }, list.slice(0, 3).map((p) => thumbOf(p)));
+  ref.sum.append(ref.thumbs);
+}
+
 function addCall(refs, c) {
   const nm = toolLabel(c.name);
   const desc = c.desc || argSummary(c.name, c.args);
   const out = h('pre', { hidden: true });
   const resBox = h('div');
-  const det = h('div', { class: 'det' }, h('div', { class: 'lbl' }, 'Argumen'), h('pre', {}, JSON.stringify(c.args, null, 2)), resBox);
+  const isCmd = c.name === 'run_command' && typeof c.args?.command === 'string';
+  const det = h('div', { class: 'det' }, h('div', { class: 'lbl' }, isCmd ? 'Perintah' : 'Argumen'), h('pre', {}, isCmd ? c.args.command : JSON.stringify(c.args, null, 2)), resBox);
   const sum = h('summary', {}, statusIcon(c.status || 'running'), icon(TOOL_ICON[c.name] || 'bolt'), h('span', { class: 'nm' }, nm), h('span', { class: 'ds' }, desc));
   if (['write_file', 'edit_file', 'read_file'].includes(c.name) && typeof c.args?.path === 'string') {
     const p = absPath(c.args.path);
     sum.append(h('button', { class: 'ic-btn', title: 'Lihat di panel samping', onclick: (e) => { e.preventDefault(); e.stopPropagation(); openFile({ path: p, name: p.split(/[\\/]/).pop() }); } }, icon('file')));
   }
   const el = h('details', { class: 'tool' }, sum, det);
-  const ref = { el, sum, resBox, out, name: c.name };
+  const ref = { el, sum, resBox, out, name: c.name, status: c.status || 'running', desc, refs, args: c.args, imgs: [] };
+  setImgs(ref, imagesOf(c.name, c.args, null));
   refs.calls.set(c.callId, ref);
   V.callIndex ||= new Map(); V.callIndex.set(c.callId, ref);
-  refs.tools.append(el);
+  groupOf(refs).list.append(el);
   if (c.result) fillResult(ref, c.status, c.result);
+  updateGroup(refs);
 }
 
 const openFile = (f) => { if (V?.shell) openTarget(V.shell, { path: f.path, name: f.name, dir: !!f.dir }); };
 const fileCard = (f) => h('div', { class: 'filecard', role: 'button', tabindex: 0, title: f.path, onclick: () => openFile(f), onkeydown: (e) => { if (e.key === 'Enter') openFile(f); } },
-  icon(f.dir ? 'folder' : 'file'), h('span', { class: 'fn' }, f.name),
+  !f.dir && IMG_RE.test(f.name || '') ? thumbOf(f.path, f.name) : icon(f.dir ? 'folder' : 'file'), h('span', { class: 'fn' }, f.name),
   h('span', { class: 'faint small' }, f.dir ? 'Folder' : `${extOf(f.name).toUpperCase() || 'Berkas'} · ${fmtBytes(f.size || 0)}`),
   f.dir ? null : h('a', { class: 'ic-btn', href: `/api/download?path=${encodeURIComponent(f.path)}`, download: f.name, title: 'Unduh', onclick: (e) => e.stopPropagation() }, icon('download')));
 
@@ -200,27 +449,97 @@ const absPath = (p) => {
 };
 
 function fillResult(ref, status, r) {
+  ref.status = status;
   ref.sum.firstChild.replaceWith(statusIcon(status));
   ref.resBox.replaceChildren(h('div', { class: 'lbl' }, status === 'done' ? 'Hasil' : 'Hasil / galat'), h('pre', {}, r.text || '(kosong)'));
-  for (const f of r.files || []) ref.resBox.append(fileCard(f));
-  if (r.files?.length) ref.el.open = true;
-  for (const f of r.images || []) ref.resBox.append(h('img', { class: 'shot', src: `/api/file?path=${encodeURIComponent(f)}`, alt: 'gambar hasil' }));
+  // Berkas yang diserahkan tampil sebagai kartu di akhir jawaban (lihat showShared), bukan di dalam alat.
+  if (ref.name !== 'present_files') for (const f of r.files || []) ref.resBox.append(fileCard(f));
+  for (const f of r.images || []) ref.resBox.append(h('img', { class: 'shot', src: imgUrl(f), alt: 'gambar hasil', style: { cursor: 'zoom-in' }, onclick: () => lightbox(f, baseName(f)) }));
+  setImgs(ref, imagesOf(ref.name, ref.args, r));
+  if (r.ms != null) ref.sum.querySelector(':scope > .faint')?.remove();
+  if (r.images?.length) { ref.el.open = true; if (ref.refs?.group) ref.refs.group.el.open = true; }
   if (r.ms != null) ref.sum.append(h('span', { class: 'faint small' }, r.ms < 1000 ? `${r.ms} ms` : `${(r.ms / 1000).toFixed(1)} dtk`));
+  if (ref.refs) updateGroup(ref.refs);
 }
 
-function addMeta(refs, stats) {
-  refs.root.querySelector('.meta')?.remove();
-  refs.root.querySelector('.acts')?.remove();
-  if (!stats) return;
-  const m = refs.msg;
-  if (m.content) {
-    refs.root.append(
-      h('div', { class: 'acts' },
-        h('button', { class: 'ic-btn', title: 'Salin', onclick: () => { navigator.clipboard.writeText(m.content); toast('Tersalin', 'ok'); } }, icon('copy')),
-        h('button', { class: 'ic-btn', title: 'Ulangi jawaban', onclick: retry }, icon('retry'))),
-      h('div', { class: 'meta' }, h('span', {}, `${stats.tokens ?? '?'} token`), h('span', {}, stats.ms ? `${(stats.tokens && stats.ms ? (stats.tokens / (stats.ms / 1000)).toFixed(1) : '?')} tok/dtk` : ''), refs.msg.model ? h('span', {}, refs.msg.model) : null));
+const rel = (ts) => {
+  const d = Math.max(0, Date.now() - ts) / 1000;
+  if (d < 45) return 'baru saja';
+  if (d < 3600) return `${Math.round(d / 60)} menit lalu`;
+  if (d < 86400) return `${Math.round(d / 3600)} jam lalu`;
+  return new Date(ts).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' });
+};
+
+/** Tombol aksi hanya di jawaban akhir tiap giliran (pesan yang tidak diikuti pesan asisten lain), bukan di langkah antara. */
+function finalize(msgs) {
+  if (!V) return;
+  consolidate();
+  V.list.querySelectorAll('.acts, .shared-files').forEach((e) => e.remove());
+  const byRoot = new Map([...V.refs.values()].map((r) => [r.root, r]));
+  const roots = [...V.list.children].filter((e) => e.classList.contains('msg'));
+  roots.forEach((el, i) => {
+    const r = byRoot.get(el);
+    if (!r) return;
+    const next = roots[i + 1];
+    if (next && next.classList.contains('ai')) return;
+    addActs(r);
+  });
+  // Berkas yang diserahkan sejak pesan pengguna terakhir: dari jalannya saat ini, atau dari pesan tersimpan.
+  let files = V.runFiles || [];
+  if (msgs) {
+    let i = msgs.length; while (i > 0 && msgs[i - 1].role !== 'user') i--;
+    files = msgs.slice(i).flatMap((m) => (m.toolCalls || []).filter((c) => c.name === 'present_files').flatMap((c) => c.result?.files || []));
   }
+  showShared(files);
 }
+
+function showShared(files) {
+  const seen = new Set();
+  const list = (files || []).filter((f) => f?.path && !seen.has(f.path) && seen.add(f.path));
+  if (!list.length) return;
+  const roots = [...V.list.querySelectorAll('.msg.ai')];
+  const last = roots.at(-1);
+  if (!last) return;
+  const box = h('div', { class: 'shared-files' }, list.map(fileCard));
+  const acts = last.querySelector('.acts');
+  if (acts) acts.before(box); else last.append(box);
+}
+
+function addActs(refs) {
+  const m = refs.msg;
+  refs.root.querySelector('.acts')?.remove();
+  if (!m.content) return;
+  const s = m.stats || {};
+  const key = `neva.fb.${m.id}`;
+  let fb = ''; try { fb = localStorage.getItem(key) || ''; } catch { /* abaikan */ }
+  const mk = (ic, title, fn, on) => h('button', { class: `ic-btn${on ? ' on' : ''}`, title, 'aria-label': title, onclick: fn }, icon(ic));
+  const up = mk('thumbup', 'Jawaban membantu', () => vote('up'), fb === 'up');
+  const dn = mk('thumbdn', 'Jawaban kurang tepat', () => vote('down'), fb === 'down');
+  function vote(v) {
+    const now = up.classList.contains('on') ? 'up' : dn.classList.contains('on') ? 'down' : '';
+    const nv = now === v ? '' : v;
+    up.classList.toggle('on', nv === 'up'); dn.classList.toggle('on', nv === 'down');
+    try { if (nv) localStorage.setItem(key, nv); else localStorage.removeItem(key); } catch { /* abaikan */ }
+    if (nv) toast('Penilaian disimpan di perangkat ini', 'ok');
+  }
+  const speak = mk('speaker', 'Bacakan jawaban', () => {
+    const ss = window.speechSynthesis;
+    if (!ss) { toast('Peramban ini tidak mendukung pembacaan suara', 'err'); return; }
+    if (ss.speaking) { ss.cancel(); speak.classList.remove('on'); return; }
+    const u = new SpeechSynthesisUtterance(refs.text.innerText);
+    u.lang = 'id-ID'; u.onend = u.onerror = () => speak.classList.remove('on');
+    speak.classList.add('on'); ss.speak(u);
+  });
+  const stat = [s.tokens != null ? `${s.tokens} token` : '', s.tokens && s.ms ? `${(s.tokens / (s.ms / 1000)).toFixed(1)} tok/dtk` : '', m.model || ''].filter(Boolean).join(' · ');
+  refs.root.append(h('div', { class: 'acts' },
+    mk('copy', 'Salin', () => { navigator.clipboard.writeText(m.content); toast('Tersalin', 'ok'); }),
+    speak, up, dn, mk('retry', 'Ulangi jawaban', retry),
+    m.ts ? h('span', { class: 'faint small rel', 'data-ts': m.ts, title: new Date(m.ts).toLocaleString('id-ID') }, rel(m.ts)) : null,
+    stat ? h('span', { class: 'faint small' }, stat) : null));
+}
+
+// Segarkan "x menit lalu" tiap 30 dtk.
+setInterval(() => { if (V) V.list.querySelectorAll('.rel[data-ts]').forEach((e) => { e.textContent = rel(+e.dataset.ts); }); }, 30000);
 
 async function retry() {
   if (!V?.chat || V.busy) return;
@@ -230,6 +549,7 @@ async function retry() {
 // ---------- langganan kejadian ----------
 function subscribe() {
   if (V.es) V.es.close();
+  V.runFiles = [];
   setBusy(true);
   const es = new EventSource(`/api/chats/${V.chat.id}/events?last=0`);
   V.es = es;
@@ -252,7 +572,7 @@ function handle(ev) {
     case 'status': setStatus(ev.text); break;
     case 'assistant_start': {
       setStatus(null);
-      const m = { id: ev.id, role: 'assistant', content: '', thinking: '', toolCalls: [] };
+      const m = { id: ev.id, role: 'assistant', content: '', thinking: '', toolCalls: [], ts: Date.now() };
       const refs = { think: null, tools: h('div'), text: h('div', { class: 'md' }), calls: new Map(), msg: m };
       refs.text.hidden = true;
       const root = h('div', { class: 'msg ai' }, h('div', { class: 'body' }, refs.text, refs.tools));
@@ -270,17 +590,18 @@ function handle(ev) {
       const r = V.refs.get(ev.id); if (!r) break;
       r.text.classList.remove('cursor'); if (r.msg.content) renderMd(r.text, r.msg.content);
       if (r.think) { r.think.finish(); r.think.el.open = false; }
-      r.msg.stats = ev.stats; addMeta(r, ev.stats); chatBus.emit({ type: 'assistant_end', id: ev.id, full: r.msg.content }); break;
+      r.msg.stats = ev.stats; chatBus.emit({ type: 'assistant_end', id: ev.id, full: r.msg.content }); break;
     }
     case 'tool_call': chatBus.emit({ type: 'tool', label: toolLabel(ev.name) }); { const r = V.refs.get(V.lastAssistant); if (r) addCall(r, { callId: ev.callId, name: ev.name, args: ev.args, desc: ev.desc, status: 'running' }); scrollEnd(); break; }
     case 'approval': showApproval(ev); chatBus.emit({ type: 'approval', label: toolLabel(ev.name), danger: !!ev.danger, detail: argSummary(ev.name, ev.args), answer: (d) => post(`/api/chats/${V.chat.id}/approve`, { id: ev.id, decision: d }).then(() => document.getElementById('ap-' + ev.callId)?.remove()) }); break;
-    case 'tool_waiting': { const c = V.callIndex?.get(ev.callId); if (c) c.sum.firstChild.replaceWith(statusIcon('waiting')); break; }
-    case 'tool_running': { const c = V.callIndex?.get(ev.callId); if (c) c.sum.firstChild.replaceWith(statusIcon('running')); break; }
-    case 'tool_output': { const c = V.callIndex?.get(ev.callId); if (c) { c.el.open = true; if (!c.live) { c.live = h('pre', {}); c.resBox.append(h('div', { class: 'lbl' }, 'Keluaran langsung'), c.live); } c.live.textContent = (c.live.textContent + ev.delta).slice(-6000); } break; }
-    case 'tool_result': { const c = V.callIndex?.get(ev.callId); if (c) { fillResult(c, ev.status, ev.result); if (ev.result.images?.length) c.el.open = true; if (ev.result.files?.length) openFile(ev.result.files[0]); } document.getElementById('ap-' + ev.callId)?.remove(); break; }
+    case 'tool_waiting': { const c = V.callIndex?.get(ev.callId); if (c) { c.status = 'waiting'; c.sum.firstChild.replaceWith(statusIcon('waiting')); updateGroup(c.refs); } break; }
+    case 'tool_running': { const c = V.callIndex?.get(ev.callId); if (c) { c.status = 'running'; c.sum.firstChild.replaceWith(statusIcon('running')); updateGroup(c.refs); } break; }
+    case 'tool_output': { const c = V.callIndex?.get(ev.callId); if (c) { if (!c.live) { c.live = h('pre', {}); c.resBox.append(h('div', { class: 'lbl' }, 'Keluaran langsung'), c.live); } c.live.textContent = (c.live.textContent + ev.delta).slice(-6000); } break; }
+    case 'tool_result': { const c = V.callIndex?.get(ev.callId); if (c) { fillResult(c, ev.status, ev.result); if (ev.result.files?.length) { if (c.name === 'present_files') V.runFiles.push(...ev.result.files); openFile(ev.result.files[0]); } } document.getElementById('ap-' + ev.callId)?.remove(); break; }
     case 'tasks': renderTasks(ev.tasks); break;
     case 'done': {
       setStatus(null); V.es?.close(); V.es = null; setBusy(false);
+      finalize();
       chatBus.emit({ type: 'done', error: ev.error || null, outcome: ev.outcome, fulls: Object.fromEntries([...V.refs].map(([k, r]) => [k, r.msg.content || ''])) });
       if (ev.error) V.list.append(h('div', { class: 'callout err' }, ev.error));
       else if (ev.outcome === 'max_steps') V.list.append(h('div', { class: 'callout warn' }, 'Berhenti: batas langkah tercapai. Tulis "lanjutkan" untuk meneruskan.'));
@@ -305,7 +626,7 @@ function showApproval(ev) {
       ev.danger || ev.name === 'run_command' ? null : h('button', { class: 'btn', onclick: () => answer('always') }, 'Selalu izinkan alat ini'),
       h('button', { class: 'btn danger', onclick: () => answer('deny') }, 'Tolak')));
   const host = V.callIndex?.get(ev.callId)?.el;
-  if (host) host.after(box); else (r?.root || V.list).append(box);
+  if (host) { host.after(box); host.closest('details.agroup')?.setAttribute('open', ''); } else (r?.root || V.list).append(box);
   scrollEnd();
 }
 
@@ -425,7 +746,7 @@ async function submit() {
     const shown = V.ta.value.trim();
     V.ta.value = ''; autosize(); const sentFiles = V.files; V.files = []; renderAttach();
     if (V.list.querySelector('.hero2')) V.list.replaceChildren();
-    V.list.append(h('div', { class: 'msg user' }, h('div', { class: 'bubble' }, text)));
+    V.list.append(userBubble(text, [], Date.now()));
     scrollEnd(true);
     if (!models.length) { // belum ada model → pasang dulu, perintah ini otomatis jalan setelahnya
       V.list.append(pendingBubble('').lastChild);

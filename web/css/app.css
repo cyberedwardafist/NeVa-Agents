@@ -114,11 +114,24 @@ button.chip:hover{border-color:var(--line2);background:var(--surface2)}
 .msg{margin:18px 0;position:relative}
 .msg.user{display:flex;justify-content:flex-end}
 .msg.user .bubble{background:var(--user);border-radius:16px 16px 4px 16px;padding:10px 15px;max-width:86%;white-space:pre-wrap;word-wrap:break-word}
+.msg.user .ubox{display:flex;flex-direction:column;align-items:flex-end;max-width:86%;min-width:0}
+.msg.user .ubox .bubble{max-width:100%}
+.uacts{display:flex;gap:2px;align-items:center;margin-top:4px;opacity:0;transition:.15s}
+.msg.user:hover .uacts,.uacts:focus-within,.msg.user.editing .uacts{opacity:1}
+@media (hover:none){.uacts{opacity:.8}}
+.uacts .rel{margin-right:8px}
+.vernav{display:inline-flex;align-items:center;gap:0;margin-right:10px}
+.vernav .ic-btn:disabled{opacity:.3;pointer-events:none}
+.msg.user.editing .ubox{width:86%;align-items:stretch}
+.uedit{width:100%;resize:none;background:var(--user);color:var(--text);border:1px solid var(--line2);border-radius:14px;padding:10px 14px;font:inherit;line-height:1.5;outline:none}
+.uedit:focus{border-color:var(--accent)}
+.uedit-row{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}
 .msg.user .bubble.pend{opacity:.75;border:1px dashed var(--line2)}
 .pend-note{font-size:12.5px;color:var(--muted);display:flex;gap:6px;align-items:center;justify-content:flex-end;margin-top:6px}
 .msg.ai .body{padding:2px 0}
 .msg .meta{font-size:12px;color:var(--faint);margin-top:6px;display:flex;gap:12px}
-.msg .acts{display:flex;gap:4px;margin-top:4px;opacity:0;transition:.15s}.msg:hover .acts{opacity:1}
+.msg .acts{display:flex;gap:2px;align-items:center;margin-top:6px;opacity:.7;transition:.15s;flex-wrap:wrap}.msg:hover .acts,.msg .acts:focus-within{opacity:1}
+.acts .ic-btn.on{color:var(--accent)}.acts .faint{margin-left:8px}
 .ic-btn{border:0;background:none;color:var(--muted);padding:5px;border-radius:7px;display:inline-flex}.ic-btn:hover{background:var(--bg2);color:var(--text)}
 .md>*:first-child{margin-top:0}.md>*:last-child{margin-bottom:0}
 .md p{margin:.6em 0}.md ul,.md ol{padding-left:1.4em;margin:.6em 0}.md li{margin:.2em 0}
@@ -362,3 +375,44 @@ a.btn.pri{color:var(--accent-ink)}
 .sf-what{font-weight:600}
 .sf-snip{margin:6px 0 0;padding:6px 9px;border-radius:8px;background:var(--bg2);font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
 .sf-why{margin-top:5px;color:var(--muted)}.sf-why b{color:var(--text)}
+
+/* kelompok alat & berkas yang diserahkan (gaya ringkas yang bisa dibuka) */
+.agroup{margin:6px 0 8px}
+.agroup>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13.5px;padding:3px 0}
+.agroup>summary::-webkit-details-marker{display:none}
+.agroup>summary:hover{color:var(--text)}
+.agroup .ag-i{display:grid;place-items:center;width:16px;height:16px;flex:none}
+.agroup .ag-i svg{width:15px;height:15px}
+.agroup .ag-t{font-weight:500;flex:none}
+.agroup .ag-d{color:var(--faint);font:12.5px var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.agroup>summary>.i:last-child,.think>summary>.i:last-child{width:14px;height:14px;flex:none;transition:transform .2s}
+.agroup[open]>summary>.i:last-child,.think[open]>summary>.i:last-child{transform:rotate(180deg)}
+.ag-list{border:1px solid var(--line);border-radius:12px;background:var(--surface);overflow:hidden;margin:6px 0}
+.ag-list .tool{border:0;border-radius:0;margin:0;background:transparent}
+.ag-list .tool+.tool,.ag-list .tool+.approve,.ag-list .approve+.tool{border-top:1px solid var(--line)}
+.ag-list .approve{margin:8px 10px}
+.shared-files{display:flex;flex-direction:column;gap:6px;margin:12px 0 2px;max-width:440px}
+.shared-files .filecard{margin-top:0}
+
+/* thumbnail gambar, pratinjau saat kursor di atas, dan layar penuh */
+.thumbs{display:flex;gap:4px;margin-left:auto;flex:none;align-items:center}
+.thumb{width:36px;height:26px;object-fit:cover;border-radius:6px;border:1px solid var(--line);cursor:zoom-in;background:var(--surface2);flex:none;transition:transform .12s,box-shadow .12s}
+.thumb:hover{transform:scale(1.08);box-shadow:0 2px 10px rgba(0,0,0,.18)}
+.tool>summary .thumbs{margin-left:6px}
+.filecard>.thumb{width:30px;height:30px}
+.thumb-pop{position:fixed;z-index:9000;border:1px solid var(--line);border-radius:13px;background:var(--surface);box-shadow:0 16px 44px rgba(0,0,0,.3);overflow:hidden;pointer-events:none;animation:updIn .12s ease both}
+.thumb-pop img{display:block;width:100%;max-height:320px;object-fit:contain;background:var(--surface2)}
+.thumb-pop .cap{padding:8px 12px;font-size:13px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lightbox{position:fixed;inset:0;z-index:9500;background:rgba(8,10,10,.9);display:grid;place-items:center;padding:56px 24px 64px;animation:updIn .15s ease both}
+.lightbox>img{max-width:94vw;max-height:calc(100vh - 130px);object-fit:contain;border-radius:10px;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+.lb-x{position:absolute;top:16px;right:18px;width:40px;height:40px;border-radius:50%;border:0;background:rgba(255,255,255,.1);color:#fff;display:grid;place-items:center;cursor:pointer}
+.lb-x:hover{background:rgba(255,255,255,.2)}
+.lb-x svg{width:20px;height:20px}
+.lb-cap{position:absolute;left:24px;bottom:20px;color:#e6efec;font-size:14px;max-width:80vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* narasi dan judul berpikir di dalam kelompok alat */
+.ag-list>*+*{border-top:1px solid var(--line)}
+.ag-list .narr{padding:9px 12px;font-size:13.5px;color:var(--muted)}
+.ag-list .narr .md>:first-child{margin-top:0}.ag-list .narr .md>:last-child{margin-bottom:0}
+.ag-list>.think{margin:0;padding:8px 12px}
+.ag-list>.think .tx{margin-bottom:2px}

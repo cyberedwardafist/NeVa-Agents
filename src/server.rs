@@ -866,6 +866,7 @@ async fn chat_get(State(st): State<AppState>, Path(id): Path<String>) -> Res {
         .filter(|r| r.state() != "finished")
         .map(|r| json!({ "state": r.state(), "seq": r.seq() }))
         .unwrap_or(Value::Null);
+    strip_vers(&mut c);
     Ok(Json(c))
 }
 
@@ -880,6 +881,7 @@ async fn chat_patch(State(st): State<AppState>, Path(id): Path<String>, body: By
     }
     store::save(&dir, &mut c)?;
     vault_sync(&st, &c);
+    strip_vers(&mut c);
     Ok(Json(c))
 }
 
@@ -906,18 +908,135 @@ async fn chat_run(State(st): State<AppState>, Path(id): Path<String>, body: Byte
     Ok(accepted(out))
 }
 
-async fn chat_retry(State(st): State<AppState>, Path(id): Path<String>, body: Bytes) -> ResR {
-    let dir = chats_dir(&st)?;
-    let mut c = store::get_chat(&dir, &id).ok_or_else(|| not_found("Tidak ada."))?;
-    if let Some(a) = c["messages"].as_array_mut() {
-        while a.last().map(|m| m["role"].as_str() != Some("user")).unwrap_or(false) {
-            a.pop();
+fn ensure_idle(st: &AppState, id: &str) -> Result<(), ApiError> {
+    if let Some(r) = st.runs.get(id) {
+        if r.state() != "finished" {
+            return Err(ApiError::bad("Percakapan ini sedang dijawab.").with_code("BUSY"));
         }
     }
-    store::save(&dir, &mut c)?;
+    Ok(())
+}
+
+// ---- versi pesan (cabang), seperti edit di Claude -------------------------------------------
+// Pesan pengguna di titik cabang menyimpan `vers: { all: [ujung0, ujung1, ...], i: aktif }`.
+// Tiap "ujung" adalah daftar pesan dari pesan pengguna itu sampai akhir percakapan.
+// Ujung aktif ada di `messages` (salinannya di `all[i]` baru disegarkan saat berpindah/bercabang).
+
+fn take_vers(m: &mut Value) -> (Vec<Value>, usize) {
+    match m.as_object_mut().and_then(|o| o.remove("vers")) {
+        Some(v) => (v["all"].as_array().cloned().unwrap_or_default(), v["i"].as_u64().unwrap_or(0) as usize),
+        None => (Vec::new(), 0),
+    }
+}
+
+/// Untuk layar: buang isi versi lama, sisakan `ver: { n, i }` pada pesan yang punya lebih dari satu versi.
+fn strip_vers(c: &mut Value) {
+    if let Some(a) = c["messages"].as_array_mut() {
+        for m in a.iter_mut() {
+            if let Some(v) = m.as_object_mut().and_then(|o| o.remove("vers")) {
+                let n = v["all"].as_array().map(|x| x.len()).unwrap_or(0);
+                if n > 1 {
+                    m["ver"] = json!({ "n": n, "i": v["i"].as_u64().unwrap_or(0) });
+                }
+            }
+        }
+    }
+}
+
+fn user_pos(c: &Value, mid: Option<&str>) -> Result<usize, ApiError> {
+    let a = c["messages"].as_array().ok_or_else(|| not_found("Tidak ada."))?;
+    let is_user = |m: &Value| m["role"].as_str() == Some("user");
+    let found = match mid {
+        Some(mid) => a.iter().position(|m| m["id"].as_str() == Some(mid) && is_user(m)),
+        None => a.iter().rposition(|m| is_user(m)),
+    };
+    found.ok_or_else(|| not_found("Pesan tidak ditemukan."))
+}
+
+/// Simpan ujung percakapan (dari pesan pengguna ke-`pos`) sebagai versi lama, lalu mulai versi baru
+/// berisi satu pesan pengguna: salinan pesan itu, atau `text` bila diedit.
+fn branch_at(c: &mut Value, pos: usize, text: Option<&str>) -> Result<(), ApiError> {
+    let a = c["messages"].as_array_mut().ok_or_else(|| not_found("Tidak ada."))?;
+    if pos >= a.len() {
+        return Err(not_found("Pesan tidak ditemukan."));
+    }
+    let mut tail: Vec<Value> = a.split_off(pos);
+    let (mut all, idx) = take_vers(&mut tail[0]);
+    if all.len() <= idx {
+        all.resize(idx + 1, Value::Null);
+    }
+    let mut nm = tail[0].clone();
+    all[idx] = Value::Array(tail);
+    nm["id"] = json!(store::uid("m_"));
+    nm["ts"] = json!(store::now_ms());
+    if let Some(t) = text {
+        nm["content"] = json!(t);
+        if let Some(o) = nm.as_object_mut() {
+            o.remove("images");
+        }
+    }
+    all.push(Value::Array(vec![nm.clone()]));
+    nm["vers"] = json!({ "all": all.clone(), "i": all.len() - 1 });
+    a.push(nm);
+    Ok(())
+}
+
+/// Ulangi jawaban. Tanpa `messageId`: dari pesan pengguna terakhir. Jawaban lama tetap tersimpan sebagai versi sebelumnya.
+async fn chat_retry(State(st): State<AppState>, Path(id): Path<String>, body: Bytes) -> ResR {
+    let dir = chats_dir(&st)?;
+    ensure_idle(&st, &id)?;
+    let mut c = store::get_chat(&dir, &id).ok_or_else(|| not_found("Tidak ada."))?;
     let b = parse(&body);
+    let pos = user_pos(&c, b["messageId"].as_str())?;
+    branch_at(&mut c, pos, None)?;
+    store::save(&dir, &mut c)?;
     let out = runs::start_run(&st, &id, runs::StartArgs { model_id: opt_str(&b["modelId"]), ..Default::default() })?;
     Ok(accepted(out))
+}
+
+/// Edit pesan pengguna: versi lama (beserta jawabannya) disimpan, teks baru dijalankan sebagai versi baru.
+async fn chat_edit(State(st): State<AppState>, Path(id): Path<String>, body: Bytes) -> ResR {
+    let dir = chats_dir(&st)?;
+    ensure_idle(&st, &id)?;
+    let b = parse(&body);
+    let text = b["text"].as_str().unwrap_or("").trim().to_string();
+    if text.is_empty() {
+        return Err(ApiError::bad("Pesan tidak boleh kosong."));
+    }
+    let mut c = store::get_chat(&dir, &id).ok_or_else(|| not_found("Tidak ada."))?;
+    let pos = user_pos(&c, Some(b["messageId"].as_str().unwrap_or("")))?;
+    branch_at(&mut c, pos, Some(&text))?;
+    store::save(&dir, &mut c)?;
+    let out = runs::start_run(&st, &id, runs::StartArgs { model_id: opt_str(&b["modelId"]), ..Default::default() })?;
+    Ok(accepted(out))
+}
+
+/// Pindah ke versi lain dari sebuah pesan pengguna: { messageId, to }.
+async fn chat_version(State(st): State<AppState>, Path(id): Path<String>, body: Bytes) -> Res {
+    let dir = chats_dir(&st)?;
+    ensure_idle(&st, &id)?;
+    let mut c = store::get_chat(&dir, &id).ok_or_else(|| not_found("Tidak ada."))?;
+    let b = parse(&body);
+    let pos = user_pos(&c, Some(b["messageId"].as_str().unwrap_or("")))?;
+    let to = b["to"].as_u64().unwrap_or(u64::MAX) as usize;
+    let a = c["messages"].as_array_mut().ok_or_else(|| not_found("Tidak ada."))?;
+    let mut tail: Vec<Value> = a.split_off(pos);
+    let (mut all, idx) = take_vers(&mut tail[0]);
+    if to >= all.len() || all.len() < 2 {
+        return Err(ApiError::bad("Versi tidak ada."));
+    }
+    if idx < all.len() {
+        all[idx] = Value::Array(tail);
+    }
+    let mut next: Vec<Value> = all[to].as_array().cloned().unwrap_or_default();
+    if next.is_empty() {
+        return Err(ApiError::bad("Versi tidak ada."));
+    }
+    next[0]["vers"] = json!({ "all": all, "i": to });
+    a.extend(next);
+    store::save(&dir, &mut c)?;
+    strip_vers(&mut c);
+    Ok(Json(c))
 }
 
 async fn chat_stop(State(st): State<AppState>, Path(id): Path<String>) -> Res {
@@ -1562,6 +1681,8 @@ pub async fn start() -> io::Result<Running> {
         .route("/api/chats/:id", get(chat_get).patch(chat_patch).delete(chat_delete))
         .route("/api/chats/:id/run", post(chat_run))
         .route("/api/chats/:id/retry", post(chat_retry))
+        .route("/api/chats/:id/edit", post(chat_edit))
+        .route("/api/chats/:id/version", post(chat_version))
         .route("/api/chats/:id/stop", post(chat_stop))
         .route("/api/chats/:id/approve", post(chat_approve))
         .route("/api/chats/:id/events", get(chat_events))

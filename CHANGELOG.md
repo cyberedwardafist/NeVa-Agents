@@ -1,5 +1,11 @@
 # Changelog
 
+## Belum dirilis
+- **Tema latar**: tombol palet di pojok kanan atas membuka panel di sisi kanan berisi pilihan latar bergambar: *Bawaan*, *Ubur-ubur pixel* (laut dalam 8-bit), *Cyberpunk* (kota neon, matahari, hujan) dan *Alam* (bukit, pinus, awan). Gambar dibuat sebagai SVG di `js/scenes.js` (tanpa berkas gambar, tetap jalan offline); warna panel dan aksen ikut berganti. Ada saklar "Animasi latar" dan mengikuti pengaturan *reduced motion* sistem. Pilihan disimpan di peramban (`neva.scene`). File baru: `web/js/scenes.js`, `web/css/scenes.css`.
+- Pesan pengguna punya baris aksi di bawahnya (muncul saat kursor diarahkan; selalu terlihat di layar sentuh): penanda versi ‹ 1/2 ›, waktu relatif ("2 menit lalu", menyegar sendiri), **Kirim ulang**, **Edit** (pesan jadi kotak teks; Enter kirim, Esc batal) dan **Salin**.
+- Edit dan kirim ulang (termasuk tombol Ulangi di jawaban asisten) tidak lagi menghapus yang lama: pesan beserta jawabannya disimpan sebagai versi sebelumnya dan bisa dibuka lewat ‹ ›. Pesan yang diedit tidak membawa gambar lampirannya.
+- Endpoint: `POST /api/chats/:id/retry` menerima `messageId` opsional; baru `POST /api/chats/:id/edit` ({ messageId, text, modelId }) dan `POST /api/chats/:id/version` ({ messageId, to }). Semuanya ditolak (BUSY) selama percakapan masih dijawab. Isi versi lama disimpan di `vers` pada pesan pengguna dan tidak dikirim ke layar (hanya `ver: { n, i }`).
+
 ## 2.1.6
 - Melepas model llama.cpp (berkas GGUF terkelola NeVa) tidak lagi menghapus berkasnya: GGUF dipindah ke folder khusus `_dilepas/<nama-model>/` di dalam folder model, jadi hilang dari daftar NeVa tetapi tetap bisa diurus manual. Kartu proses menampilkan "Lepas" + langkah "Memindahkan berkas ke folder khusus" dan lokasi barunya. Model Ollama/API dan model "dipakai di tempat" tetap seperti sebelumnya.
 - Pengaturan punya tab **Pembaruan**: menampilkan versi terpasang, tombol "Periksa pembaruan" (versi terbaru, ukuran, catatan rilis), dan tombol pasang.

@@ -10,6 +10,7 @@ import { mountNeuron } from './neuron.js';
 import { runSetup } from './setup.js';
 import { applyLook, toggleTheme, isDark } from './look.js';
 import { toggleSidebar } from './sidebar.js';
+import './scenes.js';
 applyLook();
 
 const main = document.getElementById('main');
