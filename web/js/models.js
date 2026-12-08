@@ -270,23 +270,30 @@ export function mountModels(main, sub = 'terpasang') {
 }
 
 // ===== Halaman 1: Terpasang =====
+// Susunan bento: [model aktif] + [tiga petak mesin = filter], lalu grid kartu model, lalu petak penyimpanan.
 let fltRt = 'semua'; let fltQ = '';
+const run = (fn) => (ev) => { const b = ev.currentTarget; b.disabled = true; Promise.resolve(fn()).catch((x) => toast(x.message, 'err')).finally(() => { b.disabled = false; }); };
+const tbtn = (label, ic, fn, cls = '') => h('button', { class: `btn sm ${cls}`, onclick: run(fn) }, icon(ic), label);
+const ibtn = (label, ic, fn, cls = '') => h('button', { class: `btn sm ico ${cls}`, title: label, 'aria-label': label, onclick: run(fn) }, icon(ic));
+
 function installedView(box) {
-  const listBox = h('div');
-  const bar = h('div', { class: 'mdl-bar' });
-  box.replaceChildren(bar, listBox);
+  const top = h('div', { class: 'mx-top' }); const bar = h('div', { class: 'mx-bar' }); const listBox = h('div'); const store = h('div');
+  box.replaceChildren(top, bar, listBox, store);
 
-  const drawBar = () => {
-    const ms = S.state.models; const n = (k) => ms.filter((m) => rtOf(m).key === k).length;
-    const pill = (k, label, ic, c) => h('button', { class: fltRt === k ? 'on' : '', onclick: () => { fltRt = k; draw(); } }, ic ? icon(ic) : null, label, h('em', {}, c));
-    const q = h('input', { class: 'inp', placeholder: 'Cari model', value: fltQ, 'aria-label': 'Cari model', oninput: (e) => { fltQ = e.target.value; drawList(); } });
-    bar.replaceChildren(
-      h('div', { class: 'seg flt' }, pill('semua', 'Semua', null, ms.length), pill('llama.cpp', 'llama.cpp', 'cpp', n('llama.cpp')), pill('ollama', 'Ollama', 'ollama', n('ollama')), pill('api', 'API', 'api', n('api'))),
-      h('div', { class: 'mdl-search' }, icon('search'), q),
-      h('div', { class: 'grow' }),
-      h('button', { class: 'btn', onclick: () => { location.hash = '#/model/tambah'; } }, icon('plus'), 'Tambah model'));
+  const drawTop = () => {
+    const ms = S.state.models; const active = S.state.settings.activeModel;
+    top.replaceChildren(heroTile(ms.find((m) => m.id === active), ms.length), runtimeTiles(ms));
   };
-
+  const drawBar = () => {
+    const ms = S.state.models; const shownN = fltRt === 'semua' ? ms.length : ms.filter((m) => rtOf(m).key === fltRt).length;
+    const q = h('input', { class: 'inp', placeholder: 'Cari nama, repo, atau kuantisasi', value: fltQ, 'aria-label': 'Cari model', oninput: (e) => { fltQ = e.target.value; drawList(); } });
+    bar.replaceChildren(
+      h('div', { class: 'mx-title' }, h('h2', {}, fltRt === 'semua' ? 'Semua model' : `Model ${RT[fltRt].name}`), h('span', { class: 'cnt' }, shownN),
+        fltRt !== 'semua' ? h('button', { class: 'mx-clear', onclick: () => { fltRt = 'semua'; draw(); } }, icon('x'), 'Tampilkan semua') : null),
+      h('div', { class: 'grow' }),
+      h('div', { class: 'mdl-search' }, icon('search'), q),
+      h('button', { class: 'btn pri', onclick: () => { location.hash = '#/model/tambah'; } }, icon('plus'), 'Tambah model'));
+  };
   const drawList = () => {
     const ms = S.state.models; const active = S.state.settings.activeModel; const q = fltQ.trim().toLowerCase();
     if (!ms.length) {
@@ -298,93 +305,112 @@ function installedView(box) {
       return;
     }
     const hit = (m) => !q || [m.name, m.repo, m.quant, m.apiName].filter(Boolean).some((s) => String(s).toLowerCase().includes(q));
-    const groups = RT_ORDER.map((k) => RT[k]).filter((rt) => fltRt === 'semua' || fltRt === rt.key);
-    listBox.replaceChildren(...groups.map((rt) => group(rt, ms.filter((m) => rtOf(m).key === rt.key), ms.filter((m) => rtOf(m).key === rt.key && hit(m)), active, !!q)));
+    const shown = ms.filter((m) => (fltRt === 'semua' || rtOf(m).key === fltRt) && hit(m))
+      .sort((a, b) => (b.id === active) - (a.id === active) || (b.loaded === true) - (a.loaded === true));
+    if (!shown.length) {
+      listBox.replaceChildren(h('div', { class: 'rt-empty' }, fltRt !== 'semua' && !q ? [sign(RT[fltRt], 'sm'), h('div', { class: 'grow' }, `Belum ada model ${RT[fltRt].name}.`),
+        h('button', { class: 'btn sm', onclick: () => { wantVia = fltRt; location.hash = '#/model/tambah'; } }, icon('plus'), 'Tambah model')] : 'Tidak ada model yang cocok dengan pencarianmu.'));
+      return;
+    }
+    listBox.replaceChildren(h('div', { class: 'mx-grid' }, shown.map((m) => modelCard(m, active))));
   };
-  const draw = () => { drawBar(); drawList(); };
+  const drawStore = () => {
+    const rows = [];
+    if (fltRt === 'semua' || fltRt === 'llama.cpp') rows.push(folderRow(RT['llama.cpp'], 'Folder model', S.state.modelsDir, 'models'));
+    if (fltRt === 'semua' || fltRt === 'ollama') rows.push(folderRow(RT.ollama, 'Folder GGUF hasil unduhan (boleh dihapus/dibiarkan)', S.state.ollamaDir, 'ollamaGguf'));
+    store.replaceChildren(rows.length ? h('section', { class: 'mx-store' }, h('h3', {}, icon('folder'), 'Penyimpanan'), ...rows) : '');
+  };
+  const draw = () => { drawTop(); drawBar(); drawList(); drawStore(); };
   draw();
   return { draw };
 }
 
-function group(rt, all, shown, active, searching) {
-  const e = S.state.engine; const set = S.state.settings;
-  const isCpp = rt.key === 'llama.cpp'; const isApi = rt.key === 'api';
-  const st = { idle: 'Siaga', loading: 'Memuat…', ready: 'Siap', error: 'Galat' }[e.state] || e.state;
-  const ollamaName = S.state.models.find((m) => m.id === e.ollamaModelId)?.name;
-  const llamaName = S.state.models.find((m) => m.id === e.modelId)?.name || e.modelId;
-  const actNow = S.state.models.find((m) => m.id === active);
-  const inUse = (actNow?.via || 'llama.cpp') === rt.key;
-
-  const acts = isApi ? [h('span', { class: 'tag' }, 'tidak memakai memori komputer')]
-    : isCpp
-      ? [h('span', { class: `tag ${e.state === 'ready' ? 'ok' : ''}` }, `Mesin: ${e.binary ? st : 'belum terpasang'}`),
-        btn(e.binary ? 'Perbarui mesin' : 'Pasang mesin', 'download', () => post('/api/engine/install').then(() => toast('Mengunduh mesin…', 'ok'))),
-        e.state === 'ready' ? btn('Bongkar dari memori', 'x', () => post('/api/engine/unload').then(refresh)) : null]
-      : [h('span', { class: 'tag mono' }, set.engine.ollamaUrl),
-        ollamaName ? btn('Bongkar dari memori', 'x', () => post('/api/engine/unload').then(refresh)) : null];
-  const sub = isApi ? rt.sub
-    : isCpp
-      ? `${rt.sub}${e.binary ? '' : ' · mesin akan diunduh saat memasang model'}${llamaName && e.state === 'ready' ? ` · dimuat: ${llamaName}` : ''}${e.nvidia ? ' · GPU NVIDIA terdeteksi' : ''}`
-      : `${rt.sub}${ollamaName ? ` · dimuat: ${ollamaName}` : ''}`;
-
-  const head = h('div', { class: 'rt-head' }, sign(rt, 'lg'),
-    h('div', { class: 'rt-t' }, h('h3', {}, rt.name, h('span', { class: 'cnt' }, all.length), inUse ? h('span', { class: 'badge' }, 'dipakai model aktif') : null), h('div', { class: 'sub' }, sub)),
-    h('div', { class: 'rt-act' }, acts));
-
-  let content;
-  if (!all.length) {
-    content = h('div', { class: 'rt-empty' }, sign(rt, 'sm'), h('div', { class: 'grow' }, `Belum ada model ${rt.name}.`),
-      h('button', { class: 'btn sm', onclick: () => { wantVia = rt.key; location.hash = '#/model/tambah'; } }, icon('plus'), 'Tambah model'));
-  } else if (!shown.length) {
-    content = h('div', { class: 'rt-empty' }, 'Tidak ada model yang cocok dengan pencarianmu.');
-  } else {
-    content = h('div', { class: 'rt-list' }, shown.map((m) => modelRow(m, rt, active)),
-      isApi ? null : h('div', { class: 'rt-foot' }, icon('folder'), h('span', {}, isCpp ? 'Folder model:' : 'Folder GGUF hasil unduhan (boleh dihapus/dibiarkan):'), h('code', { class: 'mono' }, (isCpp ? S.state.modelsDir : S.state.ollamaDir) || ''), h('div', { class: 'grow' }),
-        btn('Ubah lokasi…', 'folder', () => changeLocation(isCpp ? 'models' : 'ollamaGguf')),
-        btn('Buka folder', 'folder', () => post('/api/open-models-dir', isCpp ? {} : { which: 'ollama' }))));
-  }
-  return h('section', { class: `rt ${rt.cls}` }, head, content);
+function folderRow(rt, label, path, which) {
+  return h('div', { class: 'mx-folder' }, sign(rt, 'sm'),
+    h('div', { class: 'mx-fp' }, h('span', { class: 'k' }, `${rt.name} · ${label}`), h('code', { class: 'mono' }, path || '—')),
+    tbtn('Ubah lokasi…', 'folder', () => changeLocation(which)),
+    tbtn('Buka folder', 'folder', () => post('/api/open-models-dir', which === 'models' ? {} : { which: 'ollama' })));
 }
 
-function modelRow(m, rt, active) {
-  const isActive = m.id === active;
-  const isApi = m.via === 'api';
-  const tags = [
-    isApi && m.apiHost ? h('span', { class: 'tag via' }, icon('globe'), m.apiHost) : null,
-    isApi ? h('span', { class: `tag ${m.hasKey ? 'ok' : ''}` }, m.hasKey ? 'kunci tersimpan' : 'tanpa kunci') : null,
-    isApi && m.apiName && m.apiName !== m.name ? h('span', { class: 'tag mono' }, m.apiName) : null,
-    m.quant ? h('span', { class: 'tag' }, m.quant) : null,
-    m.size ? h('span', { class: 'tag' }, bytes(m.size)) : null,
-    h('span', { class: 'tag' }, `konteks ${m.ctx.toLocaleString('id-ID')}`),
-    m.linked ? h('span', { class: 'tag' }, 'di lokasi asli') : null,
-    m.inOllama ? h('span', { class: 'tag ok' }, 'sudah di Ollama') : null,
-    m.missing ? h('span', { class: 'tag bad' }, 'berkas tidak ditemukan') : null,
-  ];
-  const sub = m.missing ? 'Berkas dipindah, dihapus, atau hardisk belum tersambung.' : isApi ? '' : m.repo || (m.apiName && m.apiName !== m.name ? m.apiName : '');
-  const ico = (label, ic, fn, extra = '') => h('button', { class: `btn sm ico ${extra}`, title: label, 'aria-label': label, onclick: (ev) => { const b = ev.currentTarget; b.disabled = true; Promise.resolve(fn()).catch((x) => toast(x.message, 'err')).finally(() => { b.disabled = false; }); } }, icon(ic));
-  return h('div', { class: `mrow ${isActive ? 'act' : ''} ${m.missing ? 'miss' : ''}` }, sign(rt),
-    h('div', { class: 'mi' },
-      h('div', { class: 'mn' }, h('span', { class: 'nm', title: m.name }, m.name), isActive ? h('span', { class: 'badge' }, 'Aktif') : null, m.loaded ? h('span', { class: 'tag ok' }, 'di memori') : null),
-      h('div', { class: 'mf' }, tags),
-      sub ? h('div', { class: `msub ${m.missing ? 'bad' : ''}` }, sub) : null),
-    h('div', { class: 'ma' },
-      m.missing ? btn('Cari berkas…', 'folder', () => pickPath('', async (p) => { try { await post(`/api/models/${m.id}/relink`, { path: p }); toast('Lokasi baru tersimpan', 'ok'); await refresh(); } catch (e) { toast(e.message, 'err'); } }), true) : null,
-      !isActive ? btn('Jadikan aktif', 'check', async () => { await put('/api/settings', { activeModel: m.id }); await refresh(); }, true) : null,
-      isApi ? btn('Uji koneksi', 'bolt', async () => { const r = await postGuarded(`/api/models/${m.id}/test`); if (!r) return; toast(r.note || `Terhubung ke ${r.host}${r.listed === false ? ' — nama model tidak ada di daftar server' : ''}`, r.listed === false ? undefined : 'ok'); })
-      : !m.loaded ? (m.missing ? null : btn('Muat', 'bolt', async () => { toast(`Memuat ${m.name}…`); await post(`/api/models/${m.id}/load`); toast(`${m.name} siap`, 'ok'); await refresh(); })) : btn('Bongkar', 'x', async () => { await post('/api/engine/unload'); await refresh(); }),
-      m.source === 'local' || isApi ? ico('Atur', 'gear', () => editModel(m)) : null,
-      ico('Hapus', 'trash', async () => {
+// Kartu besar: model yang sedang dipakai agen.
+function heroTile(m, total) {
+  if (!m) {
+    return h('section', { class: 'mx-hero none' }, h('span', { class: 'eyebrow' }, 'Model aktif'),
+      h('h2', {}, total ? 'Belum ada model yang dipilih' : 'Belum ada model'),
+      h('p', {}, total ? 'Pilih satu dari daftar di bawah lewat tombol “Jadikan aktif”, supaya agen tahu harus bicara lewat model yang mana.' : 'Tambahkan model pertamamu untuk mulai memakai NeVa.'),
+      total ? null : h('div', {}, h('button', { class: 'btn pri', onclick: () => { location.hash = '#/model/tambah'; } }, icon('plus'), 'Tambah model')));
+  }
+  const rt = rtOf(m); const isApi = m.via === 'api';
+  const spec = (k, v) => h('div', { class: 'spec' }, h('span', { class: 'k' }, k), h('b', {}, v));
+  const specs = isApi ? [spec('Server', m.apiHost || '—'), spec('Kunci', m.hasKey ? 'Tersimpan' : 'Tanpa kunci'), spec('Konteks', m.ctx.toLocaleString('id-ID'))]
+    : [spec('Kuantisasi', m.quant || '—'), spec('Ukuran', m.size ? bytes(m.size) : '—'), spec('Konteks', m.ctx.toLocaleString('id-ID'))];
+  const state = m.missing ? ['bad', 'Berkas tidak ditemukan'] : isApi ? ['ok', 'Lewat jaringan'] : m.loaded ? ['ok', 'Sudah di memori'] : ['idle', 'Belum dimuat ke memori'];
+  return h('section', { class: `mx-hero ${rt.cls}` },
+    h('div', { class: 'hero-head' }, sign(rt, 'lg'), h('div', { class: 'grow' }, h('span', { class: 'eyebrow' }, `Model aktif · ${rt.name}`), h('h2', { title: m.name }, m.name)),
+      h('span', { class: `live ${state[0]}` }, h('i'), state[1])),
+    h('div', { class: 'specs' }, specs),
+    h('div', { class: 'hero-act' },
+      isApi ? tbtn('Uji koneksi', 'bolt', async () => { const r = await postGuarded(`/api/models/${m.id}/test`); if (!r) return; toast(r.note || `Terhubung ke ${r.host}${r.listed === false ? ' — nama model tidak ada di daftar server' : ''}`, r.listed === false ? undefined : 'ok'); }, 'pri')
+        : m.missing ? null
+        : m.loaded ? tbtn('Bongkar dari memori', 'x', async () => { await post('/api/engine/unload'); await refresh(); })
+        : tbtn('Muat sekarang', 'bolt', async () => { toast(`Memuat ${m.name}…`); await post(`/api/models/${m.id}/load`); toast(`${m.name} siap`, 'ok'); await refresh(); }, 'pri'),
+      m.source === 'local' || isApi ? tbtn('Atur', 'gear', () => editModel(m)) : null));
+}
+
+// Tiga petak mesin: status singkat + tindakan mesin; klik petak = saring daftar.
+function runtimeTiles(ms) {
+  const e = S.state.engine; const set = S.state.settings;
+  const st = { idle: 'Siaga', loading: 'Memuat…', ready: 'Siap', error: 'Galat' }[e.state] || e.state;
+  const ollamaName = ms.find((m) => m.id === e.ollamaModelId)?.name;
+  const llamaName = ms.find((m) => m.id === e.modelId)?.name || e.modelId;
+  const actNow = ms.find((m) => m.id === set.activeModel); const inUse = (k) => (actNow ? (actNow.via || 'llama.cpp') === k : false);
+  const n = (k) => ms.filter((m) => rtOf(m).key === k).length;
+  const info = {
+    'llama.cpp': [e.binary ? `Mesin ${st.toLowerCase()}${e.state === 'ready' && llamaName ? ` · ${llamaName}` : ''}${e.nvidia ? ' · GPU NVIDIA' : ''}` : 'Mesin belum terpasang',
+      [tbtn(e.binary ? 'Perbarui mesin' : 'Pasang mesin', 'download', () => post('/api/engine/install').then(() => toast('Mengunduh mesin…', 'ok'))),
+        e.state === 'ready' ? ibtn('Bongkar dari memori', 'x', () => post('/api/engine/unload').then(refresh)) : null]],
+    ollama: [ollamaName ? `Dimuat: ${ollamaName}` : 'Dikelola oleh Ollama', [h('code', { class: 'mono url' }, set.engine.ollamaUrl), ollamaName ? ibtn('Bongkar dari memori', 'x', () => post('/api/engine/unload').then(refresh)) : null]],
+    api: ['Server lain, tanpa memori komputer', []],
+  };
+  return h('div', { class: 'mx-rts' }, RT_ORDER.map((k) => {
+    const rt = RT[k]; const on = fltRt === k;
+    return h('div', { class: `mx-rt ${rt.cls} ${on ? 'on' : ''}` },
+      h('button', { class: 'mx-rt-main', 'aria-pressed': on, title: on ? 'Tampilkan semua' : `Hanya tampilkan ${rt.name}`, onclick: () => { fltRt = on ? 'semua' : k; emit('state'); } },
+        sign(rt), h('div', { class: 'tx' }, h('b', {}, rt.name, h('span', { class: 'cnt' }, n(k)), inUse(k) ? h('span', { class: 'badge' }, 'dipakai') : null), h('span', { class: 'sub' }, info[k][0]))),
+      h('div', { class: 'mx-rt-act' }, info[k][1]));
+  }));
+}
+
+function modelCard(m, active) {
+  const isActive = m.id === active; const isApi = m.via === 'api'; const rt = rtOf(m);
+  const sub = m.missing ? 'Berkas dipindah, dihapus, atau hardisk belum tersambung.' : isApi ? (m.apiName && m.apiName !== m.name ? m.apiName : '') : m.repo || (m.apiName && m.apiName !== m.name ? m.apiName : '');
+  const spec = (k, v) => h('div', { class: 'spec' }, h('span', { class: 'k' }, k), h('b', {}, v));
+  const specs = isApi ? [spec('Server', m.apiHost || '—'), spec('Kunci', m.hasKey ? 'Tersimpan' : 'Tanpa kunci'), spec('Konteks', m.ctx.toLocaleString('id-ID'))]
+    : [spec('Kuantisasi', m.quant || '—'), spec('Ukuran', m.size ? bytes(m.size) : '—'), spec('Konteks', m.ctx.toLocaleString('id-ID'))];
+  const flags = [m.loaded ? h('span', { class: 'tag ok' }, 'di memori') : null, m.linked ? h('span', { class: 'tag' }, 'di lokasi asli') : null,
+    m.inOllama ? h('span', { class: 'tag ok' }, 'sudah di Ollama') : null, m.missing ? h('span', { class: 'tag bad' }, 'berkas tidak ditemukan') : null];
+  return h('article', { class: `mcard ${rt.cls} ${isActive ? 'act' : ''} ${m.missing ? 'miss' : ''}` },
+    h('div', { class: 'mc-head' }, sign(rt), h('div', { class: 'mc-t' }, h('div', { class: 'nm', title: m.name }, m.name), sub ? h('div', { class: `msub ${m.missing ? 'bad' : ''}`, title: sub }, sub) : null),
+      isActive ? h('span', { class: 'badge solid' }, 'Aktif') : null),
+    h('div', { class: 'specs' }, specs),
+    flags.some(Boolean) ? h('div', { class: 'mf' }, flags) : null,
+    h('div', { class: 'mc-act' },
+      m.missing ? tbtn('Cari berkas…', 'folder', () => pickPath('', async (p) => { try { await post(`/api/models/${m.id}/relink`, { path: p }); toast('Lokasi baru tersimpan', 'ok'); await refresh(); } catch (e) { toast(e.message, 'err'); } }), 'pri') : null,
+      !isActive ? tbtn('Jadikan aktif', 'check', async () => { await put('/api/settings', { activeModel: m.id }); await refresh(); }, 'pri') : null,
+      isApi ? tbtn('Uji koneksi', 'bolt', async () => { const r = await postGuarded(`/api/models/${m.id}/test`); if (!r) return; toast(r.note || `Terhubung ke ${r.host}${r.listed === false ? ' — nama model tidak ada di daftar server' : ''}`, r.listed === false ? undefined : 'ok'); })
+        : !m.loaded ? (m.missing ? null : tbtn('Muat', 'bolt', async () => { toast(`Memuat ${m.name}…`); await post(`/api/models/${m.id}/load`); toast(`${m.name} siap`, 'ok'); await refresh(); })) : tbtn('Bongkar', 'x', async () => { await post('/api/engine/unload'); await refresh(); }),
+      h('div', { class: 'grow' }),
+      m.source === 'local' || isApi ? ibtn('Atur', 'gear', () => editModel(m)) : null,
+      ibtn('Hapus', 'trash', async () => {
         const rel = !m.linked && m.source === 'local' && m.via === 'llama.cpp';
         const why = m.linked ? 'Hanya dihapus dari daftar NeVa — berkas aslimu di hardisk tidak disentuh.'
           : rel ? 'Model dilepas dari NeVa. Berkas GGUF-nya tidak dihapus — dipindah ke folder khusus (_dilepas) di folder model, jadi tidak tampil di aplikasi dan tidak berdampak apa pun. Kamu bisa mengurusnya manual di sana.'
           : m.source === 'local' ? 'Berkas model akan dihapus dari disk.' : 'Hanya dihapus dari daftar NeVa.';
         if (!await confirmBox(`${rel ? 'Lepas' : 'Hapus'} ${m.name}?`, `${why} Prosesnya tampil di halaman Tambah & unduhan.`, rel ? 'Lepas' : 'Hapus', !rel)) return;
-        try {
-          const job = await post(`/api/models/${m.id}/uninstall`);
-          if (!S.state.jobs.some((x) => x.id === job.id)) S.state.jobs.unshift(job);
-          emit('state');
-          location.hash = '#/model/tambah';
-        } catch (e) { toast(e.message, 'err'); }
+        const job = await post(`/api/models/${m.id}/uninstall`);
+        if (!S.state.jobs.some((x) => x.id === job.id)) S.state.jobs.unshift(job);
+        emit('state');
+        location.hash = '#/model/tambah';
       }, 'danger')));
 }
 
