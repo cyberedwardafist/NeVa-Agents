@@ -893,7 +893,7 @@ async fn run_install(app: &AppState, inst: &Arc<Mutex<Inst>>, mut cancel: watch:
         done_i(inst, "torch");
 
         begin_i(inst, cur, "paket");
-        let (a, cb) = pip("paket", ["f5-tts", "faster-whisper", "huggingface_hub", "soundfile"].iter().map(|s| s.to_string()).collect(), inst.clone());
+        let (a, cb) = pip("paket", ["f5-tts", "faster-whisper", "huggingface_hub", "soundfile", "audioop-lts; python_version >= \"3.13\""].iter().map(|s| s.to_string()).collect(), inst.clone());
         exec(&vpy_s, &a, &env, cb, &mut cancel).await?;
         done_i(inst, "paket");
 

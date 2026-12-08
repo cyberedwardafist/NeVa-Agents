@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.1.9
+- **Suara F5-TTS (Windows)**: "Membuat contoh suara" gagal dengan galat `Could not load libtorchcodec` karena torchaudio terbaru memuat audio lewat torchcodec yang butuh DLL FFmpeg. Sidecar kini mengganti `torchaudio.load/save` dengan `soundfile`, jadi FFmpeg tidak diperlukan lagi. Python 3.13 kini ikut memasang `audioop-lts` (dibutuhkan pydub).
+
 ## 2.1.8
 - **Tema latar**: tombol palet kini polos dan sejajar dengan tombol hapus; pilihan tema berjejer dua dengan panel yang lebih ringkas.
 - **Model suara F5-TTS**: repo `Wikidepia/IndoF5` tidak bisa diakses lagi, diganti `Eempostor/F5-TTS-INDO-FINETUNE-V2` (lisensi CC-BY-NC, non-komersial), dengan cadangan `VesperGrovemane/f5_indo`. Model di cache dipakai lebih dulu, pesan galat unduhan diperjelas.
