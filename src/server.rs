@@ -395,6 +395,11 @@ async fn put_settings(State(st): State<AppState>, body: Bytes) -> Res {
             return Err(ApiError::bad("Mode izin tidak valid."));
         }
     }
+    if let Some(m) = patch.get("skillMode") {
+        if !matches!(m.as_str(), Some("otomatis" | "tanya")) {
+            return Err(ApiError::bad("Mode skill tidak valid."));
+        }
+    }
     let saved = st.store.save_settings(&patch)?;
     Ok(Json(mask_settings(&saved)))
 }
@@ -903,9 +908,13 @@ async fn chat_run(State(st): State<AppState>, Path(id): Path<String>, body: Byte
     let out = runs::start_run(
         &st,
         &id,
-        runs::StartArgs { text: opt_str(&b["text"]), model_id: opt_str(&b["modelId"]), cwd: opt_str(&b["cwd"]), mode: opt_str(&b["mode"]) },
+        runs::StartArgs { text: opt_str(&b["text"]), model_id: opt_str(&b["modelId"]), cwd: opt_str(&b["cwd"]), mode: opt_str(&b["mode"]), skills: str_list(&b["skills"]) },
     )?;
     Ok(accepted(out))
+}
+
+fn str_list(v: &Value) -> Option<Vec<String>> {
+    v.as_array().map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
 }
 
 fn ensure_idle(st: &AppState, id: &str) -> Result<(), ApiError> {

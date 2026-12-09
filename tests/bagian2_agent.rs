@@ -444,3 +444,157 @@ async fn tool_mcp_minta_persetujuan_dengan_alasan_mcp() {
     assert_eq!(ap["reason"], "Alat dari server MCP");
     assert_eq!(tool_calls(&app, &id).await[0]["status"], "denied");
 }
+
+// ---------------------------------------------------------------- skill: menu "/" dan kartu pilih skill
+
+/// Skill lokal `skills/lokal/<nama>/SKILL.md`.
+fn seed_skill(app: &App, name: &str, desc: &str, body: &str) {
+    let sk = app.home.join("skills").join("lokal").join(name);
+    std::fs::create_dir_all(&sk).unwrap();
+    std::fs::write(sk.join("SKILL.md"), format!("---\nname: {name}\ndescription: {desc}\n---\n{body}\n")).unwrap();
+}
+
+/// Seperti `run_chat`, tapi bisa menyematkan skill (`skills`) dan menjawab kartu pilih skill lewat `pick`.
+async fn run_chat_sk(app: &App, text: &str, skills: &[&str], pick: &dyn Fn(&Value) -> String) -> (String, Vec<Value>) {
+    let (_, chat) = app.api("POST", "/api/chats", Some(json!({ "modelId": "fake" }))).await;
+    let id = chat["id"].as_str().unwrap().to_string();
+    let (st, r) = app.api("POST", &format!("/api/chats/{id}/run"), Some(json!({ "text": text, "modelId": "fake", "mode": "chat", "skills": skills }))).await;
+    assert_eq!(st, 202, "{r}");
+    let mut resp = app.client.get(format!("{}/api/chats/{id}/events", app.base)).header("Cookie", format!("neva_token={}", app.token)).send().await.unwrap();
+    let mut events: Vec<Value> = vec![];
+    let mut buf = String::new();
+    'outer: loop {
+        let chunk = tokio::time::timeout(Duration::from_secs(40), resp.chunk()).await.expect("aliran macet").unwrap();
+        let Some(chunk) = chunk else { break };
+        buf.push_str(&String::from_utf8_lossy(&chunk));
+        while let Some(i) = buf.find("\n\n") {
+            let block: String = buf.drain(..i + 2).collect();
+            for line in block.lines() {
+                if let Some(d) = line.strip_prefix("data:") {
+                    if let Ok(ev) = serde_json::from_str::<Value>(d.trim()) {
+                        if ev["type"] == "skill_pick" {
+                            let dec = pick(&ev);
+                            let (_, ok) = app.api("POST", &format!("/api/chats/{id}/approve"), Some(json!({ "id": ev["id"], "decision": dec }))).await;
+                            assert_eq!(ok["ok"], true);
+                        }
+                        let done = ev["type"] == "done";
+                        events.push(ev);
+                        if done {
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (id, events)
+}
+
+fn tool_names(req: &Value) -> Vec<String> {
+    req["tools"].as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap().to_string()).collect()
+}
+
+#[tokio::test]
+async fn skill_disematkan_lewat_slash_dikirim_ke_model_dan_tampil_sebagai_chip() {
+    let (llm, fake) = start_llm(vec![Reply::Text("siap")]).await;
+    let app = App::start(&[]);
+    seed_model(&app, &llm);
+    seed_skill(&app, "alfa", "Skill pertama", "LANGKAH-ALFA-RAHASIA");
+    seed_skill(&app, "beta", "Skill kedua", "LANGKAH-BETA-RAHASIA");
+
+    // nama atau id boleh; yang tidak ada dibuang; duplikat digabung
+    let (id, ev) = run_chat_sk(&app, "kerjakan", &["alfa", "lokal/beta", "tidak-ada", "lokal/alfa"], &|_| "[]".into()).await;
+    assert_eq!(ev.last().unwrap()["outcome"], "done", "{:?}", ev.last());
+    let (_, chat) = app.api("GET", &format!("/api/chats/{id}"), None).await;
+    let user = chat["messages"].as_array().unwrap().iter().find(|m| m["role"] == "user").unwrap().clone();
+    assert_eq!(user["skills"], json!([{ "id": "lokal/alfa", "name": "alfa" }, { "id": "lokal/beta", "name": "beta" }]), "{user}");
+    assert_eq!(user["content"], "kerjakan", "teks pesan tidak diubah");
+
+    // model menerima isi kedua skill pada pesan pengguna itu; tool suggest_skills tidak ada (mode Otomatis)
+    let req = fake.seen.lock().unwrap()[0].clone();
+    let last = req["messages"].as_array().unwrap().iter().rev().find(|m| m["role"] == "user").unwrap()["content"].as_str().unwrap().to_string();
+    assert!(last.starts_with("kerjakan") && last.contains("LANGKAH-ALFA-RAHASIA") && last.contains("LANGKAH-BETA-RAHASIA"), "{last}");
+    assert!(!tool_names(&req).contains(&"suggest_skills".to_string()));
+    let sys = req["messages"][0]["content"].as_str().unwrap();
+    assert!(sys.contains("use_skill") && !sys.contains("suggest_skills"), "mode Otomatis tetap seperti semula: {sys}");
+
+    // skill yang dimatikan tidak bisa disematkan
+    let (st, _) = app.api("POST", "/api/skills/toggle", Some(json!({ "id": "lokal/beta", "enabled": false }))).await;
+    assert_eq!(st, 200);
+    let (llm2, _f2) = start_llm(vec![Reply::Text("ok")]).await;
+    seed_model(&app, &llm2);
+    let (id2, _) = run_chat_sk(&app, "lagi", &["beta"], &|_| "[]".into()).await;
+    let (_, c2) = app.api("GET", &format!("/api/chats/{id2}"), None).await;
+    let u2 = c2["messages"].as_array().unwrap().iter().find(|m| m["role"] == "user").unwrap().clone();
+    assert!(u2["skills"].is_null(), "{u2}");
+}
+
+#[tokio::test]
+async fn mode_tanya_dulu_model_menyarankan_pengguna_memilih_dan_menambah_skill() {
+    let (llm, fake) = start_llm(vec![Reply::Tool("suggest_skills", json!({ "names": ["Alfa", "tidak-ada"], "reason": "cocok untuk tugas ini" })), Reply::Text("selesai")]).await;
+    let app = App::start(&[]);
+    seed_model(&app, &llm);
+    seed_skill(&app, "alfa", "Skill pertama", "LANGKAH-ALFA-RAHASIA");
+    seed_skill(&app, "beta", "Skill kedua", "LANGKAH-BETA-RAHASIA");
+    let (st, r) = app.api("PUT", "/api/settings", Some(json!({ "skillMode": "tanya" }))).await;
+    assert_eq!(st, 200, "{r}");
+
+    let cards = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let c2 = cards.clone();
+    // pengguna menerima saran (alfa) dan menambah beta yang tidak disarankan model
+    let (id, ev) = run_chat_sk(&app, "buat laporan", &[], &move |c| {
+        c2.lock().unwrap().push(c.clone());
+        json!(["lokal/alfa", "lokal/beta"]).to_string()
+    })
+    .await;
+    assert_eq!(ev.last().unwrap()["outcome"], "done", "{:?}", ev.last());
+
+    let card = cards.lock().unwrap()[0].clone();
+    assert_eq!(card["suggested"], json!(["lokal/alfa"]), "nama dicocokkan tanpa peduli huruf besar; yang tidak ada dibuang: {card}");
+    assert_eq!(card["reason"], "cocok untuk tugas ini");
+    let names: Vec<&str> = card["skills"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["alfa", "beta"], "semua skill aktif ikut ditawarkan");
+    assert!(card["callId"].is_string());
+
+    let calls = tool_calls(&app, &id).await;
+    assert_eq!(calls[0]["name"], "suggest_skills");
+    assert_eq!(calls[0]["status"], "done", "{calls:?}");
+    let text = calls[0]["result"]["text"].as_str().unwrap();
+    assert!(text.starts_with("Pengguna memilih 2 skill") && text.contains("LANGKAH-ALFA-RAHASIA") && text.contains("LANGKAH-BETA-RAHASIA"), "{text}");
+
+    // model melihat tool + petunjuk di prompt, dan menerima isi skill sebagai hasil tool pada langkah berikutnya
+    let seen = fake.seen.lock().unwrap().clone();
+    assert!(tool_names(&seen[0]).contains(&"suggest_skills".to_string()));
+    assert!(seen[0]["messages"][0]["content"].as_str().unwrap().contains("suggest_skills"));
+    let tool_msg = seen[1]["messages"].as_array().unwrap().iter().find(|m| m["role"] == "tool").unwrap()["content"].as_str().unwrap().to_string();
+    assert!(tool_msg.contains("LANGKAH-BETA-RAHASIA"), "{tool_msg}");
+}
+
+#[tokio::test]
+async fn mode_tanya_dulu_lanjut_tanpa_skill_dan_jawaban_rusak_dianggap_tanpa_skill() {
+    for answer in ["[]", "bukan json"] {
+        let (llm, _f) = start_llm(vec![Reply::Tool("suggest_skills", json!({ "names": ["alfa"] })), Reply::Text("oke")]).await;
+        let app = App::start(&[]);
+        seed_model(&app, &llm);
+        seed_skill(&app, "alfa", "Skill pertama", "LANGKAH-ALFA-RAHASIA");
+        app.api("PUT", "/api/settings", Some(json!({ "skillMode": "tanya" }))).await;
+        let (id, ev) = run_chat_sk(&app, "tugas", &[], &|_| answer.to_string()).await;
+        assert_eq!(ev.last().unwrap()["outcome"], "done", "{:?}", ev.last());
+        let calls = tool_calls(&app, &id).await;
+        let text = calls[0]["result"]["text"].as_str().unwrap();
+        assert!(text.contains("tidak memakai skill") && !text.contains("LANGKAH-ALFA-RAHASIA"), "{text}");
+        assert_eq!(calls[0]["status"], "done");
+    }
+}
+
+#[tokio::test]
+async fn mode_skill_tidak_valid_ditolak_dan_default_otomatis() {
+    let app = App::start(&[]);
+    let (_, st) = app.api("GET", "/api/state", None).await;
+    assert_eq!(st["settings"]["skillMode"], "otomatis", "{st}");
+    let (st, _) = app.api("PUT", "/api/settings", Some(json!({ "skillMode": "acak" }))).await;
+    assert_eq!(st, 400);
+    let (st, s) = app.api("PUT", "/api/settings", Some(json!({ "skillMode": "tanya" }))).await;
+    assert_eq!(st, 200);
+    assert_eq!(s["skillMode"], "tanya");
+}

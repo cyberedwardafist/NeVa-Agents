@@ -229,6 +229,30 @@ pub fn data_dir(app: &AppState) -> Result<PathBuf, String> {
     Ok(d)
 }
 
+/// Kurung semua jejak Ollama ke folder NeVa: model (`OLLAMA_MODELS`), temp, dan profil palsu supaya kunci
+/// `id_ed25519` (`~/.ollama`) serta log (`%LOCALAPPDATA%\\Ollama`) tidak menulis ke drive C.
+fn confine(cmd: &mut Command, app: &AppState, url: &str) -> Result<(), String> {
+    let data = data_dir(app)?;
+    let home = data.parent().map(|p| p.join("ollama-home")).unwrap_or_else(|| data.join("home"));
+    let tmp = home.join("tmp");
+    let local = home.join("AppData").join("Local");
+    let roam = home.join("AppData").join("Roaming");
+    for d in [&tmp, &local, &roam] {
+        fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    cmd.env("OLLAMA_HOST", host_of(url))
+        .env("OLLAMA_MODELS", &data)
+        .env("OLLAMA_TMPDIR", &tmp)
+        .env("USERPROFILE", &home)
+        .env("HOME", &home)
+        .env("LOCALAPPDATA", &local)
+        .env("APPDATA", &roam)
+        .env("TMP", &tmp)
+        .env("TEMP", &tmp)
+        .env("TMPDIR", &tmp);
+    Ok(())
+}
+
 /// Ollama pasangan NeVa saja (bukan dari PATH sistem).
 fn find_managed(engine_dir: Option<&Path>) -> Option<Found> {
     find_ollama(engine_dir).filter(|f| f.managed)
@@ -305,11 +329,9 @@ impl Ollama {
         let eng = app.store.dir("engine");
         let f = find_managed(eng.as_deref()).ok_or("Ollama NeVa belum terpasang. Pasang dulu dari Pengaturan → Mesin & model.")?;
         if !self.managed() {
-            let data = data_dir(app)?;
             let mut cmd = Command::new(&f.bin);
+            confine(&mut cmd, app, &url)?;
             cmd.arg("serve")
-                .env("OLLAMA_HOST", host_of(&url))
-                .env("OLLAMA_MODELS", &data)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -365,14 +387,14 @@ impl Ollama {
     async fn create(&self, app: &AppState, name: &str, gguf: &str, on_stage: &(dyn Fn(&str) + Sync)) -> Result<(), String> {
         let eng = app.store.dir("engine");
         let bin = find_managed(eng.as_deref()).map(|f| f.bin).ok_or("Ollama NeVa belum terpasang. Pasang dari Pengaturan → Mesin & model.")?;
-        let data = data_dir(app)?;
-        let host = host_of(&url_of(&app.store.load_settings()));
+        let cur_url = url_of(&app.store.load_settings());
         let mdir = app.store.dir("models").ok_or("Pilih lokasi penyimpanan dulu.")?;
         let mf = mdir.join(format!(".Modelfile-{name}"));
         fs::write(&mf, format!("FROM {gguf}\n")).map_err(|e| e.to_string())?;
         on_stage("Mendaftarkan ke Ollama (ollama create)…");
         let mut cmd = Command::new(&bin);
-        cmd.args(["create", name, "-f"]).arg(&mf).env("OLLAMA_HOST", host).env("OLLAMA_MODELS", &data).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
+        confine(&mut cmd, app, &cur_url)?;
+        cmd.args(["create", name, "-f"]).arg(&mf).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000);
         let out = cmd.output().await.map_err(|e| e.to_string());

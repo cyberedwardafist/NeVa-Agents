@@ -465,8 +465,8 @@ pub fn install_from_dir(base: &Path, root: &Path, source_name: &str, meta: Value
     Ok(json!({ "source": clean, "count": found.len(), "names": names }))
 }
 
-/// Daftar skill aktif untuk prompt sistem.
-pub fn skills_prompt(base: &Path) -> String {
+/// Daftar skill aktif untuk prompt sistem. `ask` = mode "Tanya saya dulu": model menyarankan lewat `suggest_skills`, pengguna memilih.
+pub fn skills_prompt(base: &Path, ask: bool) -> String {
     let on: Vec<Value> = list_skills(base).into_iter().filter(|x| x["enabled"].as_bool() == Some(true)).collect();
     if on.is_empty() {
         return String::new();
@@ -476,8 +476,13 @@ pub fn skills_prompt(base: &Path) -> String {
         .take(80)
         .map(|x| format!("- {}: {}", x["name"].as_str().unwrap_or(""), x["description"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(220).collect::<String>()))
         .collect();
+    let head = if ask {
+        "Skill tersedia. Bila tugas mungkin cocok dengan satu atau lebih skill di bawah, panggil suggest_skills SEKALI (isi names dengan skill yang menurutmu cocok) sebelum mengerjakan; pengguna yang memilih dan isi skill terpilih langsung dikembalikan. Jangan memanggil use_skill sendiri, kecuali untuk memuat teks lengkap skill yang hasilnya terpotong. Bila tidak ada skill yang cocok, kerjakan saja tanpa bertanya"
+    } else {
+        "Skill tersedia (panggil use_skill dengan namanya begitu tugas cocok dengan deskripsinya, SEBELUM mengerjakan)"
+    };
     format!(
-        "Skill tersedia (panggil use_skill dengan namanya begitu tugas cocok dengan deskripsinya, SEBELUM mengerjakan):\n{}{}",
+        "{head}:\n{}{}",
         lines.join("\n"),
         if on.len() > 80 { format!("\n… dan {} lainnya (use_skill menerima nama apa pun).", on.len() - 80) } else { String::new() }
     )

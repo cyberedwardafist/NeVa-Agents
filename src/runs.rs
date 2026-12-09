@@ -60,17 +60,26 @@ impl Run {
     }
 
     /// Minta persetujuan pengguna untuk sebuah tool. Mengembalikan "allow" | "always" | "deny".
-    pub async fn ask_approval(&self, mut req: Value, abort: &mut watch::Receiver<bool>) -> String {
+    pub async fn ask_approval(&self, req: Value, abort: &mut watch::Receiver<bool>) -> String {
+        self.ask_kind("approval", req, abort, "deny").await
+    }
+
+    /// Minta pengguna memilih skill (kartu pilih skill). Jawaban = larik JSON id skill, mis. `["antislop","docx"]`; `[]` = tanpa skill.
+    pub async fn ask_skills(&self, req: Value, abort: &mut watch::Receiver<bool>) -> String {
+        self.ask_kind("skill_pick", req, abort, "[]").await
+    }
+
+    async fn ask_kind(&self, kind: &str, mut req: Value, abort: &mut watch::Receiver<bool>, fallback: &str) -> String {
         let id = uid("ap_");
         let (tx, rx) = oneshot::channel::<String>();
         self.approvals.lock().unwrap().insert(id.clone(), tx);
         self.set_state("waiting_approval");
-        req["type"] = json!("approval");
+        req["type"] = json!(kind);
         req["id"] = json!(id);
         self.push(req);
         let ans = tokio::select! {
-            r = rx => r.unwrap_or_else(|_| "deny".to_string()),
-            _ = wait_abort(abort) => "deny".to_string(),
+            r = rx => r.unwrap_or_else(|_| fallback.to_string()),
+            _ = wait_abort(abort) => fallback.to_string(),
         };
         self.approvals.lock().unwrap().remove(&id);
         self.set_state("running");
@@ -135,6 +144,8 @@ pub struct StartArgs {
     pub model_id: Option<String>,
     pub cwd: Option<String>,
     pub mode: Option<String>,
+    /// id skill yang disematkan pengguna lewat menu `/` untuk pesan ini.
+    pub skills: Option<Vec<String>>,
 }
 
 pub fn pick_model(app: &AppState, chat: &Value, wanted: Option<&str>) -> Option<Value> {
@@ -168,10 +179,27 @@ pub fn start_run(app: &AppState, chat_id: &str, args: StartArgs) -> Result<Value
         _ => "chat".to_string(),
     };
     let text = args.text.unwrap_or_default();
+    // Skill yang disematkan: hanya yang ada dan aktif; disimpan di pesan ({id, name}) supaya tampil sebagai chip dan ikut terkirim ke model.
+    let mut pins: Vec<Value> = Vec::new();
+    if let (Some(ids), Some(base)) = (args.skills.as_ref(), app.store.dir("skills")) {
+        for i in ids.iter().take(12) {
+            if let Some(sk) = crate::skills::get_skill(&base, i) {
+                let sid = sk["id"].clone();
+                if sk["enabled"].as_bool() == Some(true) && !pins.iter().any(|p| p["id"] == sid) {
+                    pins.push(json!({ "id": sid, "name": sk["name"] }));
+                }
+            }
+        }
+    }
     if !text.trim().is_empty() {
         if let Some(a) = chat["messages"].as_array_mut() {
-            a.push(json!({ "id": uid("m_"), "role": "user", "content": text, "ts": now_ms() }));
+            let mut msg = json!({ "id": uid("m_"), "role": "user", "content": text, "ts": now_ms() });
+            if !pins.is_empty() {
+                msg["skills"] = Value::Array(pins);
+            }
+            a.push(msg);
         }
+
         if chat["title"].as_str() == Some("Percakapan baru") {
             let t: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(56).collect();
             if !t.is_empty() {

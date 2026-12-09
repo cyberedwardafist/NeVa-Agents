@@ -7,15 +7,16 @@ import { openAddModel } from './models.js';
 import { modePicker, dictationButton } from './modes.js';
 import { openTarget, closePanel } from './filepanel.js';
 import { extOf, fmtBytes } from './fputil.js';
+import { createSlash, renderPins, skillChips, skillPickCard } from './skillpick.js';
 
 const TOOL_LABEL = {
   read_file: 'Baca berkas', write_file: 'Tulis berkas', edit_file: 'Ubah berkas', list_dir: 'Lihat folder', search_files: 'Cari di berkas',
   run_command: 'Jalankan perintah', web_search: 'Cari di web', web_fetch: 'Buka halaman', open_path: 'Buka', launch_app: 'Jalankan aplikasi',
-  screenshot: 'Tangkapan layar', send_keys: 'Kirim tombol', use_skill: 'Pakai skill',
+  screenshot: 'Tangkapan layar', send_keys: 'Kirim tombol', use_skill: 'Pakai skill', suggest_skills: 'Saran skill',
   update_tasks: 'Perbarui tugas', present_files: 'Serahkan berkas', memory_save: 'Simpan memori', memory_read: 'Baca memori', anythingllm_ask: 'Tanya AnythingLLM',
   comfyui_generate: 'Buat gambar (ComfyUI)', upscayl_run: 'Upscayl', buzz_transcribe: 'Transkripsi (Buzz)',
 };
-const TOOL_ICON = { read_file: 'file', write_file: 'file', edit_file: 'edit', search_files: 'search', run_command: 'term', web_search: 'globe', web_fetch: 'globe', screenshot: 'image', comfyui_generate: 'image', upscayl_run: 'image', list_dir: 'folder', use_skill: 'bolt', update_tasks: 'menu', present_files: 'download' };
+const TOOL_ICON = { read_file: 'file', write_file: 'file', edit_file: 'edit', search_files: 'search', run_command: 'term', web_search: 'globe', web_fetch: 'globe', screenshot: 'image', comfyui_generate: 'image', upscayl_run: 'image', list_dir: 'folder', use_skill: 'bolt', suggest_skills: 'bolt', update_tasks: 'menu', present_files: 'download' };
 const MODE_LABEL = { sandbox: 'Ruang aman', tanya: 'Tanya dulu', 'auto-edit': 'Edit otomatis', penuh: 'Akses penuh' };
 const toolLabel = (n) => TOOL_LABEL[n] || (n.startsWith('mcp__') ? n.split('__').slice(1).join(' · ') : n);
 const argSummary = (name, a = {}) => a.command || a.path || a.query || a.url || a.target || a.app || a.prompt || a.question || a.name || a.keys || (a.tasks ? `${a.tasks.length} tugas` : '') || '';
@@ -47,8 +48,8 @@ export async function ask(text, { images = [], mode = 'chat' } = {}) {
     subscribe(); emit('chats'); return true;
   } catch (e) { toast(e.message, 'err'); setBusy(false); return false; }
 }
-const userBubble = (text, images = [], ts = Date.now(), mid = '', ver = null) => {
-  const bubble = h('div', { class: 'bubble' }, ...images.map((src) => h('img', { class: 'shot', style: { maxHeight: '140px', display: 'block', marginBottom: '6px' }, src: /^data:/.test(src) ? src : `/api/file?path=${encodeURIComponent(src)}`, alt: 'gambar dibagikan' })), text);
+const userBubble = (text, images = [], ts = Date.now(), mid = '', ver = null, skills = []) => {
+  const bubble = h('div', { class: 'bubble' }, skillChips(skills), ...images.map((src) => h('img', { class: 'shot', style: { maxHeight: '140px', display: 'block', marginBottom: '6px' }, src: /^data:/.test(src) ? src : `/api/file?path=${encodeURIComponent(src)}`, alt: 'gambar dibagikan' })), text);
   const el = h('div', { class: 'msg user' }, h('div', { class: 'ubox' }, bubble, userActs(text, ts, ver)));
   el._text = text; if (mid) el.dataset.mid = mid;
   return el;
@@ -218,7 +219,7 @@ const pendingBubble = (text) => h('div', { class: 'pendwrap' }, h('div', { class
   h('div', { class: 'pend-note' }, h('span', { class: 'spin' }), 'Menunggu model selesai dipasang — perintah ini dijalankan otomatis.'));
 
 function appendMsg(m) {
-  if (m.role === 'user') { V.list.append(userBubble(m.content, m.images || [], m.ts || Date.now(), m.id, m.ver || null)); return; }
+  if (m.role === 'user') { V.list.append(userBubble(m.content, m.images || [], m.ts || Date.now(), m.id, m.ver || null, m.skills || [])); return; }
   const refs = { think: null, tools: h('div'), text: h('div', { class: 'md' }), root: null, calls: new Map(), msg: m };
   const root = h('div', { class: 'msg ai' }, h('div', { class: 'body' }, refs.text, refs.tools));
   refs.root = root;
@@ -646,6 +647,7 @@ function handle(ev) {
     }
     case 'tool_call': chatBus.emit({ type: 'tool', label: toolLabel(ev.name) }); { const r = V.refs.get(V.lastAssistant); if (r) addCall(r, { callId: ev.callId, name: ev.name, args: ev.args, desc: ev.desc, status: 'running' }); scrollEnd(); break; }
     case 'approval': showApproval(ev); chatBus.emit({ type: 'approval', label: toolLabel(ev.name), danger: !!ev.danger, detail: argSummary(ev.name, ev.args), answer: (d) => post(`/api/chats/${V.chat.id}/approve`, { id: ev.id, decision: d }).then(() => document.getElementById('ap-' + ev.callId)?.remove()) }); break;
+    case 'skill_pick': showSkillPick(ev); break;
     case 'tool_waiting': { const c = V.callIndex?.get(ev.callId); if (c) { c.status = 'waiting'; c.sum.firstChild.replaceWith(statusIcon('waiting')); updateGroup(c.refs); } break; }
     case 'tool_running': { const c = V.callIndex?.get(ev.callId); if (c) { c.status = 'running'; c.sum.firstChild.replaceWith(statusIcon('running')); updateGroup(c.refs); } break; }
     case 'tool_output': { const c = V.callIndex?.get(ev.callId); if (c) { if (!c.live) { c.live = h('pre', {}); c.resBox.append(h('div', { class: 'lbl' }, 'Keluaran langsung'), c.live); } c.live.textContent = (c.live.textContent + ev.delta).slice(-6000); } break; }
@@ -665,6 +667,14 @@ function handle(ev) {
       break;
     }
   }
+}
+
+function showSkillPick(ev) {
+  const r = V.refs.get(V.lastAssistant);
+  const box = skillPickCard(ev, (ids) => post(`/api/chats/${V.chat.id}/approve`, { id: ev.id, decision: JSON.stringify(ids) }));
+  const host = V.callIndex?.get(ev.callId)?.el;
+  if (host) { host.after(box); host.closest('details.agroup')?.setAttribute('open', ''); } else (r?.root || V.list).append(box);
+  scrollEnd();
 }
 
 function showApproval(ev) {
@@ -700,18 +710,22 @@ function scrollEnd(force) { if (!V) return; if (force || V.stick) requestAnimati
 function buildComposer() {
   V.ta = h('textarea', { rows: 1, placeholder: 'Tulis perintah untuk NeVa…', 'aria-label': 'Pesan', onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); } }, oninput: () => { autosize(); updateSend(); } });
   V.attachRow = h('div', { class: 'attach-row', hidden: true });
+  V.pins = []; V.pinRow = h('div', { class: 'attach-row', hidden: true }); V.paintPins = () => renderPins(V.pinRow, V.pins, V.paintPins);
   V.modelPill = h('button', { class: 'pill', onclick: (e) => pickModel(e.currentTarget) });
   V.modePill = h('button', { class: 'pill', onclick: (e) => pickMode(e.currentTarget) });
   V.dirPill = h('button', { class: 'pill', title: 'Folder kerja', onclick: pickDir });
   V.sendBtn = h('button', { class: 'send', title: 'Kirim', onclick: () => (V.busy ? stop() : submit()) }, icon('send'));
   const fileIn = h('input', { type: 'file', multiple: true, hidden: true, onchange: async (e) => { await attach([...e.target.files]); e.target.value = ''; } });
-  const wrap = h('div', { class: 'composer-wrap' }, h('div', { class: 'composer' },
-    V.attachRow, V.ta,
+  const composer = h('div', { class: 'composer' },
+    V.pinRow, V.attachRow, V.ta,
     h('div', { class: 'cbar' },
       h('button', { class: 'ic-btn', title: 'Lampirkan berkas', onclick: () => fileIn.click() }, icon('clip')), fileIn,
+      h('button', { class: 'ic-btn', title: 'Pilih skill (atau ketik /)', 'aria-label': 'Pilih skill', onclick: () => V.slash?.open() }, icon('bolt')),
       V.dirPill, V.modePill, h('span', { class: 'sp' }), V.modelPill, modePicker(),
-      dictationButton(V.ta), V.sendBtn)),
+      dictationButton(V.ta), V.sendBtn));
+  const wrap = h('div', { class: 'composer-wrap' }, composer,
     h('div', { class: 'hint' }, 'NeVa berjalan lokal dan bisa keliru. Periksa tindakan penting sebelum mengizinkan.'));
+  V.slash = createSlash({ ta: V.ta, host: composer, pins: V.pins, onPins: () => V.paintPins(), onAttach: () => fileIn.click() });
   wrap.addEventListener('dragover', (e) => e.preventDefault());
   wrap.addEventListener('drop', (e) => { e.preventDefault(); attach([...e.dataTransfer.files]); });
   V.ta.addEventListener('paste', (e) => { const f = [...(e.clipboardData?.files || [])]; if (f.length) { e.preventDefault(); attach(f); } });
@@ -801,17 +815,18 @@ async function submit() {
     const models = S.state.models;
     const shown = V.ta.value.trim();
     V.ta.value = ''; autosize(); const sentFiles = V.files; V.files = []; renderAttach();
+    const sentPins = V.pins.splice(0); V.paintPins();
     if (V.list.querySelector('.hero2')) V.list.replaceChildren();
-    V.list.append(userBubble(text, [], Date.now()));
+    V.list.append(userBubble(text, [], Date.now(), '', null, sentPins));
     scrollEnd(true);
     if (!models.length) { // belum ada model → pasang dulu, perintah ini otomatis jalan setelahnya
       V.list.append(pendingBubble('').lastChild);
       openAddModel({ continuation: { chatId: V.chat.id, text } });
       return;
     }
-    try { await post(`/api/chats/${V.chat.id}/run`, { text, modelId: V.modelId }); } catch (e) {
+    try { await post(`/api/chats/${V.chat.id}/run`, { text, modelId: V.modelId, skills: sentPins.map((p) => p.id) }); } catch (e) {
       if (e.code === 'NO_MODEL') { openAddModel({ continuation: { chatId: V.chat.id, text } }); return; }
-      V.ta.value = shown; V.files = sentFiles; renderAttach(); throw e;
+      V.ta.value = shown; V.files = sentFiles; renderAttach(); V.pins.push(...sentPins); V.paintPins(); throw e;
     }
     subscribe(); emit('chats');
   } catch (e) { toast(e.message, 'err'); setBusy(false); }

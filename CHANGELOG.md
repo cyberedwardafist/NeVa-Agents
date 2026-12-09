@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.3
+- **Digabung dari jalur 2.1.7**: menu `/` di kotak chat (sematkan skill ke pesan) dan mode skill *Otomatis* / *Tanya dulu* (kartu pilih skill, tool `suggest_skills`). Rinciannya ada di catatan 2.1.7 di bawah. File baru: `web/js/skillpick.js`, `web/css/skillpick.css`.
+- **Audit penempatan data** — semua jejak yang masih bisa jatuh ke drive C kini dikurung ke folder NeVa:
+  - Ollama NeVa dijalankan dengan profil sendiri (`<folder model>/ollama-home`: `USERPROFILE`, `HOME`, `LOCALAPPDATA`, `APPDATA`, temp, `OLLAMA_TMPDIR`), jadi kunci `id_ed25519` dan log Ollama tidak lagi ke `~\\.ollama` / `%LOCALAPPDATA%\\Ollama`. Berlaku untuk `serve` dan `create`.
+  - Variabel cache tambahan untuk semua proses anak: `TORCH_HOME`, `MPLCONFIGDIR`, `UV_CACHE_DIR`, `NUMBA_CACHE_DIR`, `PLAYWRIGHT_BROWSERS_PATH`, `CUDA_CACHE_PATH` (cache kernel CUDA NVIDIA), `LLAMA_CACHE` → `<cache>/…`.
+- Skrip baru `scripts/cek-keluar.ps1`: menampilkan folder di profil pengguna yang berubah dalam 2 hari terakhir (bukti bahwa tidak ada yang bocor).
+- Yang tetap di luar folder (disengaja/tak bisa dihindari): lokasi pemasangan aplikasi bila kamu memilih drive lain, WebView2 Runtime sistem (komponen Windows), Python sistem yang dipakai membuat venv suara, dan `~\\.neva-lokasi.json` hanya bila folder aplikasi tidak bisa ditulis.
+
 ## 2.2.2
 - **Ollama sepenuhnya milik NeVa**: model Ollama kini disimpan di `<folder model>/ollama-data` (lewat `OLLAMA_MODELS`, baik untuk `ollama serve` maupun `ollama create`), bukan lagi `C:\\Users\\<nama>\\.ollama`. Penyebab galat "There is not enough space on the disk" di drive C: sebelumnya.
 - NeVa hanya memakai Ollama yang dipasangnya sendiri (di folder "Mesin & alat"), tidak lagi Ollama dari PATH sistem. Bila belum ada, pemasang model memasangnya otomatis.
@@ -39,6 +47,9 @@
 - Pesan pengguna punya baris aksi di bawahnya (muncul saat kursor diarahkan; selalu terlihat di layar sentuh): penanda versi ‹ 1/2 ›, waktu relatif ("2 menit lalu", menyegar sendiri), **Kirim ulang**, **Edit** (pesan jadi kotak teks; Enter kirim, Esc batal) dan **Salin**.
 - Edit dan kirim ulang (termasuk tombol Ulangi di jawaban asisten) tidak lagi menghapus yang lama: pesan beserta jawabannya disimpan sebagai versi sebelumnya dan bisa dibuka lewat ‹ ›. Pesan yang diedit tidak membawa gambar lampirannya.
 - Endpoint: `POST /api/chats/:id/retry` menerima `messageId` opsional; baru `POST /api/chats/:id/edit` ({ messageId, text, modelId }) dan `POST /api/chats/:id/version` ({ messageId, to }). Semuanya ditolak (BUSY) selama percakapan masih dijawab. Isi versi lama disimpan di `vers` pada pesan pengguna dan tidak dikirim ke layar (hanya `ver: { n, i }`).
+- **Menu `/` di kotak chat**: ketik `/` untuk daftar skill aktif (cari sambil mengetik, ↑/↓, Enter/Tab). Skill yang dipilih jadi chip di atas kotak chat dan isinya ikut dikirim ke model untuk pesan itu; bisa lebih dari satu. Item teratas *Lampirkan berkas*, item terbawah beralih cara skill dipakai. Tombol petir di bilah bawah membuka menu yang sama. Chip tampil di gelembung pesan dan ikut tersimpan saat edit/kirim ulang.
+- **Cara skill dipakai** (Ekstensi → Skill): *Otomatis* (bawaan, tidak berubah: model memuat skill sendiri lewat `use_skill`) atau *Tanya dulu*: model memanggil tool baru `suggest_skills`, muncul kartu berisi saran NeVa yang sudah tercentang; kamu bisa memilih sebagian, **Pilih semua saran**, menambah skill lain yang tidak disarankan (dengan pencarian), atau **Lanjut tanpa skill**. Isi skill terpilih langsung dikembalikan ke model. Hanya aktif di mode chat; mode Voice/Live/Standby tetap otomatis.
+- Endpoint: `POST /api/chats/:id/run` menerima `skills` (larik nama/id); pengaturan baru `skillMode` (`otomatis` | `tanya`). Kartu dijawab lewat `POST /api/chats/:id/approve` dengan `decision` berupa larik JSON id skill.
 
 ## 2.1.6
 - Melepas model llama.cpp (berkas GGUF terkelola NeVa) tidak lagi menghapus berkasnya: GGUF dipindah ke folder khusus `_dilepas/<nama-model>/` di dalam folder model, jadi hilang dari daftar NeVa tetapi tetap bisa diurus manual. Kartu proses menampilkan "Lepas" + langkah "Memindahkan berkas ke folder khusus" dan lokasi barunya. Model Ollama/API dan model "dipakai di tempat" tetap seperti sebelumnya.

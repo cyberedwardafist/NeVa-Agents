@@ -3,6 +3,7 @@ import { toggleSidebar } from './sidebar.js';
 import { get, post, del } from './api.js';
 import { postGuarded } from './safety.js';
 import { S, emit } from './store.js';
+import { skillMode, setSkillMode } from './skillpick.js';
 import { refresh } from './models.js';
 
 let tab = 'skill';
@@ -109,7 +110,14 @@ async function skillTab(box) {
       data = { skills }; paint();
     } catch (err) { grid.replaceChildren(h('div', { class: 'callout err' }, err.message)); }
   }
-  box.replaceChildren(h('div', { class: 'apps-bar' }, q, sum, h('span', { class: 'grow' }), h('button', { class: 'btn pri', onclick: () => openInstallSkill(load) }, icon('plus'), 'Pasang skill')), chips, grid);
+  const modeRow = h('div', { class: 'skmode' });
+  const paintMode = () => modeRow.replaceChildren(
+    h('div', { class: 'grow' }, h('b', {}, 'Cara skill dipakai'), h('span', { class: 'small muted' }, skillMode() === 'tanya'
+      ? 'Tanya dulu: NeVa menyarankan skill yang cocok, kamu memilih (boleh lebih dari satu atau semua saran) dan boleh menambah skill lain.'
+      : 'Otomatis: NeVa memuat skill yang cocok sendiri. Kamu tetap bisa menyematkan skill ke pesan dengan mengetik / di kotak chat.')),
+    h('div', { class: 'seg' }, [['otomatis', 'Otomatis'], ['tanya', 'Tanya dulu']].map(([k, l]) => h('button', { class: `chip ${skillMode() === k ? 'on' : ''}`, onclick: async () => { if (skillMode() === k) return; try { await setSkillMode(k); } catch (e) { toast(e.message, 'err'); } paintMode(); } }, l))));
+  paintMode();
+  box.replaceChildren(modeRow, h('div', { class: 'apps-bar' }, q, sum, h('span', { class: 'grow' }), h('button', { class: 'btn pri', onclick: () => openInstallSkill(load) }, icon('plus'), 'Pasang skill')), chips, grid);
   paintChips();
   await load();
 }

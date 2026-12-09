@@ -72,6 +72,7 @@ pub fn default_settings(workspace: Option<&Path>) -> Value {
         "theme": "auto",
         "language": "id",
         "permissionMode": "tanya",
+        "skillMode": "otomatis",
         "workspaces": ws,
         "alwaysAllow": [],
         "activeModel": null,
@@ -163,6 +164,21 @@ impl Store {
         std::env::set_var("HF_HOME", cache.join("huggingface"));
         std::env::set_var("XDG_CACHE_HOME", &cache);
         std::env::set_var("PIP_CACHE_DIR", cache.join("pip"));
+        // Cache lain yang biasanya jatuh ke profil pengguna (drive C): PyTorch, matplotlib, uv, numba,
+        // Playwright, cache kernel CUDA (%APPDATA%\\NVIDIA\\ComputeCache), dan cache llama.cpp.
+        for (k, sub) in [
+            ("TORCH_HOME", "torch"),
+            ("MPLCONFIGDIR", "matplotlib"),
+            ("UV_CACHE_DIR", "uv"),
+            ("NUMBA_CACHE_DIR", "numba"),
+            ("PLAYWRIGHT_BROWSERS_PATH", "playwright"),
+            ("CUDA_CACHE_PATH", "cuda"),
+            ("LLAMA_CACHE", "llama.cpp"),
+        ] {
+            let d = cache.join(sub);
+            let _ = fs::create_dir_all(&d);
+            std::env::set_var(k, &d);
+        }
     }
 
     fn read_or_create_token(&self) -> String {

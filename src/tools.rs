@@ -177,6 +177,7 @@ pub fn describe(name: &str, a: &Value) -> Option<String> {
         "write_file" => Some(format!("Tulis {} ({} karakter)", a["path"].as_str().unwrap_or(""), a["content"].as_str().map(|c| c.chars().count()).unwrap_or(0))),
         "edit_file" => Some(format!("Ubah {}", a["path"].as_str().unwrap_or(""))),
         "run_command" => a["command"].as_str().map(String::from),
+        "suggest_skills" => Some(format!("Saran skill: {}", a["names"].as_array().map(|n| n.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default())),
         _ => crate::computer::describe(name, a).or_else(|| crate::connectors::describe(name, a)),
     }
 }
@@ -731,14 +732,36 @@ fn memory_read(a: &Value, ctx: &ToolCtx) -> Result<ToolOut, String> {
 fn use_skill(a: &Value, ctx: &ToolCtx) -> Result<ToolOut, String> {
     let base = ctx.skills_dir.clone().ok_or_else(|| "Folder skill belum siap.".to_string())?;
     let name = a["name"].as_str().unwrap_or("");
-    let sk = crate::skills::read_skill(&base, name).ok_or_else(|| format!("Skill \"{name}\" tidak ditemukan."))?;
+    ok(skill_text(&base, name, usize::MAX)?)
+}
+
+/// Teks skill untuk model: isi SKILL.md + daftar berkas pendukung. Dipakai `use_skill`, kartu pilih skill, dan skill yang
+/// disematkan pengguna lewat `/`. `cap` = batas karakter isi (`usize::MAX` = tanpa batas); bila terpotong diberi catatan.
+pub fn skill_text(base: &Path, name: &str, cap: usize) -> Result<String, String> {
+    let sk = crate::skills::read_skill(base, name).ok_or_else(|| format!("Skill \"{name}\" tidak ditemukan."))?;
     // Beda dari Node (yang tetap memuat): skill yang dimatikan pengguna tidak dimuat oleh model.
     if sk["enabled"].as_bool() == Some(false) {
         return Err(format!("Skill \"{name}\" sedang dimatikan oleh pengguna."));
     }
-    let refs: Vec<&str> = sk["refs"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let sname = sk["name"].as_str().unwrap_or(name).to_string();
+    let lim = if cap == usize::MAX { 60 } else { 8 };
+    let refs: Vec<&str> = sk["refs"].as_array().into_iter().flatten().filter_map(Value::as_str).take(lim).collect();
     let refs_txt = if refs.is_empty() { String::new() } else { format!("\n\n---\nBerkas pendukung (baca dengan read_file bila perlu):\n{}", refs.join("\n")) };
-    ok(format!("# Skill: {}\n(folder: {})\n\n{}{refs_txt}", sk["name"].as_str().unwrap_or(name), sk["dir"].as_str().unwrap_or(""), sk["body"].as_str().unwrap_or("").trim()))
+    let body = sk["body"].as_str().unwrap_or("").trim();
+    let cut = body.chars().count() > cap;
+    let body: String = if cut { body.chars().take(cap).collect() } else { body.to_string() };
+    let cut_txt = if cut { format!("\n\n… (isi dipotong; panggil use_skill \"{sname}\" untuk teks lengkap)") } else { String::new() };
+    Ok(format!("# Skill: {sname}\n(folder: {})\n\n{body}{cut_txt}{refs_txt}", sk["dir"].as_str().unwrap_or("")))
+}
+
+/// Tool "tanya pengguna skill mana yang dipakai"; hanya ditambahkan bila Pengaturan → skill = "Tanya saya dulu".
+pub fn suggest_skills_def() -> ToolDef {
+    ToolDef {
+        name: "suggest_skills",
+        risk: "meta",
+        description: "Tanyakan pengguna skill mana yang dipakai. Panggil SEKALI sebelum mengerjakan tugas yang mungkin cocok dengan satu atau lebih skill terpasang; isi names dengan skill yang menurutmu cocok. Pengguna memilih sebagian/semua saranmu dan boleh menambah skill lain; isi skill yang dipilih langsung dikembalikan. Jangan panggil bila tidak ada skill yang cocok.".into(),
+        schema: json!({ "type": "object", "properties": { "names": { "type": "array", "items": { "type": "string" }, "description": "nama skill yang disarankan" }, "reason": { "type": "string", "description": "alasan singkat, satu kalimat" } }, "required": ["names"] }),
+    }
 }
 
 fn vault_of(ctx: &ToolCtx) -> Result<PathBuf, String> {

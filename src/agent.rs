@@ -77,6 +77,43 @@ pub fn to_openai(messages: &[Value]) -> Vec<Value> {
     out
 }
 
+/// Skill yang disematkan pengguna lewat menu `/`: isinya dilampirkan ke pesan itu (penuh untuk pesan bersemat terbaru,
+/// satu baris untuk yang lebih lama) supaya langsung terpakai tanpa menunggu model memanggil use_skill.
+fn with_pinned_skills(messages: &[Value], base: Option<&Path>) -> Vec<Value> {
+    let has_pins = |m: &Value| m["role"] == "user" && m["skills"].as_array().map(|a| !a.is_empty()).unwrap_or(false);
+    let last = messages.iter().rposition(|m| has_pins(m));
+    messages
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            if !has_pins(m) {
+                return m.clone();
+            }
+            let pins: Vec<Value> = m["skills"].as_array().cloned().unwrap_or_default();
+            let extra = if Some(i) == last {
+                let per = (30_000 / pins.len().max(1)).clamp(3_000, 12_000);
+                let blocks: Vec<String> = pins
+                    .iter()
+                    .map(|p| {
+                        let key = p["id"].as_str().or_else(|| p["name"].as_str()).unwrap_or("");
+                        match base.map(|b| tools::skill_text(b, key, per)) {
+                            Some(Ok(t)) => t,
+                            _ => format!("(skill \"{}\" tidak tersedia lagi)", p["name"].as_str().unwrap_or(key)),
+                        }
+                    })
+                    .collect();
+                format!("\n\n[Pengguna memilih skill berikut untuk tugas ini. Ikuti petunjuknya; tidak perlu memanggil use_skill atau suggest_skills untuk skill ini.]\n\n{}", blocks.join("\n\n=====\n\n"))
+            } else {
+                let names: Vec<&str> = pins.iter().filter_map(|p| p["name"].as_str()).collect();
+                format!("\n\n[Skill yang dipilih pengguna di pesan ini: {}]", names.join(", "))
+            };
+            let mut out = m.clone();
+            out["content"] = json!(format!("{}{extra}", m["content"].as_str().unwrap_or("")));
+            out
+        })
+        .collect()
+}
+
 fn msg_tokens(m: &Value) -> usize {
     let calls = if m["tool_calls"].is_null() { 0 } else { est_tokens(&m["tool_calls"].to_string()) };
     content_tokens(&m["content"]) + calls + 4
@@ -314,6 +351,13 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
         defs.push(ToolDef { name: intern(&t.name), risk: t.risk, description: t.description.clone(), schema: t.schema.clone() });
         mcp_map.insert(t.name.clone(), (t.server.clone(), t.tool.clone()));
     }
+    // Mode skill "Tanya saya dulu": model menyarankan skill lewat kartu pilihan; mode lain (voice/live/standby) tidak punya kartunya.
+    let ask_skills = cx.mode == "chat"
+        && cx.app.store.load_settings()["skillMode"].as_str() == Some("tanya")
+        && loc.dir("skills").map(|b| crate::skills::list_skills(&b).iter().any(|x| x["enabled"].as_bool() == Some(true))).unwrap_or(false);
+    if ask_skills {
+        defs.push(tools::suggest_skills_def());
+    }
     let env = Env { cwd: PathBuf::from(&cwd), sandbox: cx.sandbox.clone(), defs, memory_dir: loc.dir("memory"), logs_dir: loc.dir("logs"), vault_dir: loc.dir("vault"), skills_dir: loc.dir("skills"), workspace_dir: loc.dir("workspace"), mcp_map };
     let specs = tools::specs(&env.defs);
     let mut seen: HashMap<String, u32> = HashMap::new();
@@ -326,7 +370,7 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
         let settings = cx.app.store.load_settings();
         let user_prompt = settings["systemPrompt"].as_str().unwrap_or("").to_string();
         let memory = env.memory_dir.as_deref().map(tools::memory_index).unwrap_or_default();
-        let mut sys_text = build_system_prompt(&cwd, cx.home, cx.vault, &user_prompt, cx.mode, &memory, &env.skills_dir.as_deref().map(crate::skills::skills_prompt).unwrap_or_default());
+        let mut sys_text = build_system_prompt(&cwd, cx.home, cx.vault, &user_prompt, cx.mode, &memory, &env.skills_dir.as_deref().map(|b| crate::skills::skills_prompt(b, ask_skills)).unwrap_or_default());
         if cx.mode == "chat" {
             sys_text.push_str(&project_section(&cwd, &chat["tasks"]));
         }
@@ -336,7 +380,7 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
         }
         let sys = json!({ "role": "system", "content": sys_text });
         let budget = ((ctx_of(cx.model) as f64 * 0.8) as usize).saturating_sub(est_tokens(&specs.to_string())).saturating_sub(600).max(1500);
-        let history = to_openai(chat["messages"].as_array().map(|v| v.as_slice()).unwrap_or(&[]));
+        let history = to_openai(&with_pinned_skills(chat["messages"].as_array().map(|v| v.as_slice()).unwrap_or(&[]), env.skills_dir.as_deref()));
         let mut all = vec![sys];
         all.extend(history);
         let messages = fit_context(all, budget);
@@ -464,6 +508,59 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
     Ok("max_steps")
 }
 
+/// Kartu pilih skill: tampilkan saran model + semua skill aktif, tunggu pilihan pengguna, lalu kembalikan isi skill terpilih.
+async fn suggest_skills_call(cx: &mut AgentCtx<'_>, env: &Env, chat: &mut Value, at: (usize, usize), id: &str, args: &Value, started: Instant) {
+    let (mi, ci) = at;
+    let run = cx.run.clone();
+    let Some(base) = env.skills_dir.clone() else {
+        set_result(&run, chat, mi, ci, id, "error", "Folder skill belum siap.".into(), true, started);
+        return;
+    };
+    let enabled: Vec<Value> = crate::skills::list_skills(&base).into_iter().filter(|x| x["enabled"].as_bool() == Some(true)).collect();
+    if enabled.is_empty() {
+        set_result(&run, chat, mi, ci, id, "done", "Tidak ada skill aktif. Lanjutkan tanpa skill.".into(), false, started);
+        return;
+    }
+    let asked: Vec<String> = args["names"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|x| x.trim().to_lowercase()).collect();
+    let mut suggested: Vec<String> = Vec::new();
+    for sk in &enabled {
+        let nm = sk["name"].as_str().unwrap_or("").to_lowercase();
+        let sid = sk["id"].as_str().unwrap_or("");
+        if asked.iter().any(|a| *a == nm || *a == sid.to_lowercase()) {
+            suggested.push(sid.to_string());
+        }
+    }
+    chat["messages"][mi]["toolCalls"][ci]["status"] = json!("waiting");
+    run.push(json!({ "type": "tool_waiting", "callId": id }));
+    let list: Vec<Value> = enabled
+        .iter()
+        .take(300)
+        .map(|x| json!({ "id": x["id"], "name": x["name"], "source": x["source"], "description": x["description"].as_str().unwrap_or("").chars().take(200).collect::<String>() }))
+        .collect();
+    let req = json!({ "callId": id, "suggested": suggested, "reason": args["reason"].as_str().unwrap_or(""), "skills": list });
+    let ans = run.ask_skills(req, &mut cx.abort).await;
+    if *cx.abort.borrow() {
+        set_result(&run, chat, mi, ci, id, "denied", "Dibatalkan.".into(), true, started);
+        return;
+    }
+    let picked: Vec<String> = serde_json::from_str(&ans).unwrap_or_default();
+    if picked.is_empty() {
+        set_result(&run, chat, mi, ci, id, "done", "Pengguna memilih tidak memakai skill. Kerjakan tugas tanpa skill dan jangan memanggil suggest_skills lagi untuk tugas ini.".into(), false, started);
+        return;
+    }
+    let picked: Vec<String> = picked.into_iter().take(12).collect();
+    let per = (11_000 / picked.len()).max(900);
+    let blocks: Vec<String> = picked
+        .iter()
+        .map(|p| match tools::skill_text(&base, p, per) {
+            Ok(t) => t,
+            Err(e) => format!("({e})"),
+        })
+        .collect();
+    let text = format!("Pengguna memilih {} skill (termasuk yang ia tambahkan sendiri). Isinya dimuat di bawah; ikuti semuanya dan tidak perlu memanggil use_skill lagi.\n\n{}", blocks.len(), blocks.join("\n\n=====\n\n"));
+    set_result(&run, chat, mi, ci, id, "done", text, false, started);
+}
+
 async fn exec_call(cx: &mut AgentCtx<'_>, env: &Env, chat: &mut Value, mi: usize, ci: usize, seen: &mut HashMap<String, u32>) {
     let call = chat["messages"][mi]["toolCalls"][ci].clone();
     let id = call["id"].as_str().unwrap_or("").to_string();
@@ -533,6 +630,11 @@ async fn exec_call(cx: &mut AgentCtx<'_>, env: &Env, chat: &mut Value, mi: usize
                 let _ = cx.app.store.save_settings(&json!({ "alwaysAllow": cur }));
             }
         }
+    }
+
+    if name == "suggest_skills" {
+        suggest_skills_call(cx, env, chat, (mi, ci), &id, &args_obj, started).await;
+        return;
     }
 
     chat["messages"][mi]["toolCalls"][ci]["status"] = json!("running");
