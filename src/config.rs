@@ -78,7 +78,7 @@ pub fn default_settings(workspace: Option<&Path>) -> Value {
         "engine": {
             "kind": "llama.cpp",
             "llamaServerPath": "",
-            "ollamaUrl": "http://127.0.0.1:11434",
+            "ollamaUrl": "http://127.0.0.1:11435",
             "openaiUrl": "",
             "openaiKey": "",
             "extraArgs": "",

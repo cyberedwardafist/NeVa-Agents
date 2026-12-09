@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.2
+- **Ollama sepenuhnya milik NeVa**: model Ollama kini disimpan di `<folder model>/ollama-data` (lewat `OLLAMA_MODELS`, baik untuk `ollama serve` maupun `ollama create`), bukan lagi `C:\\Users\\<nama>\\.ollama`. Penyebab galat "There is not enough space on the disk" di drive C: sebelumnya.
+- NeVa hanya memakai Ollama yang dipasangnya sendiri (di folder "Mesin & alat"), tidak lagi Ollama dari PATH sistem. Bila belum ada, pemasang model memasangnya otomatis.
+- Alamat bawaan Ollama NeVa jadi `http://127.0.0.1:11435` (bukan 11434), sehingga Ollama sistem milikmu tidak terpakai atau terganggu. Pengaturan lama bernilai 11434 otomatis dipetakan ke 11435.
+- Catatan: Ollama masih menulis kunci kecil `id_ed25519` di `~\\.ollama`; model/blob tidak.
+- Folder `C:\\Users\\<nama>\\.ollama\\models\\blobs` dari percobaan sebelumnya aman dihapus manual.
+
 ## 2.2.1
 - **Perbaikan**: memuat model lewat Ollama tidak lagi gagal dengan "Ollama tidak berjalan di http://127.0.0.1:11434". `ollama serve` kini dijalankan otomatis (dan dihentikan saat NeVa ditutup) sebelum model didaftarkan/dimuat, baik dari halaman unduhan model, tombol muat, maupun saat chat. Bila Ollama belum terpasang sama sekali, pemasang model memasangnya dulu (tahap "mesin"), seperti llama.cpp.
 - Berkas: `src/ollama.rs` (`prepare` memanggil `start`), `src/jobs.rs` (pasang Ollama bila perlu).

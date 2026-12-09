@@ -1475,7 +1475,7 @@ async fn probe_json(client: &reqwest::Client, url: &str, bearer: &str) -> Option
 async fn engines_detect(State(st): State<AppState>) -> Res {
     let settings = st.store.load_settings();
     let e = &settings["engine"];
-    let ollama_url = e["ollamaUrl"].as_str().unwrap_or("http://127.0.0.1:11434").trim_end_matches('/').to_string();
+    let ollama_url = crate::ollama::url_of(&settings);
     let oa_url = e["openaiUrl"].as_str().filter(|u| !u.is_empty()).unwrap_or("http://127.0.0.1:1234/v1").trim_end_matches('/').to_string();
     let key = e["openaiKey"].as_str().unwrap_or("").to_string();
     let client = reqwest::Client::new();
@@ -1484,7 +1484,7 @@ async fn engines_detect(State(st): State<AppState>) -> Res {
     let (tags, oa) = tokio::join!(probe_json(&client, &tags_url, ""), probe_json(&client, &oa_models_url, &key));
     let loc = st.store.locations();
     let bin = engine::find_binary(&settings, &loc.app_root, loc.dir("engine").as_deref());
-    let found = crate::ollama::find_ollama(loc.dir("engine").as_deref());
+    let found = crate::ollama::find_ollama(loc.dir("engine").as_deref()).filter(|f| f.managed);
     Ok(Json(json!({
         "llama": { "binary": bin.as_ref().map(|b| s(b)) },
         "ollama": { "running": tags.is_some(), "models": tags.as_ref().and_then(|t| t["models"].as_array().map(|a| a.len())).unwrap_or(0),

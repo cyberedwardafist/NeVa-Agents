@@ -1247,9 +1247,8 @@ async fn run_model(app: &AppState, id: &str, mut abort: watch::Receiver<bool>) -
         upd(app, id, true, |j| j["note"] = Value::Null);
     }
 
-    if via == "ollama" && crate::ollama::find_ollama(loc_s.dir("engine").as_deref()).is_none() {
-        let up = app.ollama.up(&crate::ollama::url_of(&settings), std::time::Duration::from_millis(1500)).await;
-        if !up {
+    if via == "ollama" && !crate::ollama::find_ollama(loc_s.dir("engine").as_deref()).map(|f| f.managed).unwrap_or(false) {
+        {
             upd(app, id, true, |j| {
                 if let Some(st) = j["stages"].as_array_mut() {
                     if !st.iter().any(|x| x == "mesin") {

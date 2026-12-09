@@ -201,8 +201,37 @@ impl Drop for BusyGuard<'_> {
     }
 }
 
+/// Port Ollama milik NeVa sendiri. Sengaja bukan 11434 supaya Ollama bawaan sistem (yang menyimpan model di
+/// `C:\\Users\\<nama>\\.ollama`) tidak pernah terpakai atau terganggu.
+pub const NEVA_URL: &str = "http://127.0.0.1:11435";
+
 pub fn url_of(settings: &Value) -> String {
-    settings["engine"]["ollamaUrl"].as_str().unwrap_or("http://127.0.0.1:11434").trim_end_matches('/').to_string()
+    let u = settings["engine"]["ollamaUrl"].as_str().unwrap_or("").trim().trim_end_matches('/');
+    // kosong atau nilai bawaan lama (11434) → alamat Ollama NeVa
+    if u.is_empty() || u == "http://127.0.0.1:11434" || u == "http://localhost:11434" {
+        return NEVA_URL.to_string();
+    }
+    u.to_string()
+}
+
+/// `host:port` untuk `OLLAMA_HOST`.
+fn host_of(url: &str) -> String {
+    reqwest::Url::parse(url)
+        .ok()
+        .map(|u| format!("{}:{}", u.host_str().unwrap_or("127.0.0.1"), u.port().unwrap_or(11435)))
+        .unwrap_or_else(|| "127.0.0.1:11435".into())
+}
+
+/// Folder data Ollama (blob + manifest model) di dalam folder penyimpanan NeVa → `OLLAMA_MODELS`.
+pub fn data_dir(app: &AppState) -> Result<PathBuf, String> {
+    let d = app.store.dir("models").ok_or("Pilih lokasi penyimpanan dulu.")?.join("ollama-data");
+    fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    Ok(d)
+}
+
+/// Ollama pasangan NeVa saja (bukan dari PATH sistem).
+fn find_managed(engine_dir: Option<&Path>) -> Option<Found> {
+    find_ollama(engine_dir).filter(|f| f.managed)
 }
 
 impl Ollama {
@@ -274,14 +303,17 @@ impl Ollama {
             return Ok(json!({ "started": false }));
         }
         let eng = app.store.dir("engine");
-        let f = find_ollama(eng.as_deref()).ok_or("Ollama belum terpasang. Pasang dulu dari Pengaturan → Mesin & model.")?;
+        let f = find_managed(eng.as_deref()).ok_or("Ollama NeVa belum terpasang. Pasang dulu dari Pengaturan → Mesin & model.")?;
         if !self.managed() {
-            let host = reqwest::Url::parse(&url)
-                .ok()
-                .map(|u| format!("{}:{}", u.host_str().unwrap_or("127.0.0.1"), u.port().unwrap_or(11434)))
-                .unwrap_or_else(|| "127.0.0.1:11434".into());
+            let data = data_dir(app)?;
             let mut cmd = Command::new(&f.bin);
-            cmd.arg("serve").env("OLLAMA_HOST", host).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+            cmd.arg("serve")
+                .env("OLLAMA_HOST", host_of(&url))
+                .env("OLLAMA_MODELS", &data)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
             #[cfg(windows)]
             cmd.creation_flags(0x0800_0000);
             if let Ok(c) = cmd.spawn() {
@@ -332,13 +364,15 @@ impl Ollama {
     /// Daftarkan berkas GGUF ke Ollama (`ollama create`).
     async fn create(&self, app: &AppState, name: &str, gguf: &str, on_stage: &(dyn Fn(&str) + Sync)) -> Result<(), String> {
         let eng = app.store.dir("engine");
-        let bin = find_ollama(eng.as_deref()).map(|f| f.bin).ok_or("Ollama belum terpasang. Pasang dari Pengaturan → Mesin & model.")?;
+        let bin = find_managed(eng.as_deref()).map(|f| f.bin).ok_or("Ollama NeVa belum terpasang. Pasang dari Pengaturan → Mesin & model.")?;
+        let data = data_dir(app)?;
+        let host = host_of(&url_of(&app.store.load_settings()));
         let mdir = app.store.dir("models").ok_or("Pilih lokasi penyimpanan dulu.")?;
         let mf = mdir.join(format!(".Modelfile-{name}"));
         fs::write(&mf, format!("FROM {gguf}\n")).map_err(|e| e.to_string())?;
         on_stage("Mendaftarkan ke Ollama (ollama create)…");
         let mut cmd = Command::new(&bin);
-        cmd.args(["create", name, "-f"]).arg(&mf).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
+        cmd.args(["create", name, "-f"]).arg(&mf).env("OLLAMA_HOST", host).env("OLLAMA_MODELS", &data).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000);
         let out = cmd.output().await.map_err(|e| e.to_string());
