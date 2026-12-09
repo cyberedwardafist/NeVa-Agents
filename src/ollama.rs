@@ -360,6 +360,9 @@ impl Ollama {
         let source = model["source"].as_str().unwrap_or("local");
         let id = model["id"].as_str().unwrap_or("").to_string();
         let name = if source == "ollama" { model["apiName"].as_str().unwrap_or("").to_string() } else { format!("neva-{id}") };
+        // Jalankan `ollama serve` otomatis bila belum hidup (sebelumnya langsung gagal "tidak berjalan").
+        on_stage("Menjalankan Ollama…");
+        self.start(app).await?;
         let tags = self.tags(&settings).await.map_err(|_| format!("Ollama tidak berjalan di {url}"))?;
         let have = tags.iter().any(|t| {
             let n = t["name"].as_str().unwrap_or("");

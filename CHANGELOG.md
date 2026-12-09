@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.1
+- **Perbaikan**: memuat model lewat Ollama tidak lagi gagal dengan "Ollama tidak berjalan di http://127.0.0.1:11434". `ollama serve` kini dijalankan otomatis (dan dihentikan saat NeVa ditutup) sebelum model didaftarkan/dimuat, baik dari halaman unduhan model, tombol muat, maupun saat chat. Bila Ollama belum terpasang sama sekali, pemasang model memasangnya dulu (tahap "mesin"), seperti llama.cpp.
+- Berkas: `src/ollama.rs` (`prepare` memanggil `start`), `src/jobs.rs` (pasang Ollama bila perlu).
+
 ## 2.2.0
 - **Mode izin "Ruang aman"**: agen bekerja di folder staging (`<workspace>/_staging/<id percakapan>`), jadi baca/tulis/perintah lokal di sana tidak perlu izin. Perintah yang menyentuh luar staging (`..`, path mutlak, `~`), memakai jaringan, memasang paket, atau berisiko tetap ditanya; menulis di luar staging ditolak. Tulisan ke folder tujuan dialihkan ke staging (salin-saat-tulis). Ini pembatas folder, bukan isolasi proses.
 - **Laporan hasil kerja**: di akhir giliran muncul kartu berisi berkas baru/diubah. *Setujui & terapkan* menyalin hasil ke folder tujuan (berkas yang tertimpa dicadangkan di `_staging/_backup`) dan menyerahkan kartu berkas; *Tolak…* meminta alasan lalu agen memperbaiki staging yang sama atau mengulang dari awal.

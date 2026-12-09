@@ -1247,6 +1247,23 @@ async fn run_model(app: &AppState, id: &str, mut abort: watch::Receiver<bool>) -
         upd(app, id, true, |j| j["note"] = Value::Null);
     }
 
+    if via == "ollama" && crate::ollama::find_ollama(loc_s.dir("engine").as_deref()).is_none() {
+        let up = app.ollama.up(&crate::ollama::url_of(&settings), std::time::Duration::from_millis(1500)).await;
+        if !up {
+            upd(app, id, true, |j| {
+                if let Some(st) = j["stages"].as_array_mut() {
+                    if !st.iter().any(|x| x == "mesin") {
+                        st.insert(1.min(st.len()), json!("mesin"));
+                    }
+                }
+                j["stage"] = json!("mesin");
+                j["note"] = json!("Ollama belum ada — memasangnya dulu.");
+            });
+            install_ollama(app, id, &mut abort).await?;
+            upd(app, id, true, |j| j["note"] = Value::Null);
+        }
+    }
+
     // 4) daftarkan model
     upd(app, id, true, |j| {
         j["stage"] = json!("siapkan");
