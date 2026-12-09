@@ -149,25 +149,6 @@ def prep_reference(data, out_path, max_s=12.0, rate=24000):
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate); w.writeframes(pcm.tobytes())
     return {'seconds': round(len(y) / rate, 2), 'original_seconds': round(total, 2), 'trimmed': bool(cut < b or a > 0), 'peak_before': round(pk, 3)}
 
-def patch_torchaudio():
-    """torchaudio >= 2.9 memuat audio lewat torchcodec (butuh DLL FFmpeg 'full-shared' di Windows).
-    NeVa tidak butuh itu: baca/tulis WAV cukup dengan soundfile, jadi torchaudio.load/save diganti."""
-    try:
-        import torch, torchaudio, numpy as np, soundfile as sf
-    except Exception:
-        return
-    if getattr(torchaudio, '_neva_patched', False): return
-    def load(uri, frame_offset=0, num_frames=-1, normalize=True, channels_first=True, format=None, buffer_size=4096, backend=None):
-        data, sr = sf.read(uri, start=int(frame_offset), frames=int(num_frames), dtype='float32', always_2d=True)
-        t = torch.from_numpy(np.ascontiguousarray(data))
-        return (t.t().contiguous() if channels_first else t), sr
-    def save(uri, src, sample_rate, channels_first=True, format=None, **kw):
-        a = src.detach().cpu().numpy()
-        if a.ndim == 1: a = a[None, :]
-        if channels_first: a = a.T
-        sf.write(uri, a, int(sample_rate), format=format.upper() if isinstance(format, str) else None)
-    torchaudio.load = load; torchaudio.save = save; torchaudio._neva_patched = True
-
 # ---- TTS --------------------------------------------------------------------------------
 def load_tts(preset, ckpt='', vocab='', device_pref='auto'):
     key = f'{preset}|{ckpt}|{vocab}|{device_pref}'
@@ -175,7 +156,6 @@ def load_tts(preset, ckpt='', vocab='', device_pref='auto'):
     if cur['model'] is not None and cur['key'] == key: return cur['model']
     cur['loading'] = True; cur['error'] = None
     try:
-        patch_torchaudio()
         from f5_tts.api import F5TTS
         dev = device_of(device_pref)
         if preset == 'custom':

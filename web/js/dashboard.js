@@ -7,6 +7,7 @@ import { jobProgress, openAddModel, refresh } from './models.js';
 import { dictationButton, modePicker } from './modes.js';
 
 const MODES = [
+  ['sandbox', 'Ruang aman', 'Bekerja di staging, lalu minta persetujuanmu lewat laporan.'],
   ['tanya', 'Tanya dulu', 'Setiap tindakan menulis atau menjalankan sesuatu meminta izinmu.'],
   ['auto-edit', 'Edit otomatis', 'Berkas di folder kerja boleh diubah tanpa tanya.'],
   ['penuh', 'Akses penuh', 'Tidak bertanya sama sekali. Pakai dengan sadar.'],

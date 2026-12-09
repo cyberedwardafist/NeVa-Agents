@@ -257,6 +257,13 @@ async fn execute(app: AppState, run: Arc<Run>, mut chat: Value, model: Value, mo
             let vault = loc.dir("vault").map(|v| s(&v)).unwrap_or_default();
             let default_cwd = settings["workspaces"][0].as_str().unwrap_or("").to_string();
             let rx = run.abort.subscribe();
+            // Ruang aman hanya untuk mode chat; tujuannya folder kerja percakapan (atau folder utama).
+            let sandbox = if mode == "chat" && settings["permissionMode"].as_str() == Some("sandbox") {
+                let target = chat["cwd"].as_str().filter(|c| !c.is_empty()).unwrap_or(&default_cwd).to_string();
+                crate::sandbox::Sandbox::new(loc.dir("workspace").as_deref(), &run.chat_id, &target)
+            } else {
+                None
+            };
             let cx = agent::AgentCtx {
                 app: &app,
                 run: run.clone(),
@@ -268,9 +275,20 @@ async fn execute(app: AppState, run: Arc<Run>, mut chat: Value, model: Value, mo
                 home: &home,
                 vault: &vault,
                 default_cwd: &default_cwd,
+                sandbox: sandbox.clone(),
             };
             match agent::run_agent(cx, &mut chat).await {
-                Ok(o) => (o.to_string(), None),
+                Ok(o) => {
+                    // Selesai di ruang aman -> laporan perubahan yang menunggu persetujuan pengguna.
+                    if let (Some(sb), "done") = (&sandbox, o) {
+                        let prev = chat["review"]["round"].as_u64().unwrap_or(0);
+                        if let Some(rv) = crate::sandbox::build_report(sb, prev) {
+                            chat["review"] = rv.clone();
+                            run.push(json!({ "type": "review", "review": rv }));
+                        }
+                    }
+                    (o.to_string(), None)
+                }
                 Err(e) if e == ABORTED => ("aborted".to_string(), None),
                 Err(e) => ("error".to_string(), Some(e)),
             }

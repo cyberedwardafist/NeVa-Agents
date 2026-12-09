@@ -12,7 +12,7 @@ import { mountUpdate } from './settings-update.js';
 import { ACCENTS, loadLook, saveLook, resetLook, setTheme } from './look.js';
 
 let tab = 'umum';
-const MODES = [['tanya', 'Tanya dulu', 'Membaca otomatis. Menulis berkas, menjalankan perintah, membuka aplikasi, dan alat MCP meminta izinmu setiap kali.'], ['auto-edit', 'Edit otomatis', 'Berkas di folder kerja boleh dibaca/ditulis tanpa tanya. Perintah shell dan kontrol komputer tetap ditanya.'], ['penuh', 'Akses penuh', 'Tidak bertanya sama sekali. Hanya perintah yang pasti merusak sistem yang tetap diblokir. Pakai dengan sadar.']];
+const MODES = [['sandbox', 'Ruang aman', 'Agen bekerja di folder staging tanpa terus bertanya. Di akhir kamu menerima laporan: setujui untuk menerapkan hasilnya, atau tolak dengan alasan agar diperbaiki.'], ['tanya', 'Tanya dulu', 'Membaca otomatis. Menulis berkas, menjalankan perintah, membuka aplikasi, dan alat MCP meminta izinmu setiap kali.'], ['auto-edit', 'Edit otomatis', 'Berkas di folder kerja boleh dibaca/ditulis tanpa tanya. Perintah shell dan kontrol komputer tetap ditanya.'], ['penuh', 'Akses penuh', 'Tidak bertanya sama sekali. Hanya perintah yang pasti merusak sistem yang tetap diblokir. Pakai dengan sadar.']];
 
 export function mountSettings(main, sub) {
   if (['umum', 'izin', 'mesin', 'suara', 'memori', 'tampilan', 'pembaruan'].includes(sub)) tab = sub;
@@ -54,11 +54,13 @@ async function umum(box) {
 const ASK = 'tanya', AUTO = 'auto';
 const PERM_ROWS = ['Baca berkas', 'Tulis berkas', 'Perintah shell', 'Kontrol komputer', 'Alat MCP'];
 const PERM_MATRIX = {
+  sandbox: [AUTO, AUTO, AUTO, ASK, ASK],
   tanya: [AUTO, ASK, ASK, ASK, ASK],
   'auto-edit': [AUTO, AUTO, ASK, ASK, ASK],
   penuh: [AUTO, AUTO, AUTO, AUTO, AUTO],
 };
 const MODE_NOTE = {
+  sandbox: 'Kerja otomatis di staging; tulis/perintah di luarnya, jaringan, dan pasang paket tetap ditanya. Hasil baru masuk ke folder tujuan setelah kamu setujui. Ini pembatas folder, bukan mesin virtual.',
   tanya: 'Cocok kalau kamu ingin melihat setiap perubahan sebelum terjadi.',
   'auto-edit': 'Cocok untuk menulis kode di folder proyek tanpa terus ditanya.',
   penuh: 'Hanya perintah yang pasti merusak sistem yang tetap diblokir.',
@@ -74,7 +76,7 @@ async function izin(box) {
   const modeCard = ([k, l, d]) => {
     const on = s.permissionMode === k;
     return h('button', { class: `perm-card${on ? ' on' : ''}${k === 'penuh' ? ' risk' : ''}`, role: 'radio', 'aria-checked': String(on), onclick: () => setMode(k, l) },
-      h('span', { class: 'perm-head' }, h('b', {}, l), on ? h('span', { class: 'tag' }, 'Aktif') : null),
+      h('span', { class: 'perm-head' }, h('b', {}, l), k === 'sandbox' ? h('span', { class: 'tag ok' }, 'Disarankan') : null, on ? h('span', { class: 'tag' }, 'Aktif') : null),
       h('span', { class: 'perm-desc' }, MODE_NOTE[k]),
       h('span', { class: 'perm-rows' }, PERM_ROWS.map((r, i) => h('span', { class: `perm-row ${PERM_MATRIX[k][i]}` }, h('span', {}, r), h('em', {}, PERM_MATRIX[k][i] === AUTO ? 'Langsung' : 'Tanya')))));
   };

@@ -51,8 +51,12 @@ fn in_workspace(p: &Path, settings: &Value, extra: &[PathBuf]) -> bool {
     roots.iter().any(|r| storage::inside(p, r))
 }
 
-pub fn decide(settings: &Value, loc: &Locations, tool: &ToolDef, args: &Value, cwd: &Path) -> Verdict {
-    let mode = settings["permissionMode"].as_str().unwrap_or("tanya");
+/// `sandbox` = folder staging bila giliran ini berjalan di ruang aman; None = ruang aman tidak aktif (mode "sandbox" jatuh ke "tanya").
+pub fn decide(settings: &Value, loc: &Locations, tool: &ToolDef, args: &Value, cwd: &Path, sandbox: Option<&Path>) -> Verdict {
+    let mut mode = settings["permissionMode"].as_str().unwrap_or("tanya");
+    if mode == "sandbox" && sandbox.is_none() {
+        mode = "tanya";
+    }
     let command = args["command"].as_str().unwrap_or("");
 
     if tool.name == "run_command" && catastrophic(command) {
@@ -62,7 +66,9 @@ pub fn decide(settings: &Value, loc: &Locations, tool: &ToolDef, args: &Value, c
         return v("allow", None, false);
     }
     let always = settings["alwaysAllow"].as_array().map(|a| a.iter().any(|x| x.as_str() == Some(tool.name))).unwrap_or(false);
-    if always && !(tool.name == "run_command" && is_risky(command)) {
+    // Di ruang aman, "selalu izinkan" tidak boleh melewati staging untuk tulis/perintah.
+    let always_ok = always && (mode != "sandbox" || matches!(tool.risk, "mcp" | "ui" | "net"));
+    if always_ok && !(tool.name == "run_command" && is_risky(command)) {
         return v("allow", None, false);
     }
 
@@ -72,6 +78,9 @@ pub fn decide(settings: &Value, loc: &Locations, tool: &ToolDef, args: &Value, c
 
     if mode == "penuh" {
         return v("allow", None, false);
+    }
+    if let (Some(stg), "sandbox") = (sandbox, mode) {
+        return decide_sandbox(settings, tool, args, command, stg, &read_roots);
     }
     match tool.risk {
         "read" => match outside.first() {
@@ -85,6 +94,40 @@ pub fn decide(settings: &Value, loc: &Locations, tool: &ToolDef, args: &Value, c
             if mode == "auto-edit" { v("allow", None, false) } else { v("ask", Some("Mengubah berkas"), false) }
         }
         "exec" => v("ask", Some("Menjalankan perintah di komputer"), is_risky(command)),
+        "net" => {
+            if tool.name == "web_search" || tool.name == "web_fetch" { v("allow", None, false) } else { v("ask", Some("Akses jaringan"), false) }
+        }
+        "ui" => v("ask", Some("Mengendalikan komputer / membuka aplikasi"), false),
+        "mcp" => v("ask", Some("Alat dari server MCP"), false),
+        _ => v("ask", None, false),
+    }
+}
+
+/// Ruang aman: di dalam staging jalan sendiri; menulis di luar staging ditolak (diarahkan kembali ke staging);
+/// perintah yang menyentuh luar staging / memakai jaringan / berisiko tetap ditanya.
+fn decide_sandbox(settings: &Value, tool: &ToolDef, args: &Value, command: &str, stg: &Path, read_roots: &[PathBuf]) -> Verdict {
+    let paths = tools::paths(tool.name, args, stg);
+    match tool.risk {
+        "read" => {
+            let mut extra: Vec<PathBuf> = read_roots.to_vec();
+            extra.push(stg.to_path_buf());
+            match paths.iter().find(|p| !in_workspace(p, settings, &extra)) {
+                Some(p) => v("ask", Some(&format!("Membaca di luar folder kerja: {}", p.display())), false),
+                None => v("allow", None, false),
+            }
+        }
+        "write" => match paths.iter().find(|p| !storage::inside(p, stg)) {
+            Some(p) => v("deny", Some(&format!("Ruang aman: menulis hanya boleh di folder staging {} (diminta: {}). Hasil diterapkan ke folder tujuan setelah pengguna menyetujui laporan.", stg.display(), p.display())), false),
+            None => v("allow", None, false),
+        },
+        "exec" => {
+            let risky = crate::sandbox::risky_command(command);
+            match crate::sandbox::exec_check(command, args["cwd"].as_str(), stg) {
+                Ok(()) if !risky => v("allow", None, false),
+                Ok(()) => v("ask", Some("Perintah berisiko"), true),
+                Err(why) => v("ask", Some(&why), risky),
+            }
+        }
         "net" => {
             if tool.name == "web_search" || tool.name == "web_fetch" { v("allow", None, false) } else { v("ask", Some("Akses jaringan"), false) }
         }

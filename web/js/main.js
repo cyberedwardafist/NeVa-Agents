@@ -7,6 +7,7 @@ import { mountExt } from './ext.js';
 import { mountSettings } from './settings.js';
 import { mountDashboard } from './dashboard.js';
 import { mountNeuron } from './neuron.js';
+import { mountToken } from './token.js';
 import { runSetup } from './setup.js';
 import { applyLook, toggleTheme, isDark } from './look.js';
 import { toggleSidebar } from './sidebar.js';
@@ -76,12 +77,14 @@ function route() {
   cleanup?.(); cleanup = null; teardownChat();
   document.body.classList.remove('sb-open');
   if (a === 'model') { S.route = { page: 'model', sub: b || 'terpasang' }; cleanup = mountModels(main, S.route.sub); }
+  else if (a === 'token') { S.route = { page: 'token' }; cleanup = mountToken(main); }
   else if (a === 'pengetahuan') { S.route = { page: 'pengetahuan' }; cleanup = mountNeuron(main); }
   else if (a === 'ekstensi') { S.route = { page: 'ekstensi', sub: b || 'skill' }; cleanup = mountExt(main, S.route.sub); }
   else if (a === 'pengaturan') { S.route = { page: 'pengaturan', sub: b || 'umum' }; cleanup = mountSettings(main, S.route.sub); }
   else if (a === 'c' && b) { S.route = { page: 'chat', id: b }; cleanup = mountChat(main, b); }
   else if (a === 'baru') { S.route = { page: 'chat', id: null }; cleanup = mountChat(main, null); }
   else { S.route = { page: 'beranda' }; cleanup = mountDashboard(main); }
+  document.documentElement.dataset.page = S.route.page; // dipakai CSS untuk menyembunyikan elemen global di halaman tertentu
   drawSidebar();
 }
 
@@ -103,6 +106,7 @@ function drawSidebar(onlyFoot) {
   const NAV = [
     ['beranda', 'home', 'Beranda', go('#/')],
     ['model', 'box', 'Model', go('#/model'), jobs ? `${jobs} unduh` : st.models.length],
+    ['token', 'coin', 'Token', go('#/token')],
     ['pengetahuan', 'graph', 'Pengetahuan', go('#/pengetahuan')],
     ['ekstensi', 'bolt', 'Ekstensi', go('#/ekstensi/skill')],
     ['pengaturan', 'gear', 'Pengaturan', go('#/pengaturan/umum')],

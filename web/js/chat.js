@@ -16,7 +16,7 @@ const TOOL_LABEL = {
   comfyui_generate: 'Buat gambar (ComfyUI)', upscayl_run: 'Upscayl', buzz_transcribe: 'Transkripsi (Buzz)',
 };
 const TOOL_ICON = { read_file: 'file', write_file: 'file', edit_file: 'edit', search_files: 'search', run_command: 'term', web_search: 'globe', web_fetch: 'globe', screenshot: 'image', comfyui_generate: 'image', upscayl_run: 'image', list_dir: 'folder', use_skill: 'bolt', update_tasks: 'menu', present_files: 'download' };
-const MODE_LABEL = { tanya: 'Tanya dulu', 'auto-edit': 'Edit otomatis', penuh: 'Akses penuh' };
+const MODE_LABEL = { sandbox: 'Ruang aman', tanya: 'Tanya dulu', 'auto-edit': 'Edit otomatis', penuh: 'Akses penuh' };
 const toolLabel = (n) => TOOL_LABEL[n] || (n.startsWith('mcp__') ? n.split('__').slice(1).join(' · ') : n);
 const argSummary = (name, a = {}) => a.command || a.path || a.query || a.url || a.target || a.app || a.prompt || a.question || a.name || a.keys || (a.tasks ? `${a.tasks.length} tugas` : '') || '';
 
@@ -179,7 +179,7 @@ async function load(id) {
   renderAll(msgs, chat.pending);
   renderTasks(chat.tasks);
   finalize(msgs);
-  if (chat.run) subscribe();
+  if (chat.run) subscribe(); else showReview(chat.review);
   scrollEnd(true);
 }
 
@@ -340,6 +340,12 @@ function makeGroup() {
 
 function groupOf(refs) {
   if (refs.group) return refs.group;
+  if (refs.turn) { // semua langkah satu giliran masuk satu kelompok yang sama, bukan satu kelompok per pesan
+    const t = refs.turn;
+    if (!t.group) { t.group = makeGroup(); refs.tools.append(t.group.el); if (refs.think) t.group.list.prepend(refs.think.el); }
+    refs.group = t.group;
+    return t.group;
+  }
   refs.group = makeGroup();
   refs.tools.append(refs.group.el);
   return refs.group;
@@ -359,7 +365,7 @@ function consolidate() {
   }
   if (cur.length) turns.push(cur);
   for (const turn of turns) {
-    if (turn.length < 2) continue;
+    if (turn.length < 2 || turn.some((r) => r.shared)) continue;
     const last = turn.at(-1);
     const hasFinal = !!last.msg.content && last.calls.size === 0;
     const inter = hasFinal ? turn.slice(0, -1) : turn;
@@ -493,6 +499,50 @@ function finalize(msgs) {
   showShared(files);
 }
 
+/** Laporan hasil kerja (ruang aman): daftar berkas baru/diubah, tombol Setujui, dan Tolak dengan alasan. */
+function showReview(rv) {
+  if (!V) return;
+  V.list.querySelectorAll('.review-card').forEach((e) => e.remove());
+  if (!rv || rv.status !== 'pending' || V.busy) return;
+  const files = rv.files || [];
+  const total = rv.total || files.length;
+  const nNew = files.filter((f) => f.status === 'baru').length;
+  const nMod = files.length - nNew;
+  const root = String(rv.staging || '').replace(/[\\/]+$/, '');
+  const id = V.chat.id;
+  const rows = files.map((f) => h('button', { class: 'rv-file', title: 'Lihat berkas di panel samping', onclick: () => openFile({ path: `${root}/${f.path}`, name: f.path.split('/').pop() }) },
+    h('span', { class: `rv-chip ${f.status === 'baru' ? 'new' : 'mod'}` }, f.status === 'baru' ? 'Baru' : 'Diubah'),
+    h('span', { class: 'rv-name mono' }, f.path),
+    h('span', { class: 'faint small' }, f.lines != null ? `${f.lines} baris` : fmtBytes(f.size || 0))));
+  let mode = 'fix';
+  const note = h('textarea', { rows: 3, 'aria-label': 'Alasan menolak', placeholder: 'Contoh: tombol hadiah belum menampilkan hujan, dan warna pantainya terlalu gelap.' });
+  const seg = h('div', { class: 'seg' }, [['fix', 'Perbaiki yang sudah ada'], ['redo', 'Ulangi dari awal']].map(([k, l]) => h('button', { type: 'button', class: k === mode ? 'on' : '', onclick: (e) => { mode = k; seg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === e.currentTarget)); } }, l)));
+  const card = h('section', { class: 'review-card', role: 'group', 'aria-label': 'Laporan hasil kerja' });
+  const lock = (on) => card.querySelectorAll('button, textarea').forEach((b) => { b.disabled = on; });
+  const approve = async () => {
+    lock(true);
+    try { const r = await post(`/api/chats/${id}/review/approve`); toast(`${r.applied} berkas diterapkan`, 'ok'); await load(id); } catch (e) { toast(e.message, 'err'); lock(false); }
+  };
+  const reject = async () => {
+    lock(true);
+    try { await post(`/api/chats/${id}/review/reject`, { note: note.value.trim(), mode, modelId: V.modelId }); emit('chats'); await load(id); } catch (e) { toast(e.message, 'err'); lock(false); }
+  };
+  const form = h('div', { class: 'rv-reject', hidden: true },
+    h('label', {}, 'Kenapa kamu menolak? Apa yang perlu diperbaiki?'), note, seg,
+    h('div', { class: 'rv-row' }, h('button', { class: 'btn danger', onclick: reject }, 'Kirim alasan ke NeVa'), h('button', { class: 'btn', onclick: () => { form.hidden = true; actions.hidden = false; } }, 'Batal')));
+  const actions = h('div', { class: 'rv-row' },
+    h('button', { class: 'btn pri', onclick: approve }, icon('check'), 'Setujui & terapkan'),
+    h('button', { class: 'btn danger', onclick: () => { form.hidden = false; actions.hidden = true; note.focus(); } }, 'Tolak…'),
+    h('span', { class: 'faint small' }, 'Berkas lama yang tertimpa dicadangkan otomatis.'));
+  card.append(
+    h('div', { class: 'rv-head' }, icon('shield'), h('div', { class: 'grow' }, h('b', {}, rv.round > 1 ? `Laporan hasil kerja · revisi ${rv.round}` : 'Laporan hasil kerja'),
+      h('span', { class: 'small muted' }, `${total} berkas · ${nNew} baru · ${nMod} diubah · akan diterapkan ke ${rv.target}`))),
+    h('div', { class: 'rv-files' }, rows, rv.more ? h('div', { class: 'faint small rv-more' }, `+${rv.more} berkas lain`) : null),
+    actions, form);
+  V.list.append(card);
+  scrollEnd();
+}
+
 function showShared(files) {
   const seen = new Set();
   const list = (files || []).filter((f) => f?.path && !seen.has(f.path) && seen.add(f.path));
@@ -550,6 +600,7 @@ async function retry() {
 function subscribe() {
   if (V.es) V.es.close();
   V.runFiles = [];
+  V.turn = { calls: new Map(), group: null };
   setBusy(true);
   const es = new EventSource(`/api/chats/${V.chat.id}/events?last=0`);
   V.es = es;
@@ -573,7 +624,8 @@ function handle(ev) {
     case 'assistant_start': {
       setStatus(null);
       const m = { id: ev.id, role: 'assistant', content: '', thinking: '', toolCalls: [], ts: Date.now() };
-      const refs = { think: null, tools: h('div'), text: h('div', { class: 'md' }), calls: new Map(), msg: m };
+      V.turn ||= { calls: new Map(), group: null };
+      const refs = { think: null, tools: h('div'), text: h('div', { class: 'md' }), calls: V.turn.calls, msg: m, turn: V.turn, shared: true };
       refs.text.hidden = true;
       const root = h('div', { class: 'msg ai' }, h('div', { class: 'body' }, refs.text, refs.tools));
       refs.root = root; V.refs.set(ev.id, refs); V.lastAssistant = ev.id;
@@ -583,7 +635,7 @@ function handle(ev) {
     case 'text': { const r = V.refs.get(ev.id); if (!r) break; r.msg.content += ev.delta; r.text.hidden = false; r.think?.finish?.(); schedule(r); chatBus.emit({ type: 'text', id: ev.id, full: r.msg.content }); break; }
     case 'thinking': {
       const r = V.refs.get(ev.id); if (!r) break;
-      if (!r.think) { r.think = makeThink('', true); r.root.querySelector('.body').prepend(r.think.el); r.think.el.open = true; }
+      if (!r.think) { r.think = makeThink('', true); const tg = r.turn?.group; if (tg) tg.list.append(r.think.el); else r.root.querySelector('.body').prepend(r.think.el); r.think.el.open = true; }
       r.msg.thinking += ev.delta; r.think.tx.textContent = r.msg.thinking; scrollEnd(); break;
     }
     case 'assistant_end': {
@@ -599,9 +651,12 @@ function handle(ev) {
     case 'tool_output': { const c = V.callIndex?.get(ev.callId); if (c) { if (!c.live) { c.live = h('pre', {}); c.resBox.append(h('div', { class: 'lbl' }, 'Keluaran langsung'), c.live); } c.live.textContent = (c.live.textContent + ev.delta).slice(-6000); } break; }
     case 'tool_result': { const c = V.callIndex?.get(ev.callId); if (c) { fillResult(c, ev.status, ev.result); if (ev.result.files?.length) { if (c.name === 'present_files') V.runFiles.push(...ev.result.files); openFile(ev.result.files[0]); } } document.getElementById('ap-' + ev.callId)?.remove(); break; }
     case 'tasks': renderTasks(ev.tasks); break;
+    case 'review': V.review = ev.review; break;
     case 'done': {
       setStatus(null); V.es?.close(); V.es = null; setBusy(false);
       finalize();
+      if (!ev.error) showReview(V.review);
+      V.review = null;
       chatBus.emit({ type: 'done', error: ev.error || null, outcome: ev.outcome, fulls: Object.fromEntries([...V.refs].map(([k, r]) => [k, r.msg.content || ''])) });
       if (ev.error) V.list.append(h('div', { class: 'callout err' }, ev.error));
       else if (ev.outcome === 'max_steps') V.list.append(h('div', { class: 'callout warn' }, 'Berhenti: batas langkah tercapai. Tulis "lanjutkan" untuk meneruskan.'));
@@ -696,6 +751,7 @@ function pickModel(anchor) {
 function pickMode(anchor) {
   const cur = S.state.settings.permissionMode;
   menu(anchor, [
+    { label: 'Ruang aman', sub: 'Kerja otomatis di staging; kamu menyetujui laporannya', sel: cur === 'sandbox', icon: 'shield', run: () => setMode('sandbox') },
     { label: 'Tanya dulu', sub: 'Membaca otomatis; mengubah/menjalankan butuh izin', sel: cur === 'tanya', icon: 'shield', run: () => setMode('tanya') },
     { label: 'Edit otomatis', sub: 'Berkas di folder kerja otomatis; perintah tetap ditanya', sel: cur === 'auto-edit', icon: 'edit', run: () => setMode('auto-edit') },
     { label: 'Akses penuh', sub: 'Tanpa tanya (perintah merusak tetap diblokir)', sel: cur === 'penuh', icon: 'bolt', run: () => setMode('penuh') },

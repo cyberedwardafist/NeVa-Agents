@@ -27,7 +27,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use crate::config::Store;
 use crate::error::{json_error, ApiError};
 use crate::home::{self, resolve, s};
-use crate::{engine, fsbrowse, hf, jobs, mcp, models, registry, runs, safety, skills, storage, store, updater, vault};
+use crate::{engine, fsbrowse, hf, jobs, mcp, models, registry, runs, safety, sandbox, skills, storage, store, updater, vault};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MASK: &str = "••••••••";
@@ -391,7 +391,7 @@ async fn put_settings(State(st): State<AppState>, body: Bytes) -> Res {
     }
     if let Some(m) = patch.get("permissionMode") {
         let falsy = m.is_null() || m.as_str() == Some("");
-        if !falsy && !matches!(m.as_str(), Some("tanya" | "auto-edit" | "penuh")) {
+        if !falsy && !matches!(m.as_str(), Some("tanya" | "auto-edit" | "penuh" | "sandbox")) {
             return Err(ApiError::bad("Mode izin tidak valid."));
         }
     }
@@ -1049,6 +1049,89 @@ async fn chat_approve(State(st): State<AppState>, Path(id): Path<String>, body: 
     Ok(Json(json!({ "ok": ok })))
 }
 
+// ---- ruang aman: laporan hasil kerja -> setujui (terapkan) atau tolak (beri alasan) ----------------
+
+fn pending_review(st: &AppState, id: &str) -> Result<(PathBuf, Value, Value), ApiError> {
+    ensure_idle(st, id)?;
+    let dir = chats_dir(st)?;
+    let c = store::get_chat(&dir, id).ok_or_else(|| not_found("Percakapan tidak ditemukan."))?;
+    let rv = c["review"].clone();
+    if rv["status"].as_str() != Some("pending") {
+        return Err(ApiError::bad("Tidak ada laporan yang menunggu persetujuan.").with_code("NO_REVIEW"));
+    }
+    Ok((dir, c, rv))
+}
+
+/// Setuju: salin berkas dari staging ke folder tujuan (yang ditimpa dicadangkan), kosongkan staging, serahkan hasilnya sebagai kartu berkas.
+async fn review_approve(State(st): State<AppState>, Path(id): Path<String>) -> Res {
+    let (dir, mut c, mut rv) = pending_review(&st, &id)?;
+    let sb = sandbox::Sandbox::from_review(&rv).ok_or_else(|| ApiError::bad("Data laporan rusak; minta NeVa mengerjakan ulang."))?;
+    let files: Vec<String> = rv["files"].as_array().into_iter().flatten().filter_map(|f| f["path"].as_str().map(String::from)).collect();
+    // Laporan membatasi daftar; terapkan semua berkas yang berubah, bukan hanya yang tampil.
+    let files = if rv["more"].as_u64().unwrap_or(0) > 0 {
+        match sandbox::build_report(&sb, 0) {
+            Some(full) => full["files"].as_array().into_iter().flatten().filter_map(|f| f["path"].as_str().map(String::from)).collect(),
+            None => files,
+        }
+    } else {
+        files
+    };
+    let base = sandbox::staging_base(st.store.locations().dir("workspace").as_deref());
+    let backup = base.join("_backup").join(&id).join(store::now_ms().to_string());
+    let sb2 = sb.clone();
+    let applied = tokio::task::spawn_blocking(move || sandbox::apply(&sb2, &backup, &files))
+        .await
+        .map_err(|e| ApiError::bad(e.to_string()))?
+        .map_err(ApiError::bad)?;
+    let entries = sandbox::deliver_entries(&sb, &applied);
+    sb.cleanup();
+    rv["status"] = json!("approved");
+    rv["appliedAt"] = json!(store::now_ms());
+    rv["applied"] = json!(applied.len());
+    c["review"] = rv;
+    let target = sb.target.display().to_string();
+    if let Some(a) = c["messages"].as_array_mut() {
+        a.push(json!({
+            "id": store::uid("m_"),
+            "role": "assistant",
+            "content": format!("Hasil disetujui: {} berkas diterapkan ke `{}`. Berkas lama yang tertimpa dicadangkan.", applied.len(), target),
+            "toolCalls": [{
+                "id": store::uid("t_"), "name": "present_files", "args": "{}", "status": "done",
+                "result": { "text": format!("{} berkas diserahkan ke pengguna.", entries.len()), "isError": false, "files": entries, "ms": 0 }
+            }],
+            "ts": store::now_ms(),
+        }));
+    }
+    store::save(&dir, &mut c).map_err(|e| ApiError::bad(e.to_string()))?;
+    Ok(Json(json!({ "ok": true, "applied": applied.len(), "target": target })))
+}
+
+/// Tolak: simpan alasan, lalu jalankan giliran baru yang memperbaiki staging yang sama ("fix") atau mengulang dari awal ("redo").
+async fn review_reject(State(st): State<AppState>, Path(id): Path<String>, body: Bytes) -> ResR {
+    let b = parse(&body);
+    let (dir, mut c, mut rv) = pending_review(&st, &id)?;
+    let note = b["note"].as_str().unwrap_or("").trim().chars().take(4000).collect::<String>();
+    let redo = b["mode"].as_str() == Some("redo");
+    if redo {
+        if let Some(sb) = sandbox::Sandbox::from_review(&rv) {
+            sb.cleanup();
+        }
+    }
+    rv["status"] = json!("rejected");
+    rv["note"] = json!(note);
+    rv["redo"] = json!(redo);
+    c["review"] = rv;
+    store::save(&dir, &mut c).map_err(|e| ApiError::bad(e.to_string()))?;
+    let why = if note.is_empty() { "Tidak ada alasan tertulis; tanyakan dulu bagian mana yang perlu diubah.".to_string() } else { format!("Alasan: {note}") };
+    let text = if redo {
+        format!("Hasil di ruang aman kutolak. {why}\n\nKerjakan ulang dari awal sesuai alasan itu.")
+    } else {
+        format!("Hasil di ruang aman kutolak. {why}\n\nPerbaiki hasil yang sudah ada di staging sesuai alasan itu; jangan membuat ulang semuanya.")
+    };
+    let out = runs::start_run(&st, &id, runs::StartArgs { text: Some(text), model_id: opt_str(&b["modelId"]), ..Default::default() })?;
+    Ok(accepted(out))
+}
+
 async fn chat_events(State(st): State<AppState>, Path(id): Path<String>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
     let last: u64 = headers
         .get("last-event-id")
@@ -1260,6 +1343,25 @@ async fn models_patch(State(st): State<AppState>, Path(id): Path<String>, body: 
     let settings = st.store.load_settings();
     let loaded = models::via_of(&m, &settings) == "llama.cpp" && st.llama.is_ready(&id);
     Ok(Json(models::public_model(&m, &settings, loaded)))
+}
+
+/// Pemakaian token per hari dan per model (halaman Token). Model yang tidak ada lagi di daftar ditandai `removed`.
+async fn usage_get(State(st): State<AppState>) -> Res {
+    let Some(root) = st.store.root() else { return Ok(Json(json!({ "days": [], "models": [] }))) };
+    let settings = st.store.load_settings();
+    let live: HashMap<String, bool> = st
+        .store
+        .dir("models")
+        .map(|d| registry::list(&d))
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|m| {
+            let id = m["id"].as_str()?.to_string();
+            let missing = models::public_model(m, &settings, false)["missing"].as_bool().unwrap_or(false);
+            Some((id, missing))
+        })
+        .collect();
+    Ok(Json(crate::usage::summary(&root, &live)))
 }
 
 async fn models_delete(State(st): State<AppState>, Path(id): Path<String>, Query(q): Query<HashMap<String, String>>) -> Res {
@@ -1667,6 +1769,7 @@ pub async fn start() -> io::Result<Running> {
     let app = Router::new()
         .route("/api/health", get(health))
         .route("/api/state", get(state))
+        .route("/api/usage", get(usage_get))
         .route("/api/settings", put(put_settings))
         .route("/api/storage", get(storage_get))
         .route("/api/setup/info", get(setup_info))
@@ -1685,6 +1788,8 @@ pub async fn start() -> io::Result<Running> {
         .route("/api/chats/:id/version", post(chat_version))
         .route("/api/chats/:id/stop", post(chat_stop))
         .route("/api/chats/:id/approve", post(chat_approve))
+        .route("/api/chats/:id/review/approve", post(review_approve))
+        .route("/api/chats/:id/review/reject", post(review_reject))
         .route("/api/chats/:id/events", get(chat_events))
         .route("/api/models/inspect-local", post(models_inspect_local))
         .route("/api/models/import-local", post(models_import_local))

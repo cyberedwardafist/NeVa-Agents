@@ -27,7 +27,7 @@ use crate::store::now_ms;
 
 type Res = Result<Json<Value>, ApiError>;
 
-const ROOT_FILES: [&str; 2] = ["pengaturan.json", ".token"];
+const ROOT_FILES: [&str; 3] = ["pengaturan.json", ".token", crate::usage::FILE];
 const ROOT_KEY: &str = "_root";
 
 fn parse(b: &Bytes) -> Value {

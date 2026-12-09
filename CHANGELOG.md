@@ -1,7 +1,20 @@
 # Changelog
 
+## 2.2.0
+- **Mode izin "Ruang aman"**: agen bekerja di folder staging (`<workspace>/_staging/<id percakapan>`), jadi baca/tulis/perintah lokal di sana tidak perlu izin. Perintah yang menyentuh luar staging (`..`, path mutlak, `~`), memakai jaringan, memasang paket, atau berisiko tetap ditanya; menulis di luar staging ditolak. Tulisan ke folder tujuan dialihkan ke staging (salin-saat-tulis). Ini pembatas folder, bukan isolasi proses.
+- **Laporan hasil kerja**: di akhir giliran muncul kartu berisi berkas baru/diubah. *Setujui & terapkan* menyalin hasil ke folder tujuan (berkas yang tertimpa dicadangkan di `_staging/_backup`) dan menyerahkan kartu berkas; *Tolak…* meminta alasan lalu agen memperbaiki staging yang sama atau mengulang dari awal.
+- Langkah kerja satu giliran kini masuk satu kelompok saat berjalan (tidak lagi satu per pesan).
+- Perintah PowerShell memakai `a && b` otomatis diterjemahkan (Windows PowerShell 5.1 tidak mengenalnya); prompt sistem memuat catatan sintaks PowerShell.
+- **Mode Live**: kontrol bawah dibuat ulang: tombol bulat Kamera dan Layar di kiri, pil tengah berisi Tambah (+, balik kamera / ketik pesan), pengaturan suara, titik-titik suara, mic utama, bisukan, "Terus", dan pemilih model, serta tombol Jeda di kanan (jeda menghentikan dengar/bicara dan mematikan dengar otomatis sampai dilanjutkan). Di layar sempit pemilih model disembunyikan. Mode Voice tidak berubah.
+- Tombol palet tema latar disembunyikan di halaman Pengetahuan saja (router memasang `data-page` di `<html>`).
+- Endpoint baru: `POST /api/chats/:id/review/approve` dan `/review/reject`. File baru: `src/sandbox.rs` (dengan tes), `web/css/review.css`. `permissions::decide` menerima parameter `sandbox`.
+
 ## 2.1.9
-- **Suara F5-TTS (Windows)**: "Membuat contoh suara" gagal dengan galat `Could not load libtorchcodec` karena torchaudio terbaru memuat audio lewat torchcodec yang butuh DLL FFmpeg. Sidecar kini mengganti `torchaudio.load/save` dengan `soundfile`, jadi FFmpeg tidak diperlukan lagi. Python 3.13 kini ikut memasang `audioop-lts` (dibutuhkan pydub).
+- **Halaman Token** (sidebar → Token, `#/token`): ringkasan (total, rata-rata per hari aktif, hari ini, token masuk/keluar), kalender aktivitas per hari dengan pilihan tahun (setahun terakhir untuk tahun berjalan, tahun lain penuh), dan rincian per model dengan pencarian, filter mesin (Ollama/llama.cpp/API), filter status, dan halaman. Warna mengikuti tema dan aksen aplikasi.
+- **Model yang sudah dihapus tetap tampil** dan ditandai "Sudah dihapus" (nama dicoret, tanggal dihapus, terakhir dipakai); model yang masih terdaftar tetapi berkas GGUF-nya hilang ditandai "Berkas hilang". Model dipasang lagi dengan id yang sama kembali dianggap ada.
+- Token dicatat tiap giliran jawaban di `agent.rs` (angka `usage` dari mesin; bila tidak ada, perkiraan). Disimpan di `pemakaian-token.json` di folder akar (ikut berpindah saat lokasi data dipindah). Hari mengikuti jam komputer.
+- Endpoint baru: `GET /api/usage`. File baru: `src/usage.rs` (dengan tes), `web/js/token.js`, `web/css/token.css`.
+- Catatan: pemakaian sebelum versi ini tidak ada datanya, jadi kalender mulai kosong.
 
 ## 2.1.8
 - **Tema latar**: tombol palet kini polos dan sejajar dengan tombol hapus; pilihan tema berjejer dua dengan panel yang lebih ringkas.

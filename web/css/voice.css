@@ -95,3 +95,32 @@ html.sb-collapsed .vo-top .vo-side{display:inline-flex}
 .ic-btn.mic.rec{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);animation:vopulse 1.4s ease-in-out infinite}
 .ic-btn.mic.busy{opacity:.55}
 @media (prefers-reduced-motion:reduce){.ic-btn.mic.rec{animation:none}}
+
+/* Live: [kamera] [layar] [pill kontrol] [jeda] */
+.vo-bar.dk{gap:12px;padding:26px 18px 28px;max-width:min(1000px,100%);width:100%;margin:0 auto;box-sizing:border-box;justify-content:stretch}
+.dk-round{flex:none;width:52px;height:52px;border-radius:50%;display:grid;place-items:center;padding:0;border:1px solid var(--edge);background:var(--glass);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);color:var(--text);box-shadow:var(--shadow);transition:background .15s,color .15s}
+.dk-round .i{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.dk-round:hover{background:var(--accent-soft)}
+.dk-round.on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.dk-pill{flex:1;min-width:0;height:56px;display:flex;align-items:center;gap:6px;padding:0 10px 0 12px;border-radius:999px;border:1px solid var(--edge);background:var(--glass);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);box-shadow:var(--shadow)}
+.dk-ic,.dk-mini,.dk-auto{flex:none;width:38px;height:38px;border-radius:12px;border:0;background:transparent;color:var(--text);display:grid;place-items:center;padding:0;box-shadow:none;transition:background .15s,color .15s}
+.dk-ic .i,.dk-mini .i,.dk-auto .i{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.dk-ic[hidden]{display:none}
+.dk-ic:hover,.dk-mini:hover,.dk-auto:hover{background:var(--accent-soft)}
+.dk-mini.on{color:var(--danger)}
+.dk-auto.on{background:var(--accent-soft);color:var(--accent)}
+.dk-dots{flex:1;min-width:40px;height:30px}
+.dk-pill .vo-mic{width:46px;height:46px;flex:none;margin:0 6px;box-shadow:0 4px 16px rgba(46,107,106,.35)}
+.dk-pill .vo-mic .i{width:20px;height:20px}
+.dk-model{flex:none;max-width:190px;display:inline-flex;align-items:center;gap:6px;height:38px;padding:0 8px 0 10px;border:0;border-radius:12px;background:transparent;color:var(--muted);font:500 14px var(--sans)}
+.dk-model span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dk-model .i{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;flex:none}
+.dk-model:hover{background:var(--accent-soft);color:var(--text)}
+.vo.paused .dk-dots{opacity:.35}
+.vo-bar.dk button:disabled{opacity:.45;cursor:default}
+.vo-bar.dk button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.vo.live.has-video .dk-round,.vo.live.has-video .dk-pill{background:rgba(18,22,21,.62);border-color:rgba(255,255,255,.2);color:#fff}
+.vo.live.has-video .dk-round.on{background:var(--accent);color:var(--accent-ink)}
+.vo.live.has-video .dk-ic,.vo.live.has-video .dk-mini{color:#fff}
+.vo.live.has-video .dk-model{color:rgba(255,255,255,.8)}
+@media (max-width:700px){.dk-model{display:none}.dk-dots{min-width:8px}.dk-pill .vo-mic{margin:0 2px}.vo-bar.dk{gap:8px;padding:20px 10px 22px}.dk-round{width:44px;height:44px}.dk-pill{gap:2px;padding:0 6px}.dk-ic,.dk-mini,.dk-auto{width:34px;height:34px}}

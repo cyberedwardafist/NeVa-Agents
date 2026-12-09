@@ -3,7 +3,8 @@
 //  Live    = Voice + kamera / layar penuh; tangkapan terbaru ikut dikirim ke model tiap giliran (butuh model vision)
 //  Standby = pulau kecil melayang di tepi layar, siaga menunggu kata panggil; tahan = bagikan layar
 import { h, icon, markSvg, toast, menu } from './util.js';
-import { S, emit } from './store.js';
+import { S, emit, activeModel } from './store.js';
+import { put } from './api.js';
 import { createVoice, loadCfg, saveCfg } from './voice.js';
 import { toggleSidebar } from './sidebar.js';
 import { chatBus, ask as chatAsk, isBusy, stopAnswer, hasChat, voiceHost } from './chat.js';
@@ -186,7 +187,9 @@ function tagText() {
 }
 const metricText = () => { if (!cfg.debug || !eng) return ''; const m = eng.metrics, f = (l, v) => (v ? `${l} ${v >= 1000 ? (v / 1000).toFixed(1) + ' dtk' : Math.round(v) + ' ms'}` : ''); return [f('STT', m.stt), f('token pertama', m.llm), f('suara pertama', m.first), m.barge ? `menyela ${m.barge}×` : ''].filter(Boolean).join(' · ') || 'latensi: belum ada data'; };
 
+let livePaused = false;
 function micAction() {
+  if (livePaused) return;
   const e = eng, s = e.state;
   if (s === 'idle') e.listen();
   else if (s === 'listen') e.finishListening();
@@ -205,29 +208,60 @@ function buildOverlay(mode) {
   const btnMic = h('button', { class: 'vo-mic', title: 'Ketuk untuk bicara / berhenti (Spasi)', onclick: micAction }, icon('mic'));
   const btnMute = h('button', { class: 'vo-b', title: 'Bisukan mikrofon', onclick: () => { cfg.muted = !cfg.muted; save(); eng.applyCfg(); if (cfg.muted && eng.state === 'listen') eng.cancel(); sync(); } }, icon('micoff'));
   const btnAuto = h('button', { class: 'vo-b', title: 'Percakapan terus: otomatis mendengar lagi setelah NeVa selesai bicara', onclick: () => { cfg.auto = !cfg.auto; save(); sync(); } }, icon('retry'));
-  const btnCam = h('button', { class: 'vo-b', title: 'Kamera', onclick: async () => { try { if (media.kind === 'camera') stopMedia(); else await startCamera(); } catch { note('Kamera tidak bisa dibuka (izin ditolak?).', true); } sync(); } }, icon('cam'));
+  const btnCam = h('button', { class: 'vo-b', title: 'Kamera', onclick: async () => { try { if (media.kind === 'camera') stopMedia(); else await startCamera(); } catch { note('Kamera tidak bisa dibuka (izin ditolak?).', true); } sync(); } }, icon('camoff'));
   const btnScr = h('button', { class: 'vo-b', title: 'Bagikan layar', onclick: async () => { try { if (media.kind === 'screen') stopMedia(); else await startScreen(); } catch { note('Berbagi layar dibatalkan atau tidak didukung.', true); } sync(); } }, icon('screen'));
   const btnFlip = h('button', { class: 'vo-b', title: 'Balik kamera', onclick: async () => { try { await startCamera(media.facing === 'user' ? 'environment' : 'user'); } catch {} sync(); } }, icon('flip'));
   const btnEnd = h('button', { class: 'vo-b end', title: 'Selesai — kembali ke chat', onclick: () => leave() }, icon('x'));
   const btnSide = h('button', { class: 'ic-btn vo-side', title: 'Buka sidebar (Ctrl B)', 'aria-label': 'Buka/tutup sidebar', onclick: toggleSidebar }, icon('panel'));
   const top = h('div', { class: 'vo-top' }, btnSide, h('span', { class: 'vo-mode' }, icon(live ? 'live' : 'voice'), live ? 'Live' : 'Voice'), tagEl, metEl, h('span', { class: 'sp' }), btnEnd);
-  const bar = h('div', { class: 'vo-bar' }, btnMute, ...(live ? [btnCam, btnScr, btnFlip] : []), btnMic, btnAuto);
+  // Live: [kamera] [layar] [ pill: + · pengaturan · titik-titik suara · mic · bisu · terus · model ] [jeda]
+  livePaused = false;
+  const dkBtn = (cls, title, ic, fn) => h('button', { class: cls, type: 'button', title, 'aria-label': title, onclick: fn }, icon(ic));
+  const btnPlus = dkBtn('dk-ic', 'Tambah: balik kamera, ketik pesan', 'plus', (e) => menu(e.currentTarget, [
+    media.kind === 'camera' ? { label: 'Balik kamera', icon: 'flip', run: () => btnFlip.click() } : null,
+    { label: 'Ketik pesan', sub: 'Kembali ke chat', icon: 'chat', run: () => leave() },
+  ].filter(Boolean), { up: true }));
+  const btnTune = dkBtn('dk-ic', 'Pengaturan suara', 'sliders', () => { location.hash = '#/pengaturan/suara'; });
+  const cvDots = h('canvas', { class: 'dk-dots', 'aria-hidden': 'true' });
+  const modelName = h('span', {}, '');
+  const btnModel = h('button', { class: 'dk-model', type: 'button', title: 'Ganti model', 'aria-haspopup': 'menu', onclick: (e) => menu(e.currentTarget, (S.state?.models || []).map((m) => ({ label: m.name, sel: m.id === activeModel()?.id, run: async () => { await put('/api/settings', { activeModel: m.id }); emit('state'); sync(); } })), { up: true, align: 'right' }) }, modelName, icon('chevd'));
+  let autoWas = false;
+  const btnPause = h('button', { class: 'dk-round', type: 'button', title: 'Jeda', 'aria-pressed': 'false', onclick: () => {
+    livePaused = !livePaused;
+    if (livePaused) { autoWas = !!cfg.auto; cfg.auto = false; eng.applyCfg(); eng.cancel(); } else { cfg.auto = autoWas; eng.applyCfg(); }
+    sync();
+  } }, icon('pause'));
+  for (const b of [btnCam, btnScr]) b.classList.add('dk-round');
+  btnFlip.classList.add('dk-ic'); btnFlip.classList.remove('vo-b');
+  btnMute.classList.add('dk-mini'); btnAuto.classList.add('dk-auto');
+  const bar = live
+    ? h('div', { class: 'vo-bar dk' }, btnCam, btnScr, h('div', { class: 'dk-pill', role: 'toolbar', 'aria-label': 'Kontrol Live' }, btnPlus, btnTune, btnFlip, cvDots, btnMic, btnMute, btnAuto, btnModel), btnPause)
+    : h('div', { class: 'vo-bar' }, btnMute, btnMic, btnAuto);
   if (live) { media.video.className = 'vo-video'; wrapCam.append(media.video); }
   root.append(live ? wrapCam : h('div'), top, h('div', { class: 'vo-center' }, cv, cap, apBox), bar);
   cap.append(userLn, aiLn, st);
   document.getElementById('main').append(root);
   const stopWave = wave(cv, () => eng?.state || 'idle');
+  const stopDots = live ? dots(cvDots, () => (livePaused ? 'idle' : eng?.state || 'idle')) : () => {};
   let noteT = 0, curState = 'idle';
 
   function sync() {
     btnMute.classList.toggle('on', !!cfg.muted); btnMute.replaceChildren(icon(cfg.muted ? 'micoff' : 'mic')); btnMute.title = cfg.muted ? 'Bunyikan mikrofon' : 'Bisukan mikrofon';
     btnAuto.classList.toggle('on', !!cfg.auto); btnAuto.setAttribute('aria-pressed', !!cfg.auto);
     btnCam.classList.toggle('on', media.kind === 'camera'); btnScr.classList.toggle('on', media.kind === 'screen'); btnFlip.hidden = media.kind !== 'camera';
+    if (live) {
+      btnCam.replaceChildren(icon(media.kind === 'camera' ? 'cam' : 'camoff')); btnCam.setAttribute('aria-pressed', String(media.kind === 'camera')); btnScr.setAttribute('aria-pressed', String(media.kind === 'screen'));
+      modelName.textContent = activeModel()?.name || 'Belum ada model';
+      btnPause.replaceChildren(icon(livePaused ? 'play' : 'pause')); btnPause.title = livePaused ? 'Lanjutkan' : 'Jeda'; btnPause.setAttribute('aria-pressed', String(livePaused)); btnPause.classList.toggle('on', livePaused);
+      for (const b of [btnMic, btnMute, btnAuto]) b.disabled = livePaused;
+      root.classList.toggle('paused', livePaused);
+      if (livePaused) st.textContent = 'Dijeda';
+    }
     root.classList.toggle('has-video', !!media.stream); tag();
   }
   function state(s) {
     curState = s; root.dataset.s = s; btnMic.classList.toggle('live', s === 'listen' || s === 'speak'); btnMic.replaceChildren(icon(s === 'idle' ? 'mic' : s === 'think' ? 'stop' : s === 'listen' ? 'send' : 'stop'));
-    if (Date.now() > noteT) { st.classList.remove('err'); st.textContent = cfg.muted ? 'Mikrofon dibisukan' : STATE_TXT[s]; }
+    if (Date.now() > noteT) { st.classList.remove('err'); st.textContent = livePaused ? 'Dijeda' : cfg.muted ? 'Mikrofon dibisukan' : STATE_TXT[s]; }
     tag();
   }
   function caption(t, kind) { if (kind === 'user') { userLn.textContent = t || ''; if (t) aiLn.textContent = ''; } else if (kind === 'ai') aiLn.textContent = t; else if (kind === 'sys') userLn.textContent = t; }
@@ -245,7 +279,7 @@ function buildOverlay(mode) {
   const vis = () => { if (document.hidden && eng.state === 'speak') eng.cancel(); };
   document.addEventListener('visibilitychange', vis);
   sync();
-  return { state, caption, note, tag, sync, approval, metrics: tag, destroy() { stopWave(); document.removeEventListener('keydown', key); document.removeEventListener('keyup', keyUp); document.removeEventListener('visibilitychange', vis); root.remove(); } };
+  return { state, caption, note, tag, sync, approval, metrics: tag, destroy() { livePaused = false; stopWave(); stopDots(); document.removeEventListener('keydown', key); document.removeEventListener('keyup', keyUp); document.removeEventListener('visibilitychange', vis); root.remove(); } };
 }
 
 // ---------- Voice: pita suara di dalam komposer chat ----------

@@ -411,6 +411,47 @@ async fn search_files(a: &Value, ctx: &ToolCtx) -> Result<ToolOut, String> {
 
 // ---------------------------------------------------------------- perintah
 
+/// Windows PowerShell 5.1 tidak mengenal `&&`. Ubah `a && b` jadi `a; if ($?) { b }` (di luar tanda kutip); juga jalan di PowerShell 7.
+#[allow(dead_code)] // dipakai di cabang Windows
+fn ps_chain(command: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let cs: Vec<char> = command.chars().collect();
+    let mut i = 0;
+    while i < cs.len() {
+        let c = cs[i];
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                }
+                cur.push(c);
+            }
+            None => {
+                if c == '"' || c == '\'' {
+                    quote = Some(c);
+                    cur.push(c);
+                } else if c == '&' && cs.get(i + 1) == Some(&'&') {
+                    parts.push(std::mem::take(&mut cur));
+                    i += 1;
+                } else {
+                    cur.push(c);
+                }
+            }
+        }
+        i += 1;
+    }
+    parts.push(cur);
+    if parts.len() < 2 || parts.iter().any(|p| p.trim().is_empty()) {
+        return command.to_string();
+    }
+    fn build(p: &[String]) -> String {
+        if p.len() == 1 { p[0].trim().to_string() } else { format!("{}; if ($?) {{ {} }}", p[0].trim(), build(&p[1..])) }
+    }
+    build(&parts)
+}
+
 fn shell_for(kind: &str, command: &str) -> (&'static str, Vec<String>) {
     if cfg!(windows) {
         match kind {
@@ -424,7 +465,7 @@ fn shell_for(kind: &str, command: &str) -> (&'static str, Vec<String>) {
                     "-ExecutionPolicy".into(),
                     "Bypass".into(),
                     "-Command".into(),
-                    format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8; {command}"),
+                    format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8; {}", ps_chain(command)),
                 ],
             ),
         }
@@ -739,4 +780,16 @@ pub fn memory_index(dir: &Path) -> String {
         parts.push(format!("## {}\n{body}", n.trim_end_matches(".md")));
     }
     parts.join("\n\n").chars().take(6000).collect()
+}
+
+#[cfg(test)]
+mod ps_tests {
+    use super::ps_chain;
+
+    #[test]
+    fn rantai_dan_dan_diubah() {
+        assert_eq!(ps_chain("mkdir a && cd a && dir"), "mkdir a; if ($?) { cd a; if ($?) { dir } }");
+        assert_eq!(ps_chain("echo \"a && b\""), "echo \"a && b\"");
+        assert_eq!(ps_chain("dir"), "dir");
+    }
 }

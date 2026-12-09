@@ -134,6 +134,9 @@ pub fn build_system_prompt(cwd: &str, home: &str, vault: &str, user_prompt: &str
         ),
         "## Cara bekerja\n- Kamu punya tools untuk membaca/menulis berkas, menjalankan perintah, mencari di web, membuka aplikasi, mengambil tangkapan layar, dan memakai aplikasi yang dihubungkan pengguna (tool berawalan mcp__ atau nama aplikasinya). Pakai tool saat itu membuat jawaban lebih benar; jangan menebak isi berkas atau hasil perintah.\n- Baca dulu sebelum mengubah. Ubah seperlunya (edit_file untuk perubahan kecil). Setelah mengubah kode, jalankan tes/build bila ada untuk membuktikannya.\n- Untuk pekerjaan multi-langkah, panggil update_tasks agar pengguna melihat kemajuan. Kerjakan satu langkah, periksa hasilnya, baru lanjut.\n- Tool bisa ditolak pengguna. Bila ditolak, jangan memaksa atau mengakali; tanyakan alternatif.\n- Jangan pernah mengarang keluaran tool, path, atau fakta. Bila tool gagal, baca galatnya, perbaiki, coba lagi (maks. 2 kali dengan cara berbeda), lalu laporkan apa adanya.\n- Tindakan yang merusak atau tidak bisa dibatalkan (menghapus banyak berkas, git push --force, format) harus dikonfirmasi dulu lewat pertanyaan singkat, kecuali pengguna sudah memintanya jelas.\n- Jangan menjalankan perintah yang meminta masukan interaktif; gunakan flag non-interaktif.\n- Setelah selesai, beri ringkasan singkat: apa yang dilakukan, hasilnya, dan path berkas penting. Jangan mengulang seluruh langkah.\n- Pengguna hanya melihat Markdown biasa. Sebut path berkas dengan format `kode`.\n- Pengetahuan tahan-lama (bukan fakta tentang pengguna) disimpan dengan note_save ke vault Obsidian; cari yang sudah pernah dibahas dengan note_search sebelum menjawab dari nol.".to_string(),
     ];
+    if cfg!(windows) {
+        parts.push("## Catatan shell Windows (PowerShell)\n- Rangkai perintah dengan `;` (atau `&&`, NeVa menerjemahkannya). Buat folder dengan `New-Item -ItemType Directory -Force -Path <nama>` (bukan `mkdir -p`); tulis berkas lewat write_file, bukan `echo >` yang bergantung pada encoding.\n- Bila satu perintah gagal karena sintaks shell, perbaiki sintaksnya sekali lalu lanjut; jangan mengulang perintah yang sama persis.".to_string());
+    }
     if mode != "chat" {
         let judul = match mode { "live" => "Live (suara + kamera/layar)", "standby" => "Standby (suara, ringkas)", _ => "Suara" };
         let live = if mode == "live" { "\n- Gambar terlampir adalah tangkapan kamera/layar pengguna SAAT INI. Pakai bila pertanyaannya menyangkut apa yang terlihat; bila tidak ada hubungannya, abaikan." } else { "" };
@@ -181,10 +184,13 @@ pub struct AgentCtx<'a> {
     pub home: &'a str,
     pub vault: &'a str,
     pub default_cwd: &'a str,
+    /// Ruang aman aktif untuk giliran ini (folder staging + folder tujuan); None = bekerja langsung di folder kerja.
+    pub sandbox: Option<crate::sandbox::Sandbox>,
 }
 
 struct Env {
     cwd: PathBuf,
+    sandbox: Option<crate::sandbox::Sandbox>,
     defs: Vec<ToolDef>,
     memory_dir: Option<PathBuf>,
     logs_dir: Option<PathBuf>,
@@ -296,7 +302,10 @@ fn project_section(cwd: &str, tasks: &Value) -> String {
 
 /// Satu giliran jawaban (dengan sebanyak mungkin langkah tool). Hasil: "done" | "length" | "aborted" | "max_steps".
 pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'static str, String> {
-    let cwd = chat["cwd"].as_str().filter(|c| !c.is_empty()).unwrap_or(cx.default_cwd).to_string();
+    let cwd = match &cx.sandbox {
+        Some(sb) => s(&sb.staging),
+        None => chat["cwd"].as_str().filter(|c| !c.is_empty()).unwrap_or(cx.default_cwd).to_string(),
+    };
     let loc = cx.app.store.locations();
     let mut defs = tools::definitions();
     defs.extend(crate::connectors::tools(&cx.app.store.load_settings())); // konektor bawaan (bagian 1)
@@ -305,7 +314,7 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
         defs.push(ToolDef { name: intern(&t.name), risk: t.risk, description: t.description.clone(), schema: t.schema.clone() });
         mcp_map.insert(t.name.clone(), (t.server.clone(), t.tool.clone()));
     }
-    let env = Env { cwd: PathBuf::from(&cwd), defs, memory_dir: loc.dir("memory"), logs_dir: loc.dir("logs"), vault_dir: loc.dir("vault"), skills_dir: loc.dir("skills"), workspace_dir: loc.dir("workspace"), mcp_map };
+    let env = Env { cwd: PathBuf::from(&cwd), sandbox: cx.sandbox.clone(), defs, memory_dir: loc.dir("memory"), logs_dir: loc.dir("logs"), vault_dir: loc.dir("vault"), skills_dir: loc.dir("skills"), workspace_dir: loc.dir("workspace"), mcp_map };
     let specs = tools::specs(&env.defs);
     let mut seen: HashMap<String, u32> = HashMap::new();
     let run = cx.run.clone();
@@ -320,6 +329,10 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
         let mut sys_text = build_system_prompt(&cwd, cx.home, cx.vault, &user_prompt, cx.mode, &memory, &env.skills_dir.as_deref().map(crate::skills::skills_prompt).unwrap_or_default());
         if cx.mode == "chat" {
             sys_text.push_str(&project_section(&cwd, &chat["tasks"]));
+        }
+        if let Some(sb) = &env.sandbox {
+            sys_text.push_str("\n\n");
+            sys_text.push_str(&crate::sandbox::prompt_section(sb));
         }
         let sys = json!({ "role": "system", "content": sys_text });
         let budget = ((ctx_of(cx.model) as f64 * 0.8) as usize).saturating_sub(est_tokens(&specs.to_string())).saturating_sub(600).max(1500);
@@ -387,6 +400,15 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
             "finish": finish,
         });
 
+        // catat pemakaian token (halaman Token); angka dari mesin bila ada, kalau tidak perkiraan
+        if !content.is_empty() || !thinking.is_empty() || !usage.is_null() {
+            if let Some(root) = cx.app.store.root() {
+                let prompt = usage["prompt_tokens"].as_u64().unwrap_or_else(|| (total(&messages) + est_tokens(&specs.to_string())) as u64);
+                let done = usage["completion_tokens"].as_u64().unwrap_or(est as u64);
+                crate::usage::record(&root, cx.model, crate::models::via_of(cx.model, &settings), prompt, done);
+            }
+        }
+
         // pemanggilan tool: bawaan mesin, atau diurai dari teks <tool_call> sebagai cadangan
         let mut calls: Vec<(String, String, String)> = native
             .unwrap_or_default()
@@ -451,7 +473,10 @@ async fn exec_call(cx: &mut AgentCtx<'_>, env: &Env, chat: &mut Value, mi: usize
     let run = cx.run.clone();
     let tool = env.defs.iter().find(|t| t.name == name);
     let parsed = safe_parse(&args_s);
-    let args_obj = parsed.clone().unwrap_or_else(|| json!({}));
+    let mut args_obj = parsed.clone().unwrap_or_else(|| json!({}));
+    if let Some(sb) = &env.sandbox {
+        crate::sandbox::remap_args(sb, &name, &mut args_obj); // tulis/ubah di folder tujuan -> staging (salin-saat-tulis)
+    }
     let desc = tool.and_then(|_| env.mcp_map.get(&name).map(|(sv, tl)| format!("{sv} → {tl}")).or_else(|| tools::describe(&name, &args_obj)));
     chat["messages"][mi]["toolCalls"][ci]["desc"] = json!(desc);
     run.push(json!({ "type": "tool_call", "callId": id, "name": name, "args": args_obj, "desc": desc, "risk": tool.map(|t| t.risk) }));
@@ -482,7 +507,7 @@ async fn exec_call(cx: &mut AgentCtx<'_>, env: &Env, chat: &mut Value, mi: usize
 
     let settings = cx.app.store.load_settings();
     let loc = cx.app.store.locations();
-    let verdict = permissions::decide(&settings, &loc, tool, &args_obj, &env.cwd);
+    let verdict = permissions::decide(&settings, &loc, tool, &args_obj, &env.cwd, env.sandbox.as_ref().map(|b| b.staging.as_path()));
     if verdict.decision == "deny" {
         let why = verdict.reason.clone().unwrap_or_default();
         set_result(&run, chat, mi, ci, &id, "denied", format!("Ditolak oleh kebijakan keamanan: {why}"), true, started);
@@ -541,6 +566,10 @@ async fn exec_call(cx: &mut AgentCtx<'_>, env: &Env, chat: &mut Value, mi: usize
             set_result(&run, chat, mi, ci, &id, "done", text, false, started);
             return;
         }
+    }
+    if name == "present_files" && env.sandbox.is_some() {
+        set_result(&run, chat, mi, ci, &id, "done", "Ruang aman aktif: hasil diserahkan lewat laporan persetujuan setelah kamu selesai. Cukup beri ringkasan singkat; jangan panggil present_files lagi.".into(), false, started);
+        return;
     }
     if name == "present_files" {
         let list: Vec<String> = args_obj["paths"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
