@@ -3,24 +3,25 @@
 
 use std::path::PathBuf;
 
-use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use tao::dpi::LogicalSize;
+#[cfg(not(windows))]
+use tao::dpi::{PhysicalPosition, PhysicalSize};
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder};
+use tao::monitor::MonitorHandle;
 use tao::window::{Window, WindowBuilder};
 use wry::WebViewBuilder;
 
 /// Perintah dari halaman web (mode Standby) ke jendela, lewat `window.ipc.postMessage(JSON)`:
-///   {"cmd":"standby","on":true|false}        jendela berubah jadi "pulau" (Dynamic Island) / kembali normal
-///   {"cmd":"island","w":212,"h":54}          ukuran pulau (piksel logis), menempel di tengah-atas layar
+///   {"cmd":"standby","on":true|false}        pindah ke jendela pulau (Dynamic Island) / kembali ke jendela utama
+///   {"cmd":"island","w":272,"h":44}          ukuran pulau (piksel logis), menempel di tengah-atas layar
+///
+/// Pulau adalah jendela TERPISAH (seperti jendela widget di Tauri). Jendela utama tidak diubah bentuknya,
+/// hanya disembunyikan, sehingga ikut hilang dari taskbar. WebView-nya dipindahkan (reparent) ke jendela pulau,
+/// jadi percakapan dan mikrofon tetap jalan tanpa memuat ulang halaman.
 enum Cmd {
     Standby(bool),
     Island { w: f64, h: f64 },
-    /// Paksa WebView2 mengikuti ukuran jendela (dikirim setelah jendela berganti ukuran/bingkai).
-    Resync,
-    /// Pasang ulang ukuran + posisi pulau. tao menjalankan set_maximized/set_decorations secara tertunda (diantrekan
-    /// ke event loop), jadi "un-maximize" bisa jalan SESUDAH jendela dikecilkan dan mengembalikannya ke ukuran normal
-    /// (jendela besar berlatar putih dengan pulau di tengah-atas). Dikirim beberapa kali setelah masuk Standby.
-    Replace,
 }
 
 /// Ukuran pulau saat pertama muncul (piksel logis).
@@ -29,9 +30,7 @@ const ISLAND_H: f64 = 44.0; // = pil 34 + 10 (ruang bayangan di bawah)
 /// Jarak pulau dari tepi atas layar (piksel logis): 0 = menempel ke tepi atas, seperti notch.
 const ISLAND_TOP: f64 = 0.0;
 
-/// Samakan ukuran WebView2 dengan area klien jendela. wry hanya mengubah ukuran WebView2 saat WM_SIZE; kalau
-/// bingkai jendela baru saja diganti (set_decorations) ukuran area klien yang terbaca bisa masih ukuran lama,
-/// sehingga WebView2 tertinggal kecil/putih sementara jendela transparan sudah besar.
+/// Samakan ukuran WebView2 dengan area klien jendela tempatnya berada.
 fn resync(webview: &wry::WebView, window: &Window) {
     let s = window.inner_size();
     if s.width == 0 || s.height == 0 {
@@ -43,57 +42,75 @@ fn resync(webview: &wry::WebView, window: &Window) {
     });
 }
 
+/// Persegi pulau (x, y, lebar, tinggi; piksel fisik) di tengah-atas monitor `m`.
+fn island_rect(m: &MonitorHandle, w: f64, h: f64) -> (i32, i32, i32, i32) {
+    let sf = m.scale_factor();
+    let (mp, ms) = (m.position(), m.size());
+    let (pw, ph) = ((w * sf).round() as i32, (h * sf).round() as i32);
+    let x = mp.x + (ms.width as i32 - pw) / 2;
+    let y = mp.y + (ISLAND_TOP * sf).round() as i32;
+    (x, y, pw, ph)
+}
+
+/// Windows: jadikan jendela pulau popup polos (tanpa judul, bingkai, bayangan, sudut bulat DWM),
+/// tidak punya tombol taskbar / Alt+Tab, selalu di atas, lalu pasang posisi + ukurannya sekaligus.
 #[cfg(windows)]
-fn skip_taskbar(w: &Window, skip: bool) {
+fn island_apply(w: &Window, (x, y, wd, ht): (i32, i32, i32, i32)) {
     use tao::platform::windows::WindowExtWindows;
-    let _ = w.set_skip_taskbar(skip);
-}
-#[cfg(not(windows))]
-fn skip_taskbar(_w: &Window, _skip: bool) {}
-
-/// Kirim `cmd` beberapa kali dengan jeda (ms), dari thread terpisah, supaya jalan setelah antrean tao selesai.
-fn later(proxy: &tao::event_loop::EventLoopProxy<Cmd>, delays: &'static [u64], cmd: fn() -> Cmd) {
-    let p = proxy.clone();
-    std::thread::spawn(move || {
-        for ms in delays {
-            std::thread::sleep(std::time::Duration::from_millis(*ms));
-            let _ = p.send_event(cmd());
-        }
-    });
-}
-
-/// Letakkan jendela (lebar w, tinggi h logis) di tengah-atas monitor tempatnya berada.
-fn island_place(window: &Window, w: f64, h: f64) {
-    window.set_inner_size(LogicalSize::new(w, h));
-    if let Some(m) = window.current_monitor().or_else(|| window.primary_monitor()) {
-        let sf = m.scale_factor();
-        let (mp, ms) = (m.position(), m.size());
-        let (pw, ph) = ((w * sf).round() as i32, (h * sf).round() as i32);
-        let x = mp.x as f64 + (ms.width as f64 - w * sf) / 2.0;
-        let y = mp.y as f64 + ISLAND_TOP * sf;
-        window.set_outer_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
-        // tao mengubah ukuran lewat SetWindowPos *asinkron* (SWP_ASYNCWINDOWPOS) dan bisa tertimpa perubahan
-        // bingkai/maximize yang diantrekan. Akibatnya jendela tetap 1280x840 (putih) dengan pil di tengahnya.
-        // Paksa ukuran + posisi sekaligus, sinkron, lewat Win32.
-        force_rect(window, x.round() as i32, y.round() as i32, pw, ph);
-    }
-}
-
-/// Windows: set posisi + ukuran jendela sekaligus dan sinkron (tanpa bingkai, jadi ukuran luar = ukuran klien).
-#[cfg(windows)]
-fn force_rect(w: &Window, x: i32, y: i32, wd: i32, ht: i32) {
-    use tao::platform::windows::WindowExtWindows;
+    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, ShowWindow, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER,
+        SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+        SWP_SHOWWINDOW, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
     };
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWA_BORDER_COLOR: u32 = 34;
     let hwnd = w.hwnd() as _;
+    let corner: u32 = 1; // jangan dibulatkan (sudut diatur CSS)
+    let border: u32 = 0xFFFF_FFFE; // tanpa garis tepi
     unsafe {
-        ShowWindow(hwnd, SW_RESTORE);
-        SetWindowPos(hwnd, std::ptr::null_mut(), x, y, wd, ht, SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS) as isize as _);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (WS_EX_TOOLWINDOW | WS_EX_TOPMOST) as isize as _);
+        // Atribut ini hanya dikenal Windows 11; di Windows 10 gagal tanpa efek.
+        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as _, &corner as *const u32 as *const _, 4);
+        DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR as _, &border as *const u32 as *const _, 4);
+        SetWindowPos(hwnd, HWND_TOPMOST, x, y, wd, ht, SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 }
 #[cfg(not(windows))]
-fn force_rect(_w: &Window, _x: i32, _y: i32, _wd: i32, _ht: i32) {}
+fn island_apply(w: &Window, (x, y, wd, ht): (i32, i32, i32, i32)) {
+    w.set_inner_size(PhysicalSize::new(wd as u32, ht as u32));
+    w.set_outer_position(PhysicalPosition::new(x, y));
+}
+
+/// Jendela pulau: dibuat sekali di awal dalam keadaan tersembunyi.
+fn build_island(target: &EventLoop<Cmd>) -> Window {
+    let b = WindowBuilder::new()
+        .with_title("NeVa Standby")
+        .with_decorations(false)
+        .with_resizable(false)
+        .with_transparent(true)
+        .with_always_on_top(true)
+        .with_visible(false)
+        .with_inner_size(LogicalSize::new(ISLAND_W, ISLAND_H));
+    #[cfg(windows)]
+    let b = {
+        use tao::platform::windows::WindowBuilderExtWindows;
+        b.with_skip_taskbar(true).with_undecorated_shadow(false)
+    };
+    b.build(target).expect("tidak bisa membuat jendela Standby")
+}
+
+/// Pindahkan WebView ke jendela lain. Di luar Windows tidak didukung (pulau tetap di dalam halaman).
+#[cfg(windows)]
+fn move_webview(webview: &wry::WebView, to: &Window) -> bool {
+    use tao::platform::windows::WindowExtWindows;
+    use wry::WebViewExtWindows;
+    webview.reparent(to.hwnd() as _).is_ok()
+}
+#[cfg(not(windows))]
+fn move_webview(_webview: &wry::WebView, _to: &Window) -> bool {
+    false
+}
 
 /// Folder data WebView2 (cache, cookie, sesi). Ikut lokasi pilihan pengguna, bukan AppData di drive C.
 /// Diatur lewat variabel lingkungan resmi WebView2 supaya tidak bergantung pada API wry yang berubah-ubah.
@@ -122,15 +139,13 @@ fn set_webview_data_dir() {
 pub fn run(url: String, port: u16, on_close: impl Fn() + 'static) -> ! {
     let event_loop = EventLoopBuilder::<Cmd>::with_user_event().build();
     let proxy = event_loop.create_proxy();
-    let resync_proxy = event_loop.create_proxy();
     let window = WindowBuilder::new()
         .with_title("NeVa Agents")
-        // Transparan agar pulau Standby bisa berujung bulat; halaman normal tetap menggambar latar penuh.
-        .with_transparent(true)
         .with_inner_size(LogicalSize::new(1280.0, 840.0))
         .with_min_inner_size(LogicalSize::new(900.0, 600.0))
         .build(&event_loop)
         .expect("tidak bisa membuat jendela");
+    let island_win = build_island(&event_loop);
 
     let prefix = format!("http://127.0.0.1:{port}");
     set_webview_data_dir();
@@ -168,11 +183,11 @@ pub fn run(url: String, port: u16, on_close: impl Fn() + 'static) -> ! {
         .build()
         .expect("tidak bisa membuat WebView (WebView2 Runtime terpasang?)");
 
-    // Keadaan jendela sebelum jadi pulau, supaya bisa dipulihkan persis (posisi, ukuran, maksimal).
-    let mut saved: Option<(PhysicalPosition<i32>, PhysicalSize<u32>, bool)> = None;
     let mut island = false;
-    // Ukuran pulau terakhir yang diminta halaman (logis), dipakai saat pasang ulang.
+    // Ukuran pulau terakhir yang diminta halaman (logis).
     let mut isl_size = (ISLAND_W, ISLAND_H);
+    // Monitor tempat pulau dipasang: monitor jendela utama saat masuk Standby.
+    let mut monitor: Option<MonitorHandle> = None;
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -181,61 +196,44 @@ pub fn run(url: String, port: u16, on_close: impl Fn() + 'static) -> ! {
                 on_close(); // hentikan llama-server dan server MCP sebelum keluar
                 *control_flow = ControlFlow::Exit;
             }
-            Event::UserEvent(Cmd::Standby(true)) if !island => {
-                island = true;
-                saved = Some((
-                    window.outer_position().unwrap_or(PhysicalPosition::new(80, 60)),
-                    window.inner_size(),
-                    window.is_maximized(),
-                ));
-                // Tertutup: tanpa bingkai, tanpa tombol di taskbar, selalu di atas, ukuran pil kecil di tengah-atas layar.
-                window.set_maximized(false);
-                window.set_min_inner_size(None::<LogicalSize<f64>>);
-                window.set_decorations(false);
-                window.set_resizable(false);
-                skip_taskbar(&window, true);
-                window.set_always_on_top(true);
-                // Latar WebView2 benar-benar transparan, supaya bagian di luar pulau tidak tampil putih.
-                let _ = webview.set_background_color((0, 0, 0, 0));
-                isl_size = (ISLAND_W, ISLAND_H);
-                island_place(&window, isl_size.0, isl_size.1);
-                resync(&webview, &window);
-                // Antrean tao (un-maximize, ganti bingkai) bisa membesarkan jendela lagi: pasang ulang pulau sesudahnya.
-                later(&resync_proxy, &[40, 150, 400, 900], || Cmd::Replace);
-            }
-            Event::UserEvent(Cmd::Replace) if island => {
-                if window.is_maximized() {
-                    window.set_maximized(false);
+            Event::WindowEvent { window_id, event: WindowEvent::Resized(_), .. } => {
+                let host = if island { &island_win } else { &window };
+                if window_id == host.id() {
+                    resync(&webview, host);
                 }
-                island_place(&window, isl_size.0, isl_size.1);
-                resync(&webview, &window);
             }
-            Event::WindowEvent { event: WindowEvent::Resized(_), .. } => resync(&webview, &window),
-            Event::UserEvent(Cmd::Resync) => resync(&webview, &window),
-            Event::UserEvent(Cmd::Standby(false)) if island => {
-                island = false;
-                window.set_always_on_top(false);
-                skip_taskbar(&window, false);
-                window.set_decorations(true);
-                window.set_resizable(true);
-                window.set_min_inner_size(Some(LogicalSize::new(900.0, 600.0)));
-                if let Some((pos, size, maximized)) = saved.take() {
-                    if maximized {
-                        // Jangan set ukuran lagi: ukuran yang tersimpan = ukuran saat maksimal.
-                        window.set_maximized(true);
-                    } else {
-                        window.set_inner_size(size);
-                        window.set_outer_position(pos);
+            Event::UserEvent(Cmd::Standby(true)) if !island => {
+                monitor = window.current_monitor().or_else(|| window.primary_monitor());
+                if let Some(m) = &monitor {
+                    if move_webview(&webview, &island_win) {
+                        island = true;
+                        // Latar WebView2 transparan, supaya di luar pulau tembus ke desktop.
+                        let _ = webview.set_background_color((0, 0, 0, 0));
+                        island_win.set_visible(true);
+                        island_apply(&island_win, island_rect(m, isl_size.0, isl_size.1));
+                        resync(&webview, &island_win);
+                        // Disembunyikan, bukan diubah: tombol taskbar hilang, posisi/ukuran/maksimal tetap.
+                        window.set_visible(false);
                     }
                 }
-                resync(&webview, &window);
-                // Windows menerapkan bingkai/ukuran secara bertahap; sinkronkan ulang beberapa kali setelahnya.
-                later(&resync_proxy, &[60, 200, 500, 1000], || Cmd::Resync);
-                window.set_focus();
             }
-            Event::UserEvent(Cmd::Island { w, h }) if island => {
+            Event::UserEvent(Cmd::Standby(false)) if island => {
+                if move_webview(&webview, &window) {
+                    island = false;
+                    window.set_visible(true);
+                    island_win.set_visible(false);
+                    resync(&webview, &window);
+                    window.set_focus();
+                    let _ = webview.focus();
+                }
+            }
+            // Ukuran selalu dicatat: halaman bisa mengirimnya sebelum perintah "standby".
+            Event::UserEvent(Cmd::Island { w, h }) => {
                 isl_size = (w, h);
-                island_place(&window, w, h);
+                if let (true, Some(m)) = (island, &monitor) {
+                    island_apply(&island_win, island_rect(m, w, h));
+                    resync(&webview, &island_win);
+                }
             }
             _ => {}
         }

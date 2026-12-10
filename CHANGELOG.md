@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.1
+- **Standby kini jendela widget terpisah.** Jendela utama tidak lagi diubah bentuknya menjadi pulau, hanya disembunyikan (ikut hilang dari taskbar). Pulau tampil di jendela sendiri tanpa judul, bingkai, atau bayangan, tidak muncul di taskbar/Alt+Tab, selalu di atas, dan di tengah-atas layar. WebView dipindahkan antar jendela sehingga percakapan dan mikrofon tidak terputus.
+- Berubah: `src/window.rs`, `Cargo.toml`, `Cargo.lock`.
+
 ## 2.3.0
 - **Baru: Kelola pet.** Di laci Tema latar & Pet, tab **Pet** kini punya tombol **Kelola pet** di bagian bawah. Tombol itu membuka halaman Kelola pet (menggantikan isi tab, tombol "Pet" di kiri atas untuk kembali) dengan dua tab:
   - **Tambah**: pasang pet dari **berkas zip** (pilih atau seret) atau dari **Petdex** (`cubone-3d` atau `npx petdex@latest install cubone-3d`). Hasilnya diperiksa dulu: pratinjau beranimasi, nama bisa diubah, dan **log pemasangan** langsung tampil. Pet baru masuk ke daftar hanya setelah klik **Tambahkan**, lalu siap dipakai (ada tombol "Keluarkan sekarang"). Id yang sudah ada menawarkan "Timpa pet lama".
