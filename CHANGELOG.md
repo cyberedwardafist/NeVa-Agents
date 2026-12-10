@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.2
+- **Perbaikan: title bar Windows (garis biru muda bertuliskan "NeVa Standby") tampil di belakang pulau.** Jendela pulau kini memaksa gaya popup, tidak menggambar area non-klien, tanpa judul, dan dipotong mengikuti bentuk pulau.
+- Berubah: `src/window.rs`, `Cargo.toml`, `Cargo.lock`.
+
 ## 2.3.1
 - **Standby kini jendela widget terpisah.** Jendela utama tidak lagi diubah bentuknya menjadi pulau, hanya disembunyikan (ikut hilang dari taskbar). Pulau tampil di jendela sendiri tanpa judul, bingkai, atau bayangan, tidak muncul di taskbar/Alt+Tab, selalu di atas, dan di tengah-atas layar. WebView dipindahkan antar jendela sehingga percakapan dan mikrofon tidak terputus.
 - Berubah: `src/window.rs`, `Cargo.toml`, `Cargo.lock`.

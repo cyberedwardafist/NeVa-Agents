@@ -52,10 +52,76 @@ fn island_rect(m: &MonitorHandle, w: f64, h: f64) -> (i32, i32, i32, i32) {
     (x, y, pw, ph)
 }
 
+/// Windows: penjaga jendela pulau. tao selalu memasang kembali WS_CAPTION setiap kali mengubah jendela, sehingga
+/// Windows menggambar title bar di belakang pulau. Subclass ini memaksa gaya popup dan menolak semua gambar non-klien.
+#[cfg(windows)]
+unsafe extern "system" fn island_guard(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+    _id: usize,
+    _data: usize,
+) -> isize {
+    use windows_sys::Win32::UI::Shell::DefSubclassProc;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GWL_STYLE, STYLESTRUCT, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCPAINT, WM_STYLECHANGING,
+        WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    };
+    match msg {
+        WM_NCCALCSIZE => 0, // area klien = seluruh jendela
+        WM_NCPAINT => 0,
+        WM_NCACTIVATE => 1,
+        0x00AE | 0x00AF => 0, // pesan gambar title bar milik tema Windows (tidak terdokumentasi)
+        WM_STYLECHANGING => {
+            let st = &mut *(lparam as *mut STYLESTRUCT);
+            if wparam as i32 == GWL_STYLE {
+                st.styleNew = (st.styleNew & WS_VISIBLE) | WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
+            } else if wparam as i32 == GWL_EXSTYLE {
+                st.styleNew = WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+            }
+            0
+        }
+        _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Windows: potong jendela persis mengikuti bentuk pulau (pil + dua "telinga"), supaya tidak ada apa pun
+/// yang bisa tampil di sekitarnya. Ukuran dalam piksel logis, harus sama dengan `web/css/voice.css`.
+#[cfg(windows)]
+unsafe fn island_shape(hwnd: windows_sys::Win32::Foundation::HWND, w: f64, h: f64, sf: f64) {
+    use windows_sys::Win32::Graphics::Gdi::{
+        CombineRgn, CreateEllipticRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn, RGN_DIFF, RGN_OR,
+    };
+    const PADX: f64 = 16.0;
+    const PADB: f64 = 10.0;
+    const EAR: f64 = 14.0;
+    let px = |v: f64| (v * sf).round() as i32;
+    let radius = if h - PADB > 100.0 { 30.0 } else { 18.0 };
+    // Lebih lebar 2 px dari pil supaya garis penanda "layar dibagikan" tidak terpotong.
+    let (left, right, bottom) = (px(PADX - 2.0), px(w - PADX + 2.0), px(h - PADB + 2.0));
+    let shape = CreateRoundRectRgn(left, 0, right + 1, bottom + 1, px(radius * 2.0), px(radius * 2.0));
+    // Bagian atas rata dengan tepi layar.
+    let top = CreateRectRgn(left, 0, right, bottom - px(radius));
+    CombineRgn(shape, shape, top, RGN_OR);
+    DeleteObject(top as _);
+    let e = px(EAR);
+    for (x0, cx) in [(px(PADX) - e, px(PADX) - e), (px(w - PADX), px(w - PADX) + e)] {
+        let ear = CreateRectRgn(x0, 0, x0 + e, e);
+        let hole = CreateEllipticRgn(cx - e, 0, cx + e, 2 * e);
+        CombineRgn(ear, ear, hole, RGN_DIFF);
+        CombineRgn(shape, shape, ear, RGN_OR);
+        DeleteObject(ear as _);
+        DeleteObject(hole as _);
+    }
+    SetWindowRgn(hwnd, shape, 1); // region menjadi milik Windows, jangan dihapus
+}
+
 /// Windows: jadikan jendela pulau popup polos (tanpa judul, bingkai, bayangan, sudut bulat DWM),
 /// tidak punya tombol taskbar / Alt+Tab, selalu di atas, lalu pasang posisi + ukurannya sekaligus.
 #[cfg(windows)]
-fn island_apply(w: &Window, (x, y, wd, ht): (i32, i32, i32, i32)) {
+fn island_apply(w: &Window, m: &MonitorHandle, size: (f64, f64)) {
+    let (x, y, wd, ht) = island_rect(m, size.0, size.1);
     use tao::platform::windows::WindowExtWindows;
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -74,10 +140,12 @@ fn island_apply(w: &Window, (x, y, wd, ht): (i32, i32, i32, i32)) {
         DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as _, &corner as *const u32 as *const _, 4);
         DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR as _, &border as *const u32 as *const _, 4);
         SetWindowPos(hwnd, HWND_TOPMOST, x, y, wd, ht, SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        island_shape(hwnd, size.0, size.1, m.scale_factor());
     }
 }
 #[cfg(not(windows))]
-fn island_apply(w: &Window, (x, y, wd, ht): (i32, i32, i32, i32)) {
+fn island_apply(w: &Window, m: &MonitorHandle, size: (f64, f64)) {
+    let (x, y, wd, ht) = island_rect(m, size.0, size.1);
     w.set_inner_size(PhysicalSize::new(wd as u32, ht as u32));
     w.set_outer_position(PhysicalPosition::new(x, y));
 }
@@ -85,7 +153,7 @@ fn island_apply(w: &Window, (x, y, wd, ht): (i32, i32, i32, i32)) {
 /// Jendela pulau: dibuat sekali di awal dalam keadaan tersembunyi.
 fn build_island(target: &EventLoop<Cmd>) -> Window {
     let b = WindowBuilder::new()
-        .with_title("NeVa Standby")
+        .with_title("")
         .with_decorations(false)
         .with_resizable(false)
         .with_transparent(true)
@@ -97,7 +165,15 @@ fn build_island(target: &EventLoop<Cmd>) -> Window {
         use tao::platform::windows::WindowBuilderExtWindows;
         b.with_skip_taskbar(true).with_undecorated_shadow(false)
     };
-    b.build(target).expect("tidak bisa membuat jendela Standby")
+    let window = b.build(target).expect("tidak bisa membuat jendela Standby");
+    #[cfg(windows)]
+    {
+        use tao::platform::windows::WindowExtWindows;
+        use windows_sys::Win32::UI::Shell::SetWindowSubclass;
+        // Dipasang setelah subclass milik tao, jadi dipanggil lebih dulu.
+        unsafe { SetWindowSubclass(window.hwnd() as _, Some(island_guard), 0x4E65_5661, 0) };
+    }
+    window
 }
 
 /// Pindahkan WebView ke jendela lain. Di luar Windows tidak didukung (pulau tetap di dalam halaman).
@@ -210,7 +286,7 @@ pub fn run(url: String, port: u16, on_close: impl Fn() + 'static) -> ! {
                         // Latar WebView2 transparan, supaya di luar pulau tembus ke desktop.
                         let _ = webview.set_background_color((0, 0, 0, 0));
                         island_win.set_visible(true);
-                        island_apply(&island_win, island_rect(m, isl_size.0, isl_size.1));
+                        island_apply(&island_win, m, isl_size);
                         resync(&webview, &island_win);
                         // Disembunyikan, bukan diubah: tombol taskbar hilang, posisi/ukuran/maksimal tetap.
                         window.set_visible(false);
@@ -231,7 +307,7 @@ pub fn run(url: String, port: u16, on_close: impl Fn() + 'static) -> ! {
             Event::UserEvent(Cmd::Island { w, h }) => {
                 isl_size = (w, h);
                 if let (true, Some(m)) = (island, &monitor) {
-                    island_apply(&island_win, island_rect(m, w, h));
+                    island_apply(&island_win, m, (w, h));
                     resync(&webview, &island_win);
                 }
             }
