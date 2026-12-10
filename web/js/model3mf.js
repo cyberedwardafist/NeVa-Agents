@@ -1,10 +1,12 @@
+import { builder, PLAIN } from './model3d.js';
 // 3MF (zip berisi XML mesh): geometri, warna, dan tekstur. Zip dibuka di browser.
 const all = (e, n) => Array.from(e.getElementsByTagNameNS('*', n));
 const attr = (e, n) => Array.from(e.attributes).find((a) => a.localName === n)?.value;
 const matrix = (e) => attr(e, 'transform')?.trim().split(/\s+/).map(Number);
 const move = (p, m) => (m ? [0, 1, 2].map((i) => p[0] * m[i] + p[1] * m[3 + i] + p[2] * m[6 + i] + m[9 + i]) : p);
 const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
-const PLAIN = [0.5, 0.71, 0.64];
+// Kode cat slicer untuk segitiga utuh: filamen 1..16. Segitiga yang dicat sebagian memakai warna dasar.
+const PAINT = ['4', '8', '0C', '1C', '2C', '3C', '4C', '5C', '6C', '7C', '8C', '9C', 'AC', 'BC', 'CC', 'DC'];
 
 function unzip(buf) {
   const d = new DataView(buf);
@@ -43,12 +45,17 @@ export async function parse3mf(buf) {
     for (const [id, g] of byId('colorgroup')) props.set(id, all(g, 'color').map((c) => ({ color: rgb(attr(c, 'color')) })));
     for (const [id, g] of byId('texture2dgroup')) {
       const tex = attr(textures.get(attr(g, 'texid')), 'path');
-      props.set(id, all(g, 'tex2coord').map((c) => ({ color: PLAIN, tex, uv: [Number(attr(c, 'u')), 1 - Number(attr(c, 'v'))] })));
+      props.set(id, all(g, 'tex2coord').map((c) => ({ tex, uv: [Number(attr(c, 'u')), 1 - Number(attr(c, 'v'))] })));
     }
     return { doc, objects: byId('object'), props };
   };
   const load = (name) => { if (!cache.has(name)) cache.set(name, read(name)); return cache.get(name); };
-  const groups = new Map();
+  let filament = [];
+  try { filament = JSON.parse(await (await entry('Metadata/project_settings.config')).text()).filament_colour || []; } catch { /* bukan Bambu/Orca */ }
+  if (!filament.length) {
+    try { filament = /extruder_colour\s*=\s*(.+)/.exec(await (await entry('Metadata/Slic3r_PE.config')).text())[1].trim().split(';'); } catch { /* bukan PrusaSlicer */ }
+  }
+  const b = builder();
   let total = 0;
   const add = async (file, id, chain, depth) => {
     const model = await load(file), object = model.objects.get(id);
@@ -58,30 +65,20 @@ export async function parse3mf(buf) {
       const list = model.props.get(attr(t, 'pid') ?? attr(object, 'pid'));
       const p1 = attr(t, 'p1') ?? attr(object, 'pindex') ?? 0;
       const corner = [p1, attr(t, 'p2') ?? p1, attr(t, 'p3') ?? p1].map((i) => list?.[Number(i)]);
-      const key = corner[0]?.tex || '';
-      if (!groups.has(key)) groups.set(key, { pos: [], col: [], uv: [] });
-      const g = groups.get(key);
+      const code = attr(t, 'paint_color') ?? attr(t, 'mmu_segmentation');
+      const paint = filament[PAINT.indexOf(code)];
+      const key = paint ? '' : corner[0]?.tex || '';
       ['v1', 'v2', 'v3'].forEach((k, n) => {
         let p = v[Number(attr(t, k))];
         if (!p) throw new Error('Indeks titik 3MF di luar batas.');
         for (const m of chain) p = move(p, m);
-        g.pos.push(p[0], p[1], p[2]);
-        g.col.push(...(corner[n]?.color || PLAIN));
-        g.uv.push(...(corner[n]?.uv || [0, 0]));
+        b.add(key, p, paint ? rgb(paint) : corner[n]?.color || (key ? null : PLAIN), corner[n]?.uv);
       });
       if (++total > 2e6) throw new Error('Model lebih dari 2 juta segitiga.');
     }
     for (const c of all(object, 'component')) await add(attr(c, 'path') || file, attr(c, 'objectid'), [matrix(c), ...chain], depth + 1);
   };
   for (const item of all((await load(main)).doc, 'item')) await add(attr(item, 'path') || main, attr(item, 'objectid'), [matrix(item)], 0);
-  const join = (k) => { const out = new Float32Array(total * (k === 'uv' ? 6 : 9)); let o = 0; for (const g of groups.values()) { for (let i = 0; i < g[k].length; i++) out[o++] = g[k][i]; } return out; };
-  const pos = join('pos');
-  pos.colors = join('col'); pos.uv = join('uv'); pos.groups = [];
-  let first = 0;
-  for (const [key, g] of groups) {
-    const count = g.pos.length / 3;
-    pos.groups.push({ first, count, tex: key ? await createImageBitmap(await entry(key)) : null });
-    first += count;
-  }
+  const pos = await b.build(entry);
   return pos;
 }

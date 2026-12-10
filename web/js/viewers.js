@@ -20,7 +20,7 @@ export async function modelView(t, url, sibling) {
   if (t.zip && buf.byteLength >= 64e6) throw new Error('Model di dalam ZIP dibatasi 64 MB. Ekstrak dulu.');
   const pos = is3mf ? await parse3mf(buf) : await parseModel(extOf(t.name), buf, (uri) => bytes(sibling(uri)));
   if (!pos.length) throw new Error('Tidak ada permukaan (mesh) di berkas ini.');
-  const cv = h('canvas', { style: { width: '100%', height: '65vh', touchAction: 'none', cursor: 'grab' } });
+  const cv = h('canvas', { style: { width: '100%', height: '78vh', touchAction: 'none', cursor: 'grab' } });
   const gl = cv.getContext('webgl2');
   if (!gl) throw new Error('WebGL2 tidak tersedia di perangkat ini.');
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
@@ -29,7 +29,7 @@ export async function modelView(t, url, sibling) {
   const prog = gl.createProgram();
   const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, `#version 300 es\nprecision highp float;\n${src}`); gl.compileShader(s); gl.attachShader(prog, s); };
   sh(gl.VERTEX_SHADER, 'in vec3 p,col;in vec2 uv;out vec3 vc;out vec2 vt;uniform vec3 c;uniform float k,rx,ry,z,as_,up;out vec3 v;void main(){vc=col;vt=uv;vec3 q=(p-c)*k;if(up>.5)q=vec3(q.x,q.z,-q.y);q.xz=mat2(cos(ry),sin(ry),-sin(ry),cos(ry))*q.xz;q.yz=mat2(cos(rx),sin(rx),-sin(rx),cos(rx))*q.yz;v=q;gl_Position=vec4(q.x*z/as_,q.y*z,-q.z*.4,1);}');
-  sh(gl.FRAGMENT_SHADER, 'in vec3 v,vc;in vec2 vt;uniform sampler2D tx;uniform float useTex;out vec4 o;void main(){vec3 n=normalize(cross(dFdx(v),dFdy(v)));float l=.4+.6*abs(dot(n,normalize(vec3(.4,.6,1))));o=vec4((useTex>.5?texture(tx,vt).rgb:vc)*l,1);}');
+  sh(gl.FRAGMENT_SHADER, 'in vec3 v,vc;in vec2 vt;uniform sampler2D tx;uniform float useTex;out vec4 o;void main(){vec3 n=normalize(cross(dFdx(v),dFdy(v)));float l=.4+.6*abs(dot(n,normalize(vec3(.4,.6,1))));o=vec4((useTex>.5?texture(tx,vt).rgb*vc:vc)*l,1);}');
   gl.linkProgram(prog); gl.useProgram(prog);
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
   const loc = gl.getAttribLocation(prog, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 3, gl.FLOAT, false, 0, 0);
@@ -65,6 +65,7 @@ export async function modelView(t, url, sibling) {
   cv.onpointerup = cv.onpointercancel = () => { last = null; };
   cv.onpointermove = (e) => { if (!last) return; ry += (e.clientX - last.clientX) * 0.01; rx += (e.clientY - last.clientY) * 0.01; last = e; draw(); };
   cv.addEventListener('wheel', (e) => { e.preventDefault(); z = Math.min(20, Math.max(0.1, z * Math.exp(-e.deltaY * 0.001))); draw(); }, { passive: false });
+  cv.ondblclick = () => { rx = 0.45; ry = -0.6; z = 0.9; draw(); };
   const ro = new ResizeObserver(() => {
     if (cv.isConnected) { shown = true; draw(); } else if (shown) { ro.disconnect(); gl.getExtension('WEBGL_lose_context')?.loseContext(); }
   });
