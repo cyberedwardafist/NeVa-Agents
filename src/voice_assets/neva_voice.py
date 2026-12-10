@@ -114,16 +114,43 @@ def explain(e):
     if getattr(e, 'errno', None) == 22 or 'Errno 22' in m: return 'Berkas model di cache rusak (tautan Windows tidak valid). Tekan Periksa model untuk mengunduh ulang. ' + m
     return f'{n}: {m}'
 
-def fetch_stt(name, cache=None):
-    from huggingface_hub import snapshot_download
+def _stt_repo(name):
     try:
         from faster_whisper.utils import _MODELS
-        repo = _MODELS.get(name, name)
+        return _MODELS.get(name, name)
     except Exception:
-        repo = name
+        return name
+
+def _stt_ok(path):
+    """Semua berkas model ada dan bisa dibuka; model.bin harus berukuran wajar (bukan tautan/berkas rusak atau terpotong)."""
+    try:
+        for f in ('config.json', 'model.bin'):
+            fp = os.path.join(path, f)
+            if not _readable(fp): return False
+        return os.path.getsize(os.path.join(path, 'model.bin')) > 1_000_000
+    except OSError:
+        return False
+
+def fetch_stt(name, cache=None, force=False):
+    from huggingface_hub import snapshot_download
+    repo = _stt_repo(name)
+    kw = dict(cache_dir=cache, tqdm_class=make_tqdm(repo),
+              allow_patterns=['config.json', 'preprocessor_config.json', 'model.bin', 'tokenizer.json', 'vocabulary.*'])
     emit(phase='unduh', name=repo, done=0, total=0)
-    return snapshot_download(repo, cache_dir=cache, tqdm_class=make_tqdm(repo),
-                             allow_patterns=['config.json', 'preprocessor_config.json', 'model.bin', 'tokenizer.json', 'vocabulary.*'])
+    path = None
+    if not force:
+        try:
+            path = snapshot_download(repo, **kw)
+        except Exception as e:
+            if type(e).__name__ not in ('OSError', 'FileNotFoundError'): raise
+    if path is not None and _stt_ok(path): return path
+    # cache rusak (tautan Windows tidak valid / berkas terpotong): buang folder model ini, unduh ulang bersih
+    emit(phase='unduh', name=f'{repo} (memperbaiki cache rusak)', done=0, total=0)
+    import shutil
+    shutil.rmtree(os.path.join(cache or os.environ.get('HF_HOME', ''), 'models--' + repo.replace('/', '--')), ignore_errors=True)
+    path = snapshot_download(repo, force_download=True, **kw)
+    if not _stt_ok(path): raise RuntimeError(f'Berkas model pendengaran tidak bisa dibuka setelah diunduh ulang: {path}')
+    return path
 
 # ---- STT --------------------------------------------------------------------------------
 def load_stt(name, device_pref='auto', compute='auto'):
@@ -135,7 +162,13 @@ def load_stt(name, device_pref='auto', compute='auto'):
         dev = device_of(device_pref); dev = 'cpu' if dev == 'mps' else dev
         path = fetch_stt(name, os.environ.get('HF_HOME'))
         ct = compute if compute != 'auto' else ('float16' if dev == 'cuda' else 'int8')
-        cur['model'] = WhisperModel(path, device=dev, compute_type=ct); cur['name'] = name; STATE['device'] = dev
+        try:
+            cur['model'] = WhisperModel(path, device=dev, compute_type=ct)
+        except RuntimeError as e:
+            if 'Unable to open file' not in str(e): raise
+            path = fetch_stt(name, os.environ.get('HF_HOME'), force=True)      # sekali saja: unduh ulang bersih
+            cur['model'] = WhisperModel(path, device=dev, compute_type=ct)
+        cur['name'] = name; STATE['device'] = dev
         return cur['model']
     except Exception as e:
         cur['error'] = str(e); raise

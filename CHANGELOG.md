@@ -1,9 +1,10 @@
 # Changelog
 
-## 2.3.4
+## 2.3.5
 - Ikon indikator kerja (setelah pesan dikirim) diganti animasi SVG huruf N yang tergambar dan mengalir.
 - Merek di sidebar dan layar pengaturan awal didesain ulang: wordmark "NeVa" bergoresan bergradasi dengan "AGENTS" huruf kapital renggang di bawahnya, sama seperti layar pembuka.
 - Suara: perbaiki "OSError Errno 22" saat membuka `config.yaml` vocoder di cache HuggingFace (Windows). Cache kini disalin sebagai berkas biasa (tanpa symlink), dan berkas cache yang rusak dideteksi lalu diunduh ulang otomatis.
+- Pendengaran: model Whisper di cache yang rusak ("Unable to open file 'model.bin'") kini dideteksi, folder modelnya dibuang, dan diunduh ulang otomatis.
 - Berubah: `src/voice_assets/neva_voice.py`, `web/js/chat.js`, `web/js/util.js`, `web/js/main.js`, `web/js/setup.js`, `web/css/dashboard.css`.
 
 ## 2.4.2
