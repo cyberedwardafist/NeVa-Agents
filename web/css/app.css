@@ -444,3 +444,17 @@ a.btn.pri{color:var(--accent-ink)}
 .ag-list .narr .md>:first-child{margin-top:0}.ag-list .narr .md>:last-child{margin-bottom:0}
 .ag-list>.think{margin:0;padding:8px 12px}
 .ag-list>.think .tx{margin-bottom:2px}
+
+/* indikator kerja di bawah percakapan */
+.actwrap{padding-top:0}
+.actwrap[hidden]{display:none}
+.act-row{display:flex;align-items:center;gap:10px;font-size:14px}
+.act-mark{width:28px;height:28px;flex:none;display:block}
+.act-t{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);
+  background:linear-gradient(90deg,var(--muted) 35%,var(--accent) 50%,var(--muted) 65%) 0 0/250% 100%;
+  -webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;animation:act-shine 2s linear infinite}
+.act-s{flex:none;color:var(--faint);font-size:12.5px}
+.act-peek{margin:8px 0 0 38px;max-height:92px;overflow:hidden;white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:1.5;color:var(--muted);
+  border-left:2px solid var(--line2);padding:2px 0 2px 12px;background:transparent}
+@keyframes act-shine{from{background-position:100% 0}to{background-position:-50% 0}}
+@media (prefers-reduced-motion:reduce){.act-t{animation:none}.act-t{-webkit-text-fill-color:currentColor}}

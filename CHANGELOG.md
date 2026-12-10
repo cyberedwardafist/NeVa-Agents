@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.3.3
+- Ikon indikator kerja (setelah pesan dikirim) diganti animasi SVG huruf N yang tergambar dan mengalir.
+- Berubah: `web/js/chat.js`, `web/css/app.css`.
+
+## 2.4.2
+- Indikator kerja hanya tampil saat belum ada tampilan proses lain (sebelum balasan pertama, di sela langkah, dan saat model menyusun isi berkas), supaya tidak dobel dengan kotak berpikir/alat.
+- Berubah: `web/js/chat.js`, `web/css/app.css`.
+
+## 2.4.1
+- **Perbaikan: layar kosong di awal.** Indikator kerja kini tampil begitu pesan dikirim (juga saat kirim ulang, edit, dan ulangi jawaban), tidak menunggu balasan server.
+- Berubah: `web/js/chat.js`.
+
+## 2.4.0
+- **Baru: indikator kerja di percakapan.** Selama NeVa bekerja, di bawah percakapan tampil tahap yang sedang berjalan (menunggu model, berpikir, menulis jawaban, menulis berkas, menjalankan alat, menunggu izin) beserta lama waktunya. Saat model menyusun argumen alat (mis. isi berkas), jumlah karakter dan potongan terakhirnya ikut tampil.
+- Berubah: `src/chatstream.rs`, `src/agent.rs`, `web/js/chat.js`, `web/css/app.css`.
+
 ## 2.3.2
 - **Perbaikan: title bar Windows (garis biru muda bertuliskan "NeVa Standby") tampil di belakang pulau.** Jendela pulau kini memaksa gaya popup, tidak menggambar area non-klien, tanpa judul, dan dipotong mengikuti bentuk pulau.
 - Berubah: `src/window.rs`, `Cargo.toml`, `Cargo.lock`.

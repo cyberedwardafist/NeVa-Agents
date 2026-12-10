@@ -432,6 +432,13 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
                     thinking.push_str(&d);
                     run.push(json!({ "type": "thinking", "id": msg_id, "delta": d }));
                 }
+                Ev::ToolDraft { index, name, args } => {
+                    let mut from = args.len().saturating_sub(400);
+                    while !args.is_char_boundary(from) {
+                        from += 1;
+                    }
+                    run.push(json!({ "type": "tool_draft", "id": msg_id, "index": index, "name": name, "chars": args.chars().count(), "tail": &args[from..] }));
+                }
                 Ev::ToolCalls(c) => native = Some(c),
                 Ev::Done { finish: f, usage: u } => {
                     finish = f;

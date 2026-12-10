@@ -26,6 +26,8 @@ pub enum Ev {
     Thinking(String),
     Text(String),
     ToolCalls(Vec<RawCall>),
+    /// Argumen alat masih ditulis model (belum lengkap), untuk ditampilkan sebagai kemajuan.
+    ToolDraft { index: usize, name: String, args: String },
     Done { finish: Option<String>, usage: Value },
 }
 
@@ -267,8 +269,12 @@ fn handle_line(line: &str, host: &str, finish: &mut Option<String>, usage: &mut 
             if let Some(n) = tc["function"]["name"].as_str() {
                 c.name.push_str(n);
             }
+            let before = c.args.len();
             if let Some(a) = tc["function"]["arguments"].as_str() {
                 c.args.push_str(a);
+            }
+            if !c.name.is_empty() && (tc["function"]["name"].is_string() || before / 200 != c.args.len() / 200) {
+                on(Ev::ToolDraft { index: idx, name: c.name.clone(), args: c.args.clone() });
             }
         }
     }

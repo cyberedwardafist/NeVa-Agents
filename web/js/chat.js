@@ -42,12 +42,12 @@ export async function ask(text, { images = [], mode = 'chat' } = {}) {
       V.chat = c; V.id = c.id; renderTop(); emit('chats'); history.replaceState(null, '', `#/c/${c.id}`); S.route = { page: 'chat', id: c.id };
     }
     if (V.list.querySelector('.hero2')) V.list.replaceChildren();
-    V.list.append(userBubble(text, images, Date.now())); scrollEnd(true);
+    V.list.append(userBubble(text, images, Date.now())); if (S.state.models.length) showActivity(); scrollEnd(true);
     if (!S.state.models.length) { openAddModel({ continuation: { chatId: V.chat.id, text } }); return true; }
     try { await post(`/api/chats/${V.chat.id}/run`, { text, modelId: V.modelId, images, mode }); }
-    catch (e) { if (e.code === 'NO_MODEL') { openAddModel({ continuation: { chatId: V.chat.id, text } }); return true; } throw e; }
+    catch (e) { if (e.code === 'NO_MODEL') { hideActivity(); openAddModel({ continuation: { chatId: V.chat.id, text } }); return true; } throw e; }
     subscribe(); emit('chats'); return true;
-  } catch (e) { toast(e.message, 'err'); setBusy(false); return false; }
+  } catch (e) { hideActivity(); toast(e.message, 'err'); setBusy(false); return false; }
 }
 const userBubble = (text, images = [], ts = Date.now(), mid = '', ver = null, skills = []) => {
   const bubble = h('div', { class: 'bubble' }, skillChips(skills), ...images.map((src) => h('img', { class: 'shot', style: { maxHeight: '140px', display: 'block', marginBottom: '6px' }, src: /^data:/.test(src) ? src : `/api/file?path=${encodeURIComponent(src)}`, alt: 'gambar dibagikan' })), text);
@@ -101,9 +101,10 @@ async function resendUser(el) {
   if (!canAct()) return;
   try {
     const messageId = await userMid(el);
+    showActivity();
     await post(`/api/chats/${V.chat.id}/retry`, { modelId: V.modelId, messageId });
     await load(V.chat.id); emit('chats');
-  } catch (e) { toast(e.message, 'err'); }
+  } catch (e) { hideActivity(); toast(e.message, 'err'); }
 }
 
 function editUser(el) {
@@ -119,9 +120,10 @@ function editUser(el) {
     if (!canAct()) return;
     try {
       const messageId = await userMid(el);
+      showActivity();
       await post(`/api/chats/${V.chat.id}/edit`, { messageId, text: t, modelId: V.modelId });
       await load(V.chat.id); emit('chats');
-    } catch (e) { toast(e.message, 'err'); }
+    } catch (e) { hideActivity(); toast(e.message, 'err'); }
   };
   ta.addEventListener('input', fit);
   ta.addEventListener('keydown', (ev) => {
@@ -136,7 +138,7 @@ function editUser(el) {
 
 export function mountChat(main, id) {
   teardown();
-  V = { id, chat: null, refs: new Map(), es: null, busy: false, files: [], lastAssistant: null, statusEl: null, stick: true, modelId: null };
+  V = { id, chat: null, refs: new Map(), es: null, busy: false, files: [], lastAssistant: null, act: null, stick: true, modelId: null };
   const root = h('div', { class: 'chatroot', style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 } });
   V.shell = h('div', { class: 'chatshell' }, root);
   main.replaceChildren(V.shell);
@@ -164,6 +166,7 @@ export function mountChat(main, id) {
 
 export function teardown() {
   closePanel();
+  hideActivity();
   if (V?.es) V.es.close();
   clearApprovals();
   V = null;
@@ -184,7 +187,7 @@ async function load(id) {
   renderAll(msgs, chat.pending);
   renderTasks(chat.tasks);
   finalize(msgs);
-  if (chat.run) subscribe(); else showReview(chat.review);
+  if (chat.run) subscribe(); else { hideActivity(); showReview(chat.review); }
   scrollEnd(true);
 }
 
@@ -599,7 +602,7 @@ setInterval(() => { if (V) V.list.querySelectorAll('.rel[data-ts]').forEach((e) 
 
 async function retry() {
   if (!V?.chat || V.busy) return;
-  try { await post(`/api/chats/${V.chat.id}/retry`, { modelId: V.modelId }); await load(V.chat.id); } catch (e) { toast(e.message, 'err'); }
+  try { showActivity(); await post(`/api/chats/${V.chat.id}/retry`, { modelId: V.modelId }); await load(V.chat.id); } catch (e) { hideActivity(); toast(e.message, 'err'); }
 }
 
 // ---------- langganan kejadian ----------
@@ -610,14 +613,63 @@ function subscribe() {
   setBusy(true);
   const es = new EventSource(`/api/chats/${V.chat.id}/events?last=0`);
   V.es = es;
+  showActivity();
   es.addEventListener('ev', (e) => handle(JSON.parse(e.data)));
-  es.addEventListener('none', () => { es.close(); setBusy(false); });
+  es.addEventListener('none', () => { es.close(); hideActivity(); setBusy(false); });
   es.onerror = () => { /* EventSource menyambung ulang sendiri dengan Last-Event-ID */ };
 }
 
-function setStatus(text) {
-  V.statusEl?.remove(); V.statusEl = null;
-  if (text) { V.statusEl = h('div', { class: 'status-line' }, h('span', { class: 'spin' }), text); V.list.append(V.statusEl); scrollEnd(); }
+// ---------- indikator kerja: selalu terlihat di bawah percakapan selama NeVa bekerja ----------
+const ACT_SVG = `<svg viewBox="0 0 32 32" width="28" height="28" fill="none" stroke="var(--accent)" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M8 24V8L24 24V8" stroke-width="3" opacity=".18"/>
+<path d="M8 24V8L24 24V8" stroke-width="3" pathLength="100" stroke-dasharray="45 55"><animate attributeName="stroke-dashoffset" from="100" to="0" dur="1.4s" repeatCount="indefinite"/></path></svg>`;
+function actMark() {
+  const el = h('span', { class: 'act-mark' });
+  el.innerHTML = ACT_SVG;
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) el.firstChild.pauseAnimations();
+  return el;
+}
+function showActivity() {
+  if (V.act) return; // sudah tampil sejak pesan dikirim: jangan mulai dari nol
+  const label = h('span', { class: 'act-t' }), time = h('span', { class: 'act-s' });
+  const peek = h('pre', { class: 'act-peek', hidden: true });
+  const el = h('div', { class: 'col actwrap', role: 'status', 'aria-live': 'polite' },
+    h('div', { class: 'act-row' }, actMark(), label, time), peek);
+  const t0 = Date.now();
+  const a = { el, label, time, peek, t0, last: Date.now(), timer: 0 };
+  a.timer = setInterval(() => {
+    const sec = Math.floor((Date.now() - a.t0) / 1000), idle = Math.floor((Date.now() - a.last) / 1000);
+    time.textContent = `${sec < 60 ? `${sec} dtk` : `${Math.floor(sec / 60)} mnt ${sec % 60} dtk`}${idle >= 20 ? ` · belum ada data baru ${idle} dtk, masih menunggu` : ''}`;
+  }, 1000);
+  V.act = a;
+  V.scroll.append(el);
+  setActivity('Mengirim ke model…');
+}
+/** Ganti teks tahap; `preview` = potongan yang sedang ditulis model. */
+function setActivity(text, preview = '') {
+  const a = V?.act;
+  if (!a) return;
+  a.last = Date.now();
+  a.el.hidden = false;
+  if (a.label.textContent !== text) a.label.textContent = text;
+  a.peek.hidden = !preview;
+  a.peek.textContent = preview;
+  if (preview) a.peek.scrollTop = a.peek.scrollHeight;
+  scrollEnd();
+}
+/** Sembunyikan sementara: tampilan proses bawaan (berpikir, alat, jawaban) sudah terlihat, jangan dobel. */
+function quietActivity() { if (V?.act) { V.act.last = Date.now(); V.act.el.hidden = true; } }
+function hideActivity() {
+  if (!V?.act) return;
+  clearInterval(V.act.timer);
+  V.act.el.remove();
+  V.act = null;
+}
+const DRAFT_VERB = { write_file: 'Menulis berkas', edit_file: 'Mengubah berkas', run_command: 'Menyusun perintah', update_tasks: 'Menyusun daftar tugas', present_files: 'Menyiapkan berkas untukmu' };
+const unesc = (s) => String(s || '').replace(/\\n/g, '\n').replace(/\\t/g, '  ').replace(/\\(["\\])/g, '$1');
+function draftActivity(ev) {
+  const verb = DRAFT_VERB[ev.name] || `Menyiapkan: ${toolLabel(ev.name)}`;
+  setActivity(`${verb}… · ${Number(ev.chars || 0).toLocaleString('id-ID')} karakter`, unesc(ev.tail));
 }
 
 let raf = 0;
@@ -626,9 +678,10 @@ function schedule(refs) { if (refs._d) return; refs._d = true; requestAnimationF
 function handle(ev) {
   if (!V) return;
   switch (ev.type) {
-    case 'status': setStatus(ev.text); break;
+    case 'status': setActivity(ev.text || 'Menunggu balasan model…'); break;
+    case 'tool_draft': draftActivity(ev); break;
     case 'assistant_start': {
-      setStatus(null);
+      setActivity('Menunggu balasan model…');
       const m = { id: ev.id, role: 'assistant', content: '', thinking: '', toolCalls: [], ts: Date.now() };
       V.turn ||= { calls: new Map(), group: null };
       const refs = { think: null, tools: h('div'), text: h('div', { class: 'md' }), calls: V.turn.calls, msg: m, turn: V.turn, shared: true };
@@ -638,29 +691,31 @@ function handle(ev) {
       V.list.append(root); scrollEnd();
       break;
     }
-    case 'text': { const r = V.refs.get(ev.id); if (!r) break; r.msg.content += ev.delta; r.text.hidden = false; r.think?.finish?.(); schedule(r); chatBus.emit({ type: 'text', id: ev.id, full: r.msg.content }); break; }
+    case 'text': { const r = V.refs.get(ev.id); if (!r) break; quietActivity(); r.msg.content += ev.delta; r.text.hidden = false; r.think?.finish?.(); schedule(r); chatBus.emit({ type: 'text', id: ev.id, full: r.msg.content }); break; }
     case 'thinking': {
       const r = V.refs.get(ev.id); if (!r) break;
+      quietActivity();
       if (!r.think) { r.think = makeThink('', true); const tg = r.turn?.group; if (tg) tg.list.append(r.think.el); else r.root.querySelector('.body').prepend(r.think.el); r.think.el.open = true; }
       r.msg.thinking += ev.delta; r.think.tx.textContent = r.msg.thinking; scrollEnd(); break;
     }
     case 'assistant_end': {
       const r = V.refs.get(ev.id); if (!r) break;
+      quietActivity();
       r.text.classList.remove('cursor'); if (r.msg.content) renderMd(r.text, r.msg.content);
       if (r.think) { r.think.finish(); r.think.el.open = false; }
       r.msg.stats = ev.stats; chatBus.emit({ type: 'assistant_end', id: ev.id, full: r.msg.content }); break;
     }
-    case 'tool_call': chatBus.emit({ type: 'tool', label: toolLabel(ev.name) }); { const r = V.refs.get(V.lastAssistant); if (r) addCall(r, { callId: ev.callId, name: ev.name, args: ev.args, desc: ev.desc, status: 'running' }); scrollEnd(); break; }
-    case 'approval': showApproval(ev); chatBus.emit({ type: 'approval', label: toolLabel(ev.name), danger: !!ev.danger, detail: argSummary(ev.name, ev.args), answer: (d) => post(`/api/chats/${V.chat.id}/approve`, { id: ev.id, decision: d }).then(() => dropApproval(ev.callId)) }); break;
+    case 'tool_call': quietActivity(); chatBus.emit({ type: 'tool', label: toolLabel(ev.name) }); { const r = V.refs.get(V.lastAssistant); if (r) addCall(r, { callId: ev.callId, name: ev.name, args: ev.args, desc: ev.desc, status: 'running' }); scrollEnd(); break; }
+    case 'approval': quietActivity(); showApproval(ev); chatBus.emit({ type: 'approval', label: toolLabel(ev.name), danger: !!ev.danger, detail: argSummary(ev.name, ev.args), answer: (d) => post(`/api/chats/${V.chat.id}/approve`, { id: ev.id, decision: d }).then(() => dropApproval(ev.callId)) }); break;
     case 'skill_pick': showSkillPick(ev); break;
     case 'tool_waiting': { const c = V.callIndex?.get(ev.callId); if (c) { c.status = 'waiting'; c.sum.firstChild.replaceWith(statusIcon('waiting')); updateGroup(c.refs); } break; }
-    case 'tool_running': { const c = V.callIndex?.get(ev.callId); if (c) { c.status = 'running'; c.sum.firstChild.replaceWith(statusIcon('running')); updateGroup(c.refs); } break; }
-    case 'tool_output': { const c = V.callIndex?.get(ev.callId); if (c) { if (!c.live) { c.live = h('pre', {}); c.resBox.append(h('div', { class: 'lbl' }, 'Keluaran langsung'), c.live); } c.live.textContent = (c.live.textContent + ev.delta).slice(-6000); } break; }
-    case 'tool_result': { const c = V.callIndex?.get(ev.callId); if (c) { fillResult(c, ev.status, ev.result); if (ev.result.files?.length) { if (c.name === 'present_files') V.runFiles.push(...ev.result.files); openFile(ev.result.files[0]); } } dropApproval(ev.callId); break; }
+    case 'tool_running': { const c = V.callIndex?.get(ev.callId); if (c) { quietActivity(); c.status = 'running'; c.sum.firstChild.replaceWith(statusIcon('running')); updateGroup(c.refs); } break; }
+    case 'tool_output': { quietActivity(); const c = V.callIndex?.get(ev.callId); if (c) { if (!c.live) { c.live = h('pre', {}); c.resBox.append(h('div', { class: 'lbl' }, 'Keluaran langsung'), c.live); } c.live.textContent = (c.live.textContent + ev.delta).slice(-6000); } break; }
+    case 'tool_result': { const c = V.callIndex?.get(ev.callId); if (c) { fillResult(c, ev.status, ev.result); setActivity('Menunggu langkah berikutnya…'); if (ev.result.files?.length) { if (c.name === 'present_files') V.runFiles.push(...ev.result.files); openFile(ev.result.files[0]); } } dropApproval(ev.callId); break; }
     case 'tasks': renderTasks(ev.tasks); break;
     case 'review': V.review = ev.review; break;
     case 'done': {
-      setStatus(null); V.es?.close(); V.es = null; setBusy(false);
+      hideActivity(); V.es?.close(); V.es = null; setBusy(false);
       clearApprovals();
       finalize();
       if (!ev.error) showReview(V.review);
@@ -861,6 +916,7 @@ async function submit() {
     const sentPins = V.pins.splice(0); V.paintPins();
     if (V.list.querySelector('.hero2')) V.list.replaceChildren();
     V.list.append(userBubble(text, [], Date.now(), '', null, sentPins));
+    if (models.length) showActivity();
     scrollEnd(true);
     if (!models.length) { // belum ada model → pasang dulu, perintah ini otomatis jalan setelahnya
       V.list.append(pendingBubble('').lastChild);
@@ -868,11 +924,11 @@ async function submit() {
       return;
     }
     try { await post(`/api/chats/${V.chat.id}/run`, { text, modelId: V.modelId, skills: sentPins.map((p) => p.id) }); } catch (e) {
-      if (e.code === 'NO_MODEL') { openAddModel({ continuation: { chatId: V.chat.id, text } }); return; }
+      if (e.code === 'NO_MODEL') { hideActivity(); openAddModel({ continuation: { chatId: V.chat.id, text } }); return; }
       V.ta.value = shown; V.files = sentFiles; renderAttach(); V.pins.push(...sentPins); V.paintPins(); throw e;
     }
     subscribe(); emit('chats');
-  } catch (e) { toast(e.message, 'err'); setBusy(false); }
+  } catch (e) { hideActivity(); toast(e.message, 'err'); setBusy(false); }
   updateSend();
 }
 

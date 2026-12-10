@@ -1,6 +1,6 @@
 [package]
 name = "neva-agents"
-version = "2.3.2"
+version = "2.3.3"
 edition = "2021"
 rust-version = "1.79"
 description = "NeVa Agents - asisten agen lokal (Rust, jendela WebView2)."
