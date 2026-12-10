@@ -6,6 +6,14 @@
 - Agen memakai `box_exec` (bash sebagai root di dalam VM, folder kerja `/work`). Repo di `/work/repos/<nama>`.
 - Pindah berkas: `box_import` (Windows → box) dan `box_export` (box → `<workspace>/hasil-box/<nama>`), keduanya meminta persetujuan. Hanya berkas biasa dan folder yang dipindah (tautan simbolik dilewati; jalur `..` di arsip diabaikan).
 
+## Cadangan
+- Tombol **Cadangkan sekarang** (Ekstensi → Repo) menjalankan `wsl --export neva-box` ke `<folder NeVa>/box/backup/neva-box-<tanggal-jam>.tar`. VM dihentikan sebentar supaya berkas konsisten (server repo yang sedang jalan ikut berhenti).
+- Hanya 3 cadangan terbaru disimpan; ukurannya bisa beberapa GB.
+- **Hapus ruang kerja** menawarkan tiga pilihan: batal, hapus saja, atau cadangkan lalu hapus. Bila cadangan gagal, ruang kerja tidak dihapus. Folder `backup/` tidak ikut terhapus.
+- **Pulihkan** mengganti ruang kerja dengan isi cadangan (`wsl --unregister` lalu `--import`), lalu penguncian dan pemeriksaan isolasi diulang. Daftar repo ikut dipulihkan.
+- Endpoint: `GET /api/box/backups`, `POST /api/box/backup`, `POST /api/box/restore {name}`, `POST /api/box/remove {backup:true}`.
+- Cadangan berada di disk yang sama dengan datanya, jadi bukan pengganti salinan di drive lain. Salin berkas .tar itu sendiri bila datanya penting.
+
 ## Alur repo
 1. Tambah repo (alamat https, folder, atau zip) → diambil ke `/work/_incoming/<token>` (git dengan hook dimatikan, tanpa submodul, protokol selain https ditolak).
 2. `vet.py` membaca (tidak menjalankan) isi repo dan mengeluarkan temuan `danger`/`warn`.

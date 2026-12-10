@@ -7,3 +7,5 @@
 .tag.danger { background: rgba(200,70,60,.18); color: #e5857b; }
 .tag.warn { background: rgba(200,150,40,.18); color: #d9ac52; }
 .tag.on { background: rgba(70,160,110,.18); color: #6fc79b; }
+
+.baklist { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }

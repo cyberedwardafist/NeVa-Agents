@@ -64,10 +64,31 @@ pub async fn stop(State(_st): State<AppState>) -> Res {
     Ok(Json(json!({ "ok": true })))
 }
 
-pub async fn remove(State(st): State<AppState>) -> Res {
+pub async fn remove(State(st): State<AppState>, body: Bytes) -> Res {
     let r = root(&st)?;
+    let mut saved = Value::Null;
+    if parse(&body)["backup"].as_bool() == Some(true) {
+        saved = wslbox::backup(&wslbox::box_dir(&r)).await.map_err(|e| ApiError::bad(format!("Cadangan gagal, ruang kerja TIDAK dihapus: {e}")))?;
+    }
     wslbox::remove(&wslbox::box_dir(&r)).await.map_err(ApiError::bad)?;
     let _ = std::fs::remove_file(r.join("repos.json"));
+    Ok(Json(json!({ "ok": true, "backup": saved })))
+}
+
+pub async fn backups(State(st): State<AppState>) -> Res {
+    let r = root(&st)?;
+    Ok(Json(json!({ "backups": wslbox::list_backups(&wslbox::box_dir(&r)) })))
+}
+
+pub async fn backup(State(st): State<AppState>) -> Res {
+    let r = root(&st)?;
+    Ok(Json(wslbox::backup(&wslbox::box_dir(&r)).await.map_err(ApiError::bad)?))
+}
+
+pub async fn restore(State(st): State<AppState>, body: Bytes) -> Res {
+    let r = root(&st)?;
+    let b = parse(&body);
+    wslbox::restore(&wslbox::box_dir(&r), b["name"].as_str().unwrap_or("")).await.map_err(ApiError::bad)?;
     Ok(Json(json!({ "ok": true })))
 }
 

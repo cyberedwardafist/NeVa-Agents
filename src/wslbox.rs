@@ -232,6 +232,138 @@ pub async fn remove(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// ---------------------------------------------------------------- cadangan
+
+/// Jumlah cadangan terbaru yang disimpan; yang lebih lama dibuang otomatis.
+const KEEP_BACKUPS: usize = 3;
+
+static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+struct BusyGuard;
+
+impl BusyGuard {
+    fn take() -> Result<Self, String> {
+        if BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            Err("Cadangan atau pemulihan lain sedang berjalan.".into())
+        } else {
+            Ok(BusyGuard)
+        }
+    }
+}
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+pub fn backup_dir(dir: &Path) -> PathBuf {
+    dir.join("backup")
+}
+
+pub fn backup_name_ok(n: &str) -> bool {
+    n.starts_with("neva-box-") && n.ends_with(".tar") && !n.contains('/') && !n.contains('\\') && !n.contains("..")
+}
+
+/// Daftar cadangan (terbaru dulu): nama, ukuran (byte), waktu (ms).
+pub fn list_backups(dir: &Path) -> Vec<Value> {
+    let mut v: Vec<(u64, Value)> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(backup_dir(dir)) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !backup_name_ok(&name) {
+                continue;
+            }
+            let Ok(md) = e.metadata() else { continue };
+            if !md.is_file() {
+                continue;
+            }
+            let ms = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
+            v.push((ms, json!({ "name": name, "size": md.len(), "at": ms })));
+        }
+    }
+    v.sort_by(|a, b| b.0.cmp(&a.0));
+    v.into_iter().map(|x| x.1).collect()
+}
+
+/// Ekspor seluruh distro neva-box ke `<dir>/backup/neva-box-<waktu>.tar` (lewat `wsl --export`).
+/// VM dimatikan dulu supaya berkas konsisten; proses latar di dalam box ikut berhenti.
+pub async fn backup(dir: &Path) -> Result<Value, String> {
+    let _g = BusyGuard::take()?;
+    if !installed().await {
+        return Err("Ruang kerja belum terpasang, tidak ada yang dicadangkan.".into());
+    }
+    let bdir = backup_dir(dir);
+    std::fs::create_dir_all(&bdir).map_err(|e| format!("Tidak bisa membuat folder cadangan {}: {e}", bdir.display()))?;
+    let name = format!("neva-box-{}.tar", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+    let fin = bdir.join(&name);
+    let part = bdir.join(format!("{name}.part"));
+    let _ = std::fs::remove_file(&part);
+    let _ = stop().await;
+    let (c, t) = host(&["--export", DISTRO, &s(&part)], 3600).await?;
+    if c != 0 || !part.is_file() {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("wsl --export gagal: {t}"));
+    }
+    std::fs::rename(&part, &fin).map_err(|e| format!("Tidak bisa menyimpan cadangan: {e}"))?;
+    // daftar repo ikut disimpan, supaya setelah pemulihan registri repo tidak kosong
+    if let Some(root) = dir.parent() {
+        let rj = root.join("repos.json");
+        if rj.is_file() {
+            let _ = std::fs::copy(&rj, bdir.join(format!("{name}.repos.json")));
+        }
+    }
+    for old in list_backups(dir).into_iter().skip(KEEP_BACKUPS) {
+        if let Some(n) = old["name"].as_str() {
+            let _ = std::fs::remove_file(bdir.join(n));
+            let _ = std::fs::remove_file(bdir.join(format!("{n}.repos.json")));
+        }
+    }
+    let size = std::fs::metadata(&fin).map(|m| m.len()).unwrap_or(0);
+    Ok(json!({ "name": name, "size": size }))
+}
+
+/// Pulihkan neva-box dari cadangan. Ruang kerja yang ada (bila ada) diganti seluruhnya.
+/// Setelah diimpor, penguncian dan pemeriksaan isolasi diulang, jadi cadangan tidak bisa membawa pengaturan longgar.
+pub async fn restore(dir: &Path, name: &str) -> Result<(), String> {
+    let _g = BusyGuard::take()?;
+    if !supported() {
+        return Err("Ruang kerja memakai WSL2, jadi hanya tersedia di Windows.".into());
+    }
+    if !backup_name_ok(name) {
+        return Err("Nama cadangan tidak valid.".into());
+    }
+    let bdir = backup_dir(dir);
+    let src = bdir.join(name);
+    if !src.is_file() {
+        return Err("Berkas cadangan tidak ditemukan.".into());
+    }
+    let _ = stop().await;
+    if installed().await {
+        let (c, t) = host(&["--unregister", DISTRO], 120).await?;
+        if c != 0 && installed().await {
+            return Err(format!("Ruang kerja lama tidak bisa dihapus, pemulihan dibatalkan: {t}"));
+        }
+    }
+    let _ = std::fs::remove_file(marker(dir));
+    let target = dir.join("distro");
+    std::fs::create_dir_all(&target).map_err(|e| format!("Tidak bisa membuat folder {}: {e}", target.display()))?;
+    let (c, t) = host(&["--import", DISTRO, &s(&target), &s(&src), "--version", "2"], 1800).await?;
+    if c != 0 {
+        return Err(format!("wsl --import gagal: {t}. Berkas cadangan tetap utuh, coba pulihkan lagi."));
+    }
+    lock_and_verify().await?;
+    if let Some(root) = dir.parent() {
+        let rj = root.join("repos.json");
+        let side = bdir.join(format!("{name}.repos.json"));
+        if !rj.is_file() && side.is_file() {
+            let _ = std::fs::copy(&side, &rj);
+        }
+    }
+    std::fs::write(marker(dir), format!("{}\n", crate::store::now_ms())).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------- pemasangan
 
 pub fn box_dir(root: &Path) -> PathBuf {
@@ -319,6 +451,22 @@ pub fn start_install(o: InstallOpts) -> Result<(), String> {
 
 const WSL_CONF: &str = "[automount]\nenabled=false\n[interop]\nenabled=false\nappendWindowsPath=false\n[user]\ndefault=root\n";
 
+/// Tulis /etc/wsl.conf terkunci lalu periksa isolasi. Dipakai saat pemasangan dan setelah memulihkan cadangan.
+async fn lock_and_verify() -> Result<(), String> {
+    note("Mengunci ruang kerja (tanpa drive Windows, tanpa interop)");
+    let conf_path = std::env::var("NEVA_BOX_CONF").unwrap_or_else(|_| "/etc/wsl.conf".into()); // NEVA_BOX_CONF hanya untuk uji
+    sh(&format!("printf %s {} > {}", q(WSL_CONF), q(&conf_path)), 60).await?;
+    let _ = host(&["--terminate", DISTRO], 30).await;
+    note("Memeriksa isolasi");
+    let check = "bad=0; if [ -d /mnt/c ] && [ -n \"$(ls -A /mnt/c 2>/dev/null)\" ]; then bad=1; fi; if echo \"$PATH\" | grep -q '/mnt/'; then bad=2; fi; if command -v cmd.exe >/dev/null 2>&1; then bad=3; fi; echo isolasi=$bad";
+    let out = sh(check, 60).await?;
+    if !out.contains("isolasi=0") {
+        return Err(format!("Pemeriksaan isolasi gagal ({}). Ruang kerja tidak dipakai demi keamanan. Hapus neva-box dan pasang ulang.", out.trim()));
+    }
+    detail("isolasi: drive Windows tidak terlihat, interop mati, PATH bersih");
+    Ok(())
+}
+
 async fn install(o: &InstallOpts) -> Result<(), String> {
     if !supported() {
         return Err("Ruang kerja memakai WSL2, jadi hanya tersedia di Windows.".into());
@@ -381,17 +529,7 @@ async fn install(o: &InstallOpts) -> Result<(), String> {
         }
     }
 
-    note("Mengunci ruang kerja (tanpa drive Windows, tanpa interop)");
-    let conf_path = std::env::var("NEVA_BOX_CONF").unwrap_or_else(|_| "/etc/wsl.conf".into()); // NEVA_BOX_CONF hanya untuk uji
-    sh(&format!("printf %s {} > {}", q(WSL_CONF), q(&conf_path)), 60).await?;
-    let _ = host(&["--terminate", DISTRO], 30).await;
-    note("Memeriksa isolasi");
-    let check = "bad=0; if [ -d /mnt/c ] && [ -n \"$(ls -A /mnt/c 2>/dev/null)\" ]; then bad=1; fi; if echo \"$PATH\" | grep -q '/mnt/'; then bad=2; fi; if command -v cmd.exe >/dev/null 2>&1; then bad=3; fi; echo isolasi=$bad";
-    let out = sh(check, 60).await?;
-    if !out.contains("isolasi=0") {
-        return Err(format!("Pemeriksaan isolasi gagal ({}). Ruang kerja tidak dipakai demi keamanan. Hapus neva-box dan pasang ulang.", out.trim()));
-    }
-    detail("isolasi: drive Windows tidak terlihat, interop mati, PATH bersih");
+    lock_and_verify().await?;
 
     if std::env::var("NEVA_BOX_SKIP_APT").is_ok() {
         note("Pemasangan alat dilewati (mode uji)");
@@ -692,6 +830,7 @@ pub async fn status(root: Option<&Path>) -> Value {
     m.insert("installed", json!(ins));
     m.insert("ready", json!(ready(root) && ins));
     m.insert("install", install_state());
+    m.insert("backups", json!(root.map(|r| list_backups(&box_dir(r))).unwrap_or_default()));
     json!(m)
 }
 

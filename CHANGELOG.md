@@ -1,10 +1,22 @@
 # Changelog
 
+## 2.3.6
+- Ruang kerja neva-box: tombol **Cadangkan sekarang**, daftar cadangan dengan **Pulihkan**, dan dialog hapus dengan pilihan "Cadangkan lalu hapus" (hapus dibatalkan bila cadangan gagal). 3 cadangan terbaru disimpan di `box/backup`.
+- Berubah (cadangan): `src/wslbox.rs`, `src/box_api.rs`, `src/server.rs`, `web/js/repo.js`, `web/css/repo.css`, `docs/BOX.md`.
+- Perbaikan mandiri untuk mesin suara dan pendengaran: NeVa memperbaiki cache model yang rusak tanpa campur tangan pengguna.
+  - Saat mesin suara mulai, cache model dipindai; repo yang berkas atau tautannya tidak bisa dibuka dikarantina.
+  - Error yang bercirikan cache/model rusak (Errno 22, WinError 448/1920/1921, "Unable to open file", SafetensorsError, PytorchStreamReader, EOF) otomatis diperbaiki lalu langkahnya diulang satu kali: memuat model pendengaran, memuat F5-TTS, dan unduh model (Periksa model).
+  - Folder yang tidak bisa dihapus diganti namanya ke `*.rusak-<waktu>` dan dibersihkan lain waktu.
+  - Progres tampil di langkah model sebagai "Memperbaiki otomatis: <model>"; riwayat perbaikan ada di `/health` (`repairs`).
+  - Kalau perbaikan otomatis gagal, pesan error memberi langkah manual yang jelas.
+- Berubah: `src/voice_assets/neva_voice.py`, `src/f5.rs`.
+
 ## 2.3.5
 - Ikon indikator kerja (setelah pesan dikirim) diganti animasi SVG huruf N yang tergambar dan mengalir.
 - Merek di sidebar dan layar pengaturan awal didesain ulang: wordmark "NeVa" bergoresan bergradasi dengan "AGENTS" huruf kapital renggang di bawahnya, sama seperti layar pembuka.
 - Suara: perbaiki "OSError Errno 22" saat membuka `config.yaml` vocoder di cache HuggingFace (Windows). Cache kini disalin sebagai berkas biasa (tanpa symlink), dan berkas cache yang rusak dideteksi lalu diunduh ulang otomatis.
 - Pendengaran: model Whisper di cache yang rusak ("Unable to open file 'model.bin'") kini dideteksi, folder modelnya dibuang, dan diunduh ulang otomatis.
+- Cache model yang tidak bisa dihapus (WinError 448, "untrusted mount point") kini diganti namanya ke `*.rusak-<waktu>` lalu model diunduh ke folder baru, tidak lagi gagal berulang.
 - Berubah: `src/voice_assets/neva_voice.py`, `web/js/chat.js`, `web/js/util.js`, `web/js/main.js`, `web/js/setup.js`, `web/css/dashboard.css`.
 
 ## 2.4.2

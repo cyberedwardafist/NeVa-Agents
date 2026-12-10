@@ -957,6 +957,9 @@ async fn run_install(app: &AppState, inst: &Arc<Mutex<Inst>>, mut cancel: watch:
                         s.detail = format!("{} · {:.0}{} MB", j["name"].as_str().unwrap_or(""), done / 1048576.0, if total > 0.0 { format!(" / {:.0}", total / 1048576.0) } else { String::new() });
                     });
                 }
+                Some("perbaiki") => {
+                    ist(&inst, step, |s| s.detail = j["name"].as_str().unwrap_or("Memperbaiki otomatis…").to_string());
+                }
                 Some("gagal") => {
                     ist(&inst, step, |s| s.detail = j["error"].as_str().unwrap_or("").to_string());
                 }

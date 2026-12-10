@@ -28,6 +28,35 @@ function introRepo() {
   return h('div', { class: 'empty' }, h('b', {}, 'Repo menunggu ruang kerja'), 'Setelah ruang kerja terpasang, kamu bisa mengirim repo orang lain. NeVa memindainya dulu, lalu memasang dan menjalankannya di dalam ruang kerja, bukan di komputermu.');
 }
 
+const mb = (n) => (n >= 1073741824 ? `${(n / 1073741824).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1048576))} MB`);
+
+// Dialog hapus dengan tiga pilihan: batal, hapus saja, atau cadangkan dulu lalu hapus.
+function askDelete() {
+  return new Promise((res) => {
+    const m = modal(h('div', {},
+      h('h2', {}, 'Hapus ruang kerja?'),
+      h('p', { class: 'lead' }, 'Semua repo dan berkas di dalam ruang kerja ikut hilang permanen. Komputer aslimu tidak terpengaruh. Cadangan yang sudah ada tidak ikut terhapus.'),
+      h('div', { class: 'foot' },
+        h('button', { class: 'btn', onclick: () => { res('batal'); m.close(); } }, 'Batal'),
+        h('button', { class: 'btn danger', onclick: () => { res('hapus'); m.close(); } }, 'Hapus tanpa cadangan'),
+        h('button', { class: 'btn pri', onclick: () => { res('cadangan'); m.close(); } }, 'Cadangkan lalu hapus'))), { onClose: () => res('batal') });
+  });
+}
+
+async function doRestore(name, reload) {
+  if (!(await confirmBox('Pulihkan dari cadangan?', `Isi ruang kerja sekarang (jika ada) diganti dengan isi ${name}. Proses ini bisa beberapa menit.`, 'Pulihkan', false))) return;
+  toast('Memulihkan ruang kerja…');
+  try { await post('/api/box/restore', { name }); toast('Ruang kerja dipulihkan', 'ok'); } catch (e) { toast(e.message, 'err'); }
+  reload();
+}
+
+function backupList(list, reload) {
+  if (!list || !list.length) return h('p', { class: 'small muted' }, 'Belum ada cadangan.');
+  return h('div', { class: 'baklist' }, ...list.map((b) => h('div', { class: 'skmode' },
+    h('div', { class: 'grow' }, h('b', {}, b.name), h('span', { class: 'small muted' }, `${when(b.at)} · ${mb(b.size)}`)),
+    h('button', { class: 'btn', onclick: () => doRestore(b.name, reload) }, 'Pulihkan'))));
+}
+
 // ---------- kartu ruang kerja ----------
 function boxCard(st, reload) {
   const s = st.settings || {};
@@ -53,11 +82,22 @@ function boxCard(st, reload) {
       h('div', { class: 'boxacts' },
         h('button', { class: 'btn', onclick: openLog }, 'Log aksi agen'),
         h('button', { class: 'btn', title: 'Mematikan VM ruang kerja untuk melepas RAM. Menyala lagi otomatis saat dipakai.', onclick: async () => { try { await post('/api/box/stop'); toast('Ruang kerja dihentikan, RAM dilepas', 'ok'); } catch (e) { toast(e.message, 'err'); } } }, 'Hentikan (lepas RAM)'),
-        h('button', { class: 'btn danger', onclick: async () => {
-          if (!(await confirmBox('Hapus ruang kerja?', 'Semua repo dan berkas di dalam ruang kerja ikut hilang. Komputer aslimu tidak terpengaruh.'))) return;
-          try { await post('/api/box/remove'); toast('Ruang kerja dihapus', 'ok'); } catch (e) { toast(e.message, 'err'); }
+        h('button', { class: 'btn', title: 'Menyalin seluruh isi ruang kerja ke berkas .tar di folder NeVa/box/backup. VM dihentikan sebentar.', onclick: async (e) => {
+          const b = e.currentTarget; b.disabled = true; toast('Mencadangkan… bisa beberapa menit, ruang kerja dihentikan sebentar');
+          try { const r = await post('/api/box/backup'); toast(`Cadangan tersimpan (${mb(r.size)})`, 'ok'); } catch (err) { toast(err.message, 'err'); }
           reload();
-        } }, icon('trash'), 'Hapus ruang kerja')));
+        } }, icon('download'), 'Cadangkan sekarang'),
+        h('button', { class: 'btn danger', onclick: async () => {
+          const pilih = await askDelete();
+          if (pilih === 'batal') return;
+          try {
+            if (pilih === 'cadangan') toast('Mencadangkan dulu… tunggu sampai selesai');
+            await post('/api/box/remove', { backup: pilih === 'cadangan' });
+            toast(pilih === 'cadangan' ? 'Dicadangkan lalu dihapus' : 'Ruang kerja dihapus', 'ok');
+          } catch (e) { toast(e.message, 'err'); }
+          reload();
+        } }, icon('trash'), 'Hapus ruang kerja')),
+      h('div', {}, h('b', {}, 'Cadangan'), h('span', { class: 'small muted' }, ' Disimpan di folder NeVa/box/backup, 3 terbaru disimpan. Satu cadangan bisa berukuran beberapa GB.'), backupList(st.backups, reload)));
     return card;
   }
   // belum terpasang (atau gagal)
@@ -79,7 +119,8 @@ function boxCard(st, reload) {
     h('div', { class: 'field' }, h('label', {}, 'Basis distro'), base, h('span', { class: 'hl' }, 'Nama distro resmi untuk `wsl --install`, mis. Ubuntu-24.04 atau Debian. Jika distro itu sudah ada di komputermu, NeVa berhenti (tidak menyentuhnya).')),
     h('div', { class: 'field' }, h('label', {}, 'Atau pakai berkas rootfs sendiri (.tar, .tar.gz, .wsl)'), rootfs, h('span', { class: 'hl' }, 'Mis. rootfs Kali Linux. Bila diisi, basis di atas diabaikan.')),
     h('div', { class: 'field' }, h('label', {}, h('span', {}, 'Batasi RAM WSL '), limit, ' maksimal ', ram, ' GB'), h('span', { class: 'hl' }, 'Ditulis ke ~/.wslconfig hanya bila belum ada, dan berlaku untuk semua distro WSL. Memori dilepas otomatis saat tidak dipakai.')),
-    h('div', { class: 'boxacts' }, go));
+    h('div', { class: 'boxacts' }, go),
+    st.backups && st.backups.length ? h('div', {}, h('b', {}, 'Atau pulihkan dari cadangan'), backupList(st.backups, reload)) : null);
   return card;
 }
 
