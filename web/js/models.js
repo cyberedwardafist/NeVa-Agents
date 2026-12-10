@@ -347,7 +347,7 @@ function heroTile(m, total) {
   const state = m.missing ? ['bad', 'Berkas tidak ditemukan'] : isApi ? ['ok', 'Lewat jaringan'] : m.loaded ? ['ok', 'Sudah di memori'] : ['idle', 'Belum dimuat ke memori'];
   return h('section', { class: `mx-hero ${rt.cls}` },
     h('div', { class: 'hero-head' }, sign(rt, 'lg'), h('div', { class: 'grow' }, h('span', { class: 'eyebrow' }, `Model aktif · ${rt.name}`), h('h2', { title: m.name }, m.name)),
-      h('span', { class: `live ${state[0]}` }, h('i'), state[1])),
+      h('span', { class: `mdl-live ${state[0]}` }, h('i'), state[1])),
     h('div', { class: 'specs' }, specs),
     h('div', { class: 'hero-act' },
       isApi ? tbtn('Uji koneksi', 'bolt', async () => { const r = await postGuarded(`/api/models/${m.id}/test`); if (!r) return; toast(r.note || `Terhubung ke ${r.host}${r.listed === false ? ' — nama model tidak ada di daftar server' : ''}`, r.listed === false ? undefined : 'ok'); }, 'pri')

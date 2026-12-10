@@ -118,10 +118,10 @@
 /* ===== Terpasang v2: bento (aktif + mesin) → grid kartu → penyimpanan ===== */
 .mx-top{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:14px;margin:0 0 26px;align-items:stretch}
 .eyebrow{display:block;font:600 11px var(--sans);letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
-.live{display:inline-flex;align-items:center;gap:7px;font-size:12px;font-weight:600;padding:4px 10px;border-radius:99px;border:1px solid var(--edge);background:var(--surface);color:var(--muted);white-space:nowrap}
-.live i{width:7px;height:7px;border-radius:50%;background:var(--faint)}
-.live.ok{color:var(--ok)}.live.ok i{background:var(--ok);box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 22%,transparent)}
-.live.bad{color:var(--danger)}.live.bad i{background:var(--danger)}
+.mdl-live{display:inline-flex;align-items:center;gap:7px;font-size:12px;font-weight:600;padding:4px 10px;border-radius:99px;border:1px solid var(--edge);background:var(--surface);color:var(--muted);white-space:nowrap}
+.mdl-live i{width:7px;height:7px;border-radius:50%;background:var(--faint)}
+.mdl-live.ok{color:var(--ok)}.mdl-live.ok i{background:var(--ok);box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 22%,transparent)}
+.mdl-live.bad{color:var(--danger)}.mdl-live.bad i{background:var(--danger)}
 .spec{display:flex;flex-direction:column;gap:2px;min-width:0;padding:9px 12px;border-radius:12px;background:var(--glass-soft);border:1px solid var(--edge)}
 .spec .k{font-size:11px;color:var(--muted)}
 .spec b{font:600 14px var(--sans);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}

@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.11
+- **Perbaikan: pratinjau HTML (tampilan Hasil) melengkung dan terpotong di sudut.** Penyebabnya bentrok nama class: panel memberi `.fp-body` class `live`, sementara `web/css/models.css` punya rule global `.live` (pil status model) dengan `border-radius:99px`, padding, dan `inline-flex`. Pil status model kini memakai class `.mdl-live`, jadi panel berkas, overlay mode Live, tombol mic, dan terminal update tidak lagi ikut kena gaya pil.
+- **Perbaikan: Standby jadi jendela besar putih, bukan cuma pulau.** Bila jendela sedang maksimal saat masuk Standby, tao menjalankan `set_maximized(false)`/`set_decorations(false)` secara tertunda, sehingga "un-maximize" jalan setelah jendela dikecilkan dan mengembalikannya ke ukuran normal. Kini `src/window.rs` memasang ulang ukuran + posisi pulau beberapa kali sesudah masuk Standby (40/150/400/900 ms), mengingat ukuran pulau terakhir dari halaman, dan memaksa latar WebView2 transparan (`set_background_color`) supaya di luar pulau tembus ke desktop.
+- Berubah: `web/css/models.css`, `web/js/models.js`, `src/window.rs`, `Cargo.toml`, `Cargo.lock`.
+
 ## 2.2.10
 - **Panel berkas kini punya tab** (seperti panel Claude): setiap berkas yang dibuka dari chat masuk ke tab sendiri, bisa berpindah dan menutup tab satu per satu (maks 8 tab; yang tertua otomatis dilepas). Membuka berkas yang tabnya sudah ada memuat ulang isinya dari disk. Tombol **+** membuka folder kerja percakapan di tab baru, dan **Ctrl/Cmd + klik** pada berkas di daftar folder/zip membukanya di tab baru. Tombol Perbesar dan Tutup panel kini ada di baris tab.
 - **Dua tampilan: Hasil dan Kode.** Berkas HTML/HTM, SVG, Markdown, CSV/TSV punya saklar **Hasil | Kode** di kepala panel. *Hasil* = HTML dijalankan di iframe terisolasi (sandbox tanpa `allow-same-origin`, jadi tidak bisa menyentuh API/penyimpanan NeVa; berkas pendamping seperti CSS/JS terpisah tidak ikut dimuat), SVG tampil sebagai gambar, Markdown dirender, CSV jadi tabel. *Kode* = teks dengan warna sintaks. Pilihan tampilan diingat per tab. Berkas kode lain (js, py, json, dsb.) kini juga berwarna sintaks. Tombol **Muat ulang** ditambahkan.

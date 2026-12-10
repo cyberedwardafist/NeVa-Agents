@@ -17,6 +17,10 @@ enum Cmd {
     Island { w: f64, h: f64 },
     /// Paksa WebView2 mengikuti ukuran jendela (dikirim setelah jendela berganti ukuran/bingkai).
     Resync,
+    /// Pasang ulang ukuran + posisi pulau. tao menjalankan set_maximized/set_decorations secara tertunda (diantrekan
+    /// ke event loop), jadi "un-maximize" bisa jalan SESUDAH jendela dikecilkan dan mengembalikannya ke ukuran normal
+    /// (jendela besar berlatar putih dengan pulau di tengah-atas). Dikirim beberapa kali setelah masuk Standby.
+    Replace,
 }
 
 /// Ukuran pulau saat pertama muncul (piksel logis).
@@ -46,6 +50,17 @@ fn skip_taskbar(w: &Window, skip: bool) {
 }
 #[cfg(not(windows))]
 fn skip_taskbar(_w: &Window, _skip: bool) {}
+
+/// Kirim `cmd` beberapa kali dengan jeda (ms), dari thread terpisah, supaya jalan setelah antrean tao selesai.
+fn later(proxy: &tao::event_loop::EventLoopProxy<Cmd>, delays: &'static [u64], cmd: fn() -> Cmd) {
+    let p = proxy.clone();
+    std::thread::spawn(move || {
+        for ms in delays {
+            std::thread::sleep(std::time::Duration::from_millis(*ms));
+            let _ = p.send_event(cmd());
+        }
+    });
+}
 
 /// Letakkan jendela (lebar w, tinggi h logis) di tengah-atas monitor tempatnya berada.
 fn island_place(window: &Window, w: f64, h: f64) {
@@ -135,6 +150,8 @@ pub fn run(url: String, port: u16, on_close: impl Fn() + 'static) -> ! {
     // Keadaan jendela sebelum jadi pulau, supaya bisa dipulihkan persis (posisi, ukuran, maksimal).
     let mut saved: Option<(PhysicalPosition<i32>, PhysicalSize<u32>, bool)> = None;
     let mut island = false;
+    // Ukuran pulau terakhir yang diminta halaman (logis), dipakai saat pasang ulang.
+    let mut isl_size = (ISLAND_W, ISLAND_H);
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -157,7 +174,20 @@ pub fn run(url: String, port: u16, on_close: impl Fn() + 'static) -> ! {
                 window.set_resizable(false);
                 skip_taskbar(&window, true);
                 window.set_always_on_top(true);
-                island_place(&window, ISLAND_W, ISLAND_H);
+                // Latar WebView2 benar-benar transparan, supaya bagian di luar pulau tidak tampil putih.
+                let _ = webview.set_background_color((0, 0, 0, 0));
+                isl_size = (ISLAND_W, ISLAND_H);
+                island_place(&window, isl_size.0, isl_size.1);
+                resync(&webview, &window);
+                // Antrean tao (un-maximize, ganti bingkai) bisa membesarkan jendela lagi: pasang ulang pulau sesudahnya.
+                later(&resync_proxy, &[40, 150, 400, 900], || Cmd::Replace);
+            }
+            Event::UserEvent(Cmd::Replace) if island => {
+                if window.is_maximized() {
+                    window.set_maximized(false);
+                }
+                island_place(&window, isl_size.0, isl_size.1);
+                resync(&webview, &window);
             }
             Event::WindowEvent { event: WindowEvent::Resized(_), .. } => resync(&webview, &window),
             Event::UserEvent(Cmd::Resync) => resync(&webview, &window),
@@ -179,16 +209,13 @@ pub fn run(url: String, port: u16, on_close: impl Fn() + 'static) -> ! {
                 }
                 resync(&webview, &window);
                 // Windows menerapkan bingkai/ukuran secara bertahap; sinkronkan ulang beberapa kali setelahnya.
-                let p = resync_proxy.clone();
-                std::thread::spawn(move || {
-                    for ms in [60u64, 200, 500, 1000] {
-                        std::thread::sleep(std::time::Duration::from_millis(ms));
-                        let _ = p.send_event(Cmd::Resync);
-                    }
-                });
+                later(&resync_proxy, &[60, 200, 500, 1000], || Cmd::Resync);
                 window.set_focus();
             }
-            Event::UserEvent(Cmd::Island { w, h }) if island => island_place(&window, w, h),
+            Event::UserEvent(Cmd::Island { w, h }) if island => {
+                isl_size = (w, h);
+                island_place(&window, w, h);
+            }
             _ => {}
         }
     });
