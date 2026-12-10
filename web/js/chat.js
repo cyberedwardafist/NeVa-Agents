@@ -8,6 +8,7 @@ import { modePicker, dictationButton } from './modes.js';
 import { openTarget, closePanel } from './filepanel.js';
 import { extOf, fmtBytes } from './fputil.js';
 import { createSlash, renderPins, skillChips, skillPickCard } from './skillpick.js';
+import { approvalPanel } from './approval.js';
 
 const TOOL_LABEL = {
   read_file: 'Baca berkas', write_file: 'Tulis berkas', edit_file: 'Ubah berkas', list_dir: 'Lihat folder', search_files: 'Cari di berkas',
@@ -146,7 +147,9 @@ export function mountChat(main, id) {
   V.list = h('div', { class: 'col' });
   V.tasksBox = h('div');
   V.composer = buildComposer();
-  root.append(V.top, V.scroll, V.tasksBox, V.composer);
+  V.dock = h('div', { class: 'ap-dock' });
+  V.aps = [];
+  root.append(V.top, V.scroll, V.tasksBox, V.dock, V.composer);
   V.scroll.append(V.list);
   if (id) load(id); else { renderTop(); renderHero(); }
   setTimeout(() => V.ta?.focus(), 50);
@@ -162,6 +165,7 @@ export function mountChat(main, id) {
 export function teardown() {
   closePanel();
   if (V?.es) V.es.close();
+  clearApprovals();
   V = null;
 }
 
@@ -646,16 +650,17 @@ function handle(ev) {
       r.msg.stats = ev.stats; chatBus.emit({ type: 'assistant_end', id: ev.id, full: r.msg.content }); break;
     }
     case 'tool_call': chatBus.emit({ type: 'tool', label: toolLabel(ev.name) }); { const r = V.refs.get(V.lastAssistant); if (r) addCall(r, { callId: ev.callId, name: ev.name, args: ev.args, desc: ev.desc, status: 'running' }); scrollEnd(); break; }
-    case 'approval': showApproval(ev); chatBus.emit({ type: 'approval', label: toolLabel(ev.name), danger: !!ev.danger, detail: argSummary(ev.name, ev.args), answer: (d) => post(`/api/chats/${V.chat.id}/approve`, { id: ev.id, decision: d }).then(() => document.getElementById('ap-' + ev.callId)?.remove()) }); break;
+    case 'approval': showApproval(ev); chatBus.emit({ type: 'approval', label: toolLabel(ev.name), danger: !!ev.danger, detail: argSummary(ev.name, ev.args), answer: (d) => post(`/api/chats/${V.chat.id}/approve`, { id: ev.id, decision: d }).then(() => dropApproval(ev.callId)) }); break;
     case 'skill_pick': showSkillPick(ev); break;
     case 'tool_waiting': { const c = V.callIndex?.get(ev.callId); if (c) { c.status = 'waiting'; c.sum.firstChild.replaceWith(statusIcon('waiting')); updateGroup(c.refs); } break; }
     case 'tool_running': { const c = V.callIndex?.get(ev.callId); if (c) { c.status = 'running'; c.sum.firstChild.replaceWith(statusIcon('running')); updateGroup(c.refs); } break; }
     case 'tool_output': { const c = V.callIndex?.get(ev.callId); if (c) { if (!c.live) { c.live = h('pre', {}); c.resBox.append(h('div', { class: 'lbl' }, 'Keluaran langsung'), c.live); } c.live.textContent = (c.live.textContent + ev.delta).slice(-6000); } break; }
-    case 'tool_result': { const c = V.callIndex?.get(ev.callId); if (c) { fillResult(c, ev.status, ev.result); if (ev.result.files?.length) { if (c.name === 'present_files') V.runFiles.push(...ev.result.files); openFile(ev.result.files[0]); } } document.getElementById('ap-' + ev.callId)?.remove(); break; }
+    case 'tool_result': { const c = V.callIndex?.get(ev.callId); if (c) { fillResult(c, ev.status, ev.result); if (ev.result.files?.length) { if (c.name === 'present_files') V.runFiles.push(...ev.result.files); openFile(ev.result.files[0]); } } dropApproval(ev.callId); break; }
     case 'tasks': renderTasks(ev.tasks); break;
     case 'review': V.review = ev.review; break;
     case 'done': {
       setStatus(null); V.es?.close(); V.es = null; setBusy(false);
+      clearApprovals();
       finalize();
       if (!ev.error) showReview(V.review);
       V.review = null;
@@ -677,22 +682,59 @@ function showSkillPick(ev) {
   scrollEnd();
 }
 
+const APPROVE_TITLE = {
+  run_command: 'NeVa ingin menjalankan perintah', write_file: 'NeVa ingin menulis berkas', edit_file: 'NeVa ingin mengubah berkas',
+  read_file: 'NeVa ingin membaca berkas', list_dir: 'NeVa ingin melihat isi folder', search_files: 'NeVa ingin mencari di berkas',
+  web_fetch: 'NeVa ingin membuka halaman web', web_search: 'NeVa ingin mencari di web', launch_app: 'NeVa ingin menjalankan aplikasi',
+  open_path: 'NeVa ingin membuka sesuatu', screenshot: 'NeVa ingin mengambil tangkapan layar', send_keys: 'NeVa ingin mengirim tombol',
+  box_exec: 'NeVa ingin menjalankan perintah di ruang kerja', box_import: 'NeVa ingin memindahkan berkas ke ruang kerja', box_export: 'NeVa ingin mengeluarkan berkas dari ruang kerja',
+};
+
+// Izin tampil sebagai panel di atas kotak tulis (antrean bila ada beberapa); di alur chat tinggal penanda kecil.
 function showApproval(ev) {
   const r = V.refs.get(V.lastAssistant);
-  const box = h('div', { class: `approve ${ev.danger ? 'danger' : ''}`, id: 'ap-' + ev.callId });
-  const answer = async (d) => { box.querySelectorAll('button').forEach((b) => (b.disabled = true)); await post(`/api/chats/${V.chat.id}/approve`, { id: ev.id, decision: d }).catch((e) => toast(e.message, 'err')); box.remove(); };
   const detail = ev.name === 'run_command' ? ev.args.command : ev.name === 'write_file' ? `${ev.args.path}\n— ${String(ev.args.content || '').length} karakter —\n${String(ev.args.content || '').slice(0, 600)}` : JSON.stringify(ev.args, null, 2);
-  box.append(
-    h('h4', {}, icon(ev.danger ? 'warn' : 'shield'), `${toolLabel(ev.name)} — butuh izinmu`),
-    h('div', { class: 'small muted' }, ev.reason || 'NeVa ingin menjalankan tindakan ini.'),
-    h('pre', {}, detail),
-    h('div', { class: 'row' },
-      h('button', { class: 'btn pri', onclick: () => answer('allow') }, 'Izinkan'),
-      ev.danger || ev.name === 'run_command' ? null : h('button', { class: 'btn', onclick: () => answer('always') }, 'Selalu izinkan alat ini'),
-      h('button', { class: 'btn danger', onclick: () => answer('deny') }, 'Tolak')));
+  const item = { callId: ev.callId, ev, detail, pill: null, panel: null };
+  item.pill = h('button', { type: 'button', class: 'ap-pill', id: 'ap-' + ev.callId, onclick: () => { V.dock.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); item.panel?.focusReply(); } }, h('i'), 'Butuh masukanmu');
   const host = V.callIndex?.get(ev.callId)?.el;
-  if (host) { host.after(box); host.closest('details.agroup')?.setAttribute('open', ''); } else (r?.root || V.list).append(box);
+  if (host) { host.after(item.pill); host.closest('details.agroup')?.setAttribute('open', ''); } else (r?.root || V.list).append(item.pill);
+  V.aps.push(item);
+  renderDock();
   scrollEnd();
+}
+
+function renderDock() {
+  if (!V?.dock) return;
+  V.aps[0]?.panel?.destroy();
+  V.dock.replaceChildren();
+  const item = V.aps[0];
+  if (!item) return;
+  const { ev } = item;
+  const o = { title: APPROVE_TITLE[ev.name] || `NeVa ingin memakai: ${toolLabel(ev.name)}`, reason: ev.reason || 'NeVa ingin menjalankan tindakan ini.', detail: item.detail, danger: !!ev.danger, canAlways: !(ev.danger || ev.name === 'run_command') };
+  const chat = V.chat;
+  item.panel = approvalPanel(o, async (d) => {
+    await post(`/api/chats/${chat.id}/approve`, { id: ev.id, decision: d }).catch((e) => toast(e.message, 'err'));
+    dropApproval(ev.callId);
+    V?.ta?.focus();
+  }, { index: 0, total: V.aps.length });
+  V.dock.append(item.panel.el);
+}
+
+function dropApproval(callId) {
+  document.getElementById('ap-' + callId)?.remove();
+  if (!V?.aps) return;
+  const i = V.aps.findIndex((x) => x.callId === callId);
+  if (i < 0) return;
+  V.aps[i].panel?.destroy();
+  V.aps.splice(i, 1);
+  renderDock();
+}
+
+function clearApprovals() {
+  if (!V?.aps) return;
+  V.aps.forEach((x) => { x.panel?.destroy(); document.getElementById('ap-' + x.callId)?.remove(); });
+  V.aps = [];
+  V.dock?.replaceChildren();
 }
 
 function renderTasks(tasks) {

@@ -174,7 +174,7 @@ impl Graphify {
             source = Some("path");
         }
         let py = if cmd.is_some() { None } else { self.find_python() };
-        Detect { installed: cmd.is_some(), cmd, source, python: py.as_ref().map(|p| p.1.clone()), can_install: py.is_some() }
+        Detect { installed: cmd.is_some(), cmd, source, python: py.as_ref().map(|p| p.1.clone()), can_install: py.is_some() || cfg!(any(windows, target_os = "linux", target_os = "macos")) }
     }
 
     pub fn built_info(&self, app: &AppState) -> Value {
@@ -318,8 +318,14 @@ impl Graphify {
         if d.installed && d.source != Some("path") {
             return Err("graphify sudah terpasang.".into());
         }
-        let (py_cmd, py_ver) = self.find_python().ok_or("Python 3.10+ tidak ditemukan. Pasang Python dari python.org (centang “Add to PATH”), lalu coba lagi.")?;
         let eng = app.store.dir("engine").ok_or("Pilih lokasi penyimpanan dulu.")?;
+        let own = app.store.load_settings()["pythonOwn"].as_bool().unwrap_or(true);
+        // Python NeVa (di folder Mesin & alat) lebih dulu; bila belum ada diunduh di dalam tugas di bawah.
+        let mut pre: PyInfo = if own { crate::pyportable::installed(Some(&eng)) } else { self.find_python() };
+        if pre.is_none() && !own {
+            return Err("Python 3.10+ tidak ditemukan. Aktifkan “Python milik NeVa” di Pengaturan, atau pasang Python dari python.org.".into());
+        }
+        let sys_fallback = if own && pre.is_none() { self.find_python() } else { None };
         self.set_phase("installing", Some("Memasang graphify"), None);
         self.emit(app);
         let app2 = app.clone();
@@ -327,12 +333,31 @@ impl Graphify {
             let g = &app2.graphify;
             let r: Result<(), String> = async {
                 fs::create_dir_all(&eng).map_err(|e| e.to_string())?;
+                if pre.is_none() {
+                    g.say(&app2, "Python milik NeVa belum ada; mengunduh ke folder Mesin & alat…");
+                    let lines: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+                    let r = crate::pyportable::ensure(&eng, &|l: String| lines.lock().unwrap().push(l)).await;
+                    for l in lines.lock().unwrap().iter() {
+                        g.say(&app2, l);
+                    }
+                    match r {
+                        Ok(p) => pre = Some(p),
+                        Err(e) => match sys_fallback {
+                            Some(p) => {
+                                g.say(&app2, &format!("Python NeVa gagal ({e}); memakai Python sistem."));
+                                pre = Some(p);
+                            }
+                            None => return Err(format!("Python tidak tersedia: {e}")),
+                        },
+                    }
+                }
+                let (py_cmd, py_ver) = pre.clone().ok_or("Python tidak tersedia.")?;
                 g.say(&app2, &format!("Python {py_ver} ditemukan. Membuat lingkungan terisolasi di {}", venv_dir(&eng).display()));
                 if !venv_bin(&eng, "python").exists() {
                     g.run(&app2, Path::new(&py_cmd), &["-m".into(), "venv".into(), s(&venv_dir(&eng))], &[], None).await?;
                 }
                 let py = venv_bin(&eng, "python");
-                g.run(&app2, &py, &["-m".into(), "pip".into(), "install".into(), "--upgrade".into(), "graphifyy".into()], &[], None).await?;
+                g.run(&app2, &py, &["-m".into(), "pip".into(), "install".into(), "--upgrade".into(), "graphifyy[openai]".into()], &[], None).await?;
                 if !venv_bin(&eng, "graphify").exists() {
                     return Err("Pemasangan selesai tetapi perintah graphify tidak ditemukan.".into());
                 }
@@ -351,6 +376,25 @@ impl Graphify {
     }
 
     // ------------------------------------------------------------ bangun graf
+
+    /// Backend `openai` milik graphify butuh paket Python `openai` + `tiktoken` (extra `graphifyy[openai]`).
+    /// Pemasangan lama (< 2.2.4) tidak menyertakannya, sehingga semua potongan gagal. Periksa dan pasang bila kurang.
+    async fn ensure_openai_pkg(&self, app: &AppState) -> Result<(), String> {
+        let Some(eng) = app.store.dir("engine") else { return Ok(()) };
+        let py = venv_bin(&eng, "python");
+        if !py.exists() {
+            return Ok(()); // graphify buatan sendiri / dari PATH: tak bisa diperbaiki otomatis
+        }
+        let mut c = cmd_base(&py);
+        c.args(["-c", "import openai, tiktoken"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        if matches!(c.status().await, Ok(st) if st.success()) {
+            return Ok(());
+        }
+        self.say(app, "Paket Python “openai” belum ada di lingkungan graphify. Memasang openai + tiktoken…");
+        self.run(app, &py, &["-m".into(), "pip".into(), "install".into(), "--upgrade".into(), "openai".into(), "tiktoken".into()], &[], None)
+            .await
+            .map_err(|e| format!("gagal memasang paket openai/tiktoken ({e}). Coba manual: \"{}\" -m pip install openai tiktoken", s(&py)))
+    }
 
     /// Bangun graf dari vault. mode "llm" = ekstraksi semantik memakai model NeVa; "kode" = hanya berkas kode (tanpa LLM).
     pub fn build(&self, app: &AppState, mode: Option<String>, model_id: Option<String>) -> Result<Value, String> {
@@ -394,6 +438,7 @@ impl Graphify {
                     g.say(&app2, &format!("Menyiapkan model {}…", m["name"].as_str().unwrap_or("")));
                     let stage = |t: &str| g.say(&app2, t);
                     let t = crate::runs::prepare_model(&app2, m, &stage).await?;
+                    g.ensure_openai_pkg(&app2).await?;
                     env.push(("OPENAI_BASE_URL".into(), t.base_url.clone()));
                     env.push(("OPENAI_MODEL".into(), t.api_model.clone()));
                     env.push(("OPENAI_API_KEY".into(), t.bearer.clone().unwrap_or_else(|| "neva-lokal".into())));

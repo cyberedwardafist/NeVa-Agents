@@ -178,7 +178,7 @@ pub fn describe(name: &str, a: &Value) -> Option<String> {
         "edit_file" => Some(format!("Ubah {}", a["path"].as_str().unwrap_or(""))),
         "run_command" => a["command"].as_str().map(String::from),
         "suggest_skills" => Some(format!("Saran skill: {}", a["names"].as_array().map(|n| n.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default())),
-        _ => crate::computer::describe(name, a).or_else(|| crate::connectors::describe(name, a)),
+        _ => crate::computer::describe(name, a).or_else(|| crate::connectors::describe(name, a)).or_else(|| crate::wslbox::describe(name, a)),
     }
 }
 

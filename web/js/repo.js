@@ -1,0 +1,161 @@
+// Tab "Repo": ruang kerja terisolasi (neva-box) + repo orang lain yang dijalankan di dalamnya.
+import { h, icon, toast, confirmBox, modal } from './util.js';
+import { get, post, put, del } from './api.js';
+import { postGuarded } from './safety.js';
+
+let pollT = null;
+export const stopRepoPoll = () => { clearTimeout(pollT); pollT = null; };
+
+const sw = (on, fn) => h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: !!on, onchange: (e) => fn(e.target.checked) }), h('i'));
+const when = (ms) => { try { return new Date(Number(ms)).toLocaleString('id-ID'); } catch { return ''; } };
+const kb = (n) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+
+export async function repoTab(box) {
+  stopRepoPoll();
+  const root = h('div');
+  box.replaceChildren(root);
+  const paint = async () => {
+    let st; let rp;
+    try { [st, rp] = await Promise.all([get('/api/box'), get('/api/repos')]); }
+    catch (e) { root.replaceChildren(h('div', { class: 'callout err' }, e.message)); return; }
+    root.replaceChildren(boxCard(st, paint), st.ready ? repoSection(rp.repos, paint) : introRepo());
+    if (st.install?.running) { stopRepoPoll(); pollT = setTimeout(paint, 1500); }
+  };
+  await paint();
+}
+
+function introRepo() {
+  return h('div', { class: 'empty' }, h('b', {}, 'Repo menunggu ruang kerja'), 'Setelah ruang kerja terpasang, kamu bisa mengirim repo orang lain. NeVa memindainya dulu, lalu memasang dan menjalankannya di dalam ruang kerja, bukan di komputermu.');
+}
+
+// ---------- kartu ruang kerja ----------
+function boxCard(st, reload) {
+  const s = st.settings || {};
+  const card = h('div', { class: 'boxcard' });
+  const head = (title, sub, badge) => h('div', { class: 'boxhead' }, h('div', { class: 'grow' }, h('b', {}, title), h('span', { class: 'small muted' }, sub)), badge ? h('span', { class: `tag ${badge[1]}` }, badge[0]) : null);
+
+  if (!st.supported) {
+    card.append(head('Ruang kerja terisolasi', 'Memakai WSL2, jadi hanya tersedia di Windows.', ['Tidak tersedia', 'warn']));
+    return card;
+  }
+  const ins = st.install || {};
+  if (ins.running) {
+    card.append(head('Memasang ruang kerja…', ins.step || '', ['Berjalan', 'on']), logBox(ins.log || []), h('p', { class: 'small muted' }, 'Pemasangan pertama bisa beberapa menit (unduh distro Linux dan alat dasar). Aman ditinggal.'));
+    return card;
+  }
+  if (st.ready) {
+    const row = (label, desc, el) => h('div', { class: 'skmode' }, h('div', { class: 'grow' }, h('b', {}, label), h('span', { class: 'small muted' }, desc)), el);
+    const save = async (patch) => { try { await put('/api/settings', { box: patch }); } catch (e) { toast(e.message, 'err'); } };
+    card.append(
+      head('Ruang kerja terisolasi', 'Agen menjalankan repo dan tool di Linux terpisah (WSL2 neva-box). Drive Windows tidak terlihat dari dalam.', ['Siap', 'on']),
+      row('Matikan shell Windows untuk agen', 'Agen hanya bisa menjalankan perintah di dalam ruang kerja (disarankan).', sw(s.exclusive !== false, (v) => save({ exclusive: v }))),
+      row('Tanya sebelum tiap perintah', 'Tiap perintah di ruang kerja menunggu persetujuanmu. Bila mati, perintah jalan sendiri tetapi semuanya tercatat.', sw(s.confirm === true, (v) => save({ confirm: v }))),
+      h('div', { class: 'boxacts' },
+        h('button', { class: 'btn', onclick: openLog }, 'Log aksi agen'),
+        h('button', { class: 'btn', title: 'Mematikan VM ruang kerja untuk melepas RAM. Menyala lagi otomatis saat dipakai.', onclick: async () => { try { await post('/api/box/stop'); toast('Ruang kerja dihentikan, RAM dilepas', 'ok'); } catch (e) { toast(e.message, 'err'); } } }, 'Hentikan (lepas RAM)'),
+        h('button', { class: 'btn danger', onclick: async () => {
+          if (!(await confirmBox('Hapus ruang kerja?', 'Semua repo dan berkas di dalam ruang kerja ikut hilang. Komputer aslimu tidak terpengaruh.'))) return;
+          try { await post('/api/box/remove'); toast('Ruang kerja dihapus', 'ok'); } catch (e) { toast(e.message, 'err'); }
+          reload();
+        } }, icon('trash'), 'Hapus ruang kerja')));
+    return card;
+  }
+  // belum terpasang (atau gagal)
+  const base = h('input', { class: 'inp mono', value: s.base || 'Ubuntu-24.04', spellcheck: 'false' });
+  const rootfs = h('input', { class: 'inp mono', placeholder: 'Kosongkan untuk unduh otomatis', value: s.rootfs || '', spellcheck: 'false' });
+  const ram = h('input', { class: 'inp', type: 'number', min: 2, max: 64, value: s.ramGb || 8, style: { width: '90px' } });
+  const limit = h('input', { type: 'checkbox', checked: s.limitRam !== false });
+  const go = h('button', { class: 'btn pri' }, 'Pasang ruang kerja');
+  go.onclick = async () => {
+    go.disabled = true;
+    try { await post('/api/box/install', { base: base.value.trim(), rootfs: rootfs.value.trim(), limitRam: limit.checked, ramGb: Number(ram.value) || 8 }); reload(); }
+    catch (e) { toast(e.message, 'err'); go.disabled = false; }
+  };
+  card.append(
+    head('Ruang kerja terisolasi', 'Satu distro Linux khusus milik NeVa (WSL2). Belum terpasang.', ['Belum terpasang', 'warn']),
+    ins.error ? h('div', { class: 'callout err', style: { whiteSpace: 'pre-wrap' } }, ins.error) : null,
+    ins.error && ins.log?.length ? logBox(ins.log) : null,
+    h('div', { class: 'callout' }, 'Yang dilakukan: mengunduh distro Linux, mengimpornya sebagai "neva-box", mematikan akses drive Windows dan interop, memeriksa sendiri bahwa isolasinya berhasil, lalu memasang git, python, node, nmap, dll. di dalamnya. Komputer aslimu tidak diubah (kecuali ~/.wslconfig untuk batas RAM, hanya bila file itu belum ada). Syarat: virtualisasi aktif di BIOS dan WSL terpasang (`wsl --install --no-distribution`, sekali, lalu restart).'),
+    h('div', { class: 'field' }, h('label', {}, 'Basis distro'), base, h('span', { class: 'hl' }, 'Nama distro resmi untuk `wsl --install`, mis. Ubuntu-24.04 atau Debian. Jika distro itu sudah ada di komputermu, NeVa berhenti (tidak menyentuhnya).')),
+    h('div', { class: 'field' }, h('label', {}, 'Atau pakai berkas rootfs sendiri (.tar, .tar.gz, .wsl)'), rootfs, h('span', { class: 'hl' }, 'Mis. rootfs Kali Linux. Bila diisi, basis di atas diabaikan.')),
+    h('div', { class: 'field' }, h('label', {}, h('span', {}, 'Batasi RAM WSL '), limit, ' maksimal ', ram, ' GB'), h('span', { class: 'hl' }, 'Ditulis ke ~/.wslconfig hanya bila belum ada, dan berlaku untuk semua distro WSL. Memori dilepas otomatis saat tidak dipakai.')),
+    h('div', { class: 'boxacts' }, go));
+  return card;
+}
+
+function logBox(lines) {
+  const pre = h('pre', { class: 'boxlog' }, lines.join('\n'));
+  setTimeout(() => { pre.scrollTop = pre.scrollHeight; }, 0);
+  return pre;
+}
+
+async function openLog() {
+  const body = h('pre', { class: 'boxlog tall' }, 'Memuat…');
+  const m = modal(h('div', {}, h('h2', {}, 'Log aksi agen'), h('p', { class: 'lead' }, 'Setiap perintah yang dijalankan agen di ruang kerja, dan setiap berkas yang dipindah, tercatat di sini (300 terakhir).'), body, h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: () => m.close() }, 'Tutup'))));
+  try {
+    const { lines } = await get('/api/box/log');
+    body.textContent = lines.length ? lines.map((l) => `${when(l.t)}  ${l.text}`).join('\n') : 'Belum ada aksi.';
+    body.scrollTop = body.scrollHeight;
+  } catch (e) { body.textContent = e.message; }
+}
+
+// ---------- daftar repo ----------
+function repoSection(repos, reload) {
+  const wrap = h('div');
+  const bar = h('div', { class: 'apps-bar' }, h('span', { class: 'small muted' }, `${repos.length} repo`), h('span', { class: 'grow' }), h('button', { class: 'btn pri', onclick: () => openAdd(reload) }, icon('plus'), 'Tambah repo'));
+  const list = repos.length
+    ? h('div', { class: 'sgrid' }, repos.map((r) => repoRow(r, reload)))
+    : h('div', { class: 'empty' }, h('b', {}, 'Belum ada repo'), 'Tekan Tambah repo lalu tempel alamat GitHub atau pilih folder/zip. NeVa memindainya dulu. Setelah itu cukup minta lewat chat, mis. "pasang dan jalankan repo X".');
+  wrap.append(bar, list, h('p', { class: 'small muted', style: { marginTop: '14px' } }, 'Pemindaian bersifat statis (hanya membaca): lolos bukan jaminan aman, tidak lolos bukan vonis. Karena semuanya berjalan di ruang kerja terpisah, dampak repo yang buruk tetap terbatas di sana.'));
+  return wrap;
+}
+
+function repoRow(r, reload) {
+  const bad = r.danger > 0; const warn = r.warn > 0;
+  const badge = bad ? [`${r.danger} berisiko tinggi`, 'danger'] : warn ? [`${r.warn} perlu perhatian`, 'warn'] : ['Tidak ada temuan', 'on'];
+  return h('div', { class: 'skrow', role: 'button', tabindex: 0, onclick: () => openDetail(r, reload), onkeydown: (e) => { if (e.key === 'Enter') openDetail(r, reload); } },
+    h('div', { class: 'appav sm', style: { '--c': bad ? '#b4443b' : warn ? '#b98a2f' : '#3f8f6a' } }, (r.id || '?').slice(0, 2).toUpperCase()),
+    h('div', { class: 'grow', style: { minWidth: 0 } }, h('b', {}, r.id), h('span', {}, `${(r.stack || []).join(' · ') || 'bahasa tak terdeteksi'} · ${r.files} berkas · ${kb(r.bytes || 0)}`)),
+    h('span', { class: `tag ${badge[1]}`, style: { flex: 'none' } }, badge[0]));
+}
+
+function openAdd(reload) {
+  const src = h('input', { class: 'inp mono', placeholder: 'https://github.com/pemilik/repo   atau   D:\\unduhan\\repo.zip', spellcheck: 'false' });
+  const btn = h('button', { class: 'btn pri' }, 'Ambil & periksa');
+  const m = modal(h('div', {}, h('h2', {}, 'Tambah repo'), h('p', { class: 'lead' }, 'Repo diambil ke dalam ruang kerja (bukan ke komputermu) dan dipindai sebelum apa pun dijalankan. Hanya alamat https biasa yang diterima. Bisa juga lokasi folder atau .zip di komputermu.'),
+    h('div', { class: 'field' }, h('label', {}, 'Alamat repo, folder, atau zip'), src),
+    h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: () => m.close() }, 'Batal'), btn)));
+  const go = async () => {
+    if (!src.value.trim()) return toast('Isi alamat atau lokasi dulu.', 'err');
+    btn.disabled = true; btn.textContent = 'Mengambil dan memindai…';
+    try {
+      const r = await postGuarded('/api/repos', { source: src.value.trim() });
+      if (!r) { btn.disabled = false; btn.textContent = 'Ambil & periksa'; return; }
+      m.close(); toast(`Repo ${r.id} ditambahkan. Sekarang minta lewat chat untuk memasang/menjalankannya.`, 'ok'); reload();
+    } catch (e) { toast(e.message, 'err'); btn.disabled = false; btn.textContent = 'Ambil & periksa'; }
+  };
+  btn.onclick = go; src.addEventListener('keydown', (e) => e.key === 'Enter' && go());
+  setTimeout(() => src.focus(), 30);
+}
+
+function openDetail(r, reload) {
+  const finds = (r.findings || []).map((f) => h('li', { class: `sfind ${f.level}` },
+    h('div', { class: 'sf-top' }, h('span', { class: 'sf-tag' }, f.level === 'danger' ? 'Berisiko tinggi' : 'Perlu perhatian'), h('code', { class: 'sf-where' }, f.where)),
+    h('div', { class: 'sf-what' }, f.what),
+    f.snippet ? h('pre', { class: 'sf-snip' }, f.snippet) : null,
+    h('div', { class: 'sf-why' }, h('b', {}, 'Kenapa: '), f.why)));
+  const act = (fn, msg) => async () => { try { const x = await fn(); m.close(); toast(typeof msg === 'function' ? msg(x) : msg, 'ok'); reload(); } catch (e) { toast(e.message, 'err'); } };
+  const m = modal(h('div', { class: 'safety' },
+    h('h2', {}, r.id),
+    h('p', { class: 'lead' }, `Di ruang kerja: ${r.path} · sumber: ${r.source} · ditambahkan ${when(r.addedAt)}`),
+    r.note ? h('div', { class: 'callout' }, r.note) : null,
+    r.binaries?.length ? h('div', { class: 'small muted' }, `Berkas biner: ${r.binaries.slice(0, 6).join(', ')}`) : null,
+    finds.length ? h('div', { class: 'sbody' }, h('ul', { class: 'sflist' }, finds)) : h('div', { class: 'callout' }, 'Pemindai tidak menemukan pola berbahaya yang dikenalnya.'),
+    r.readme ? h('details', {}, h('summary', {}, 'README (awal)'), h('pre', { class: 'skbody' }, r.readme)) : null,
+    h('div', { class: 'foot', style: { justifyContent: 'space-between' } },
+      h('button', { class: 'btn danger', onclick: async () => { if (await confirmBox(`Hapus repo ${r.id}?`, 'Folder repo dihapus dari ruang kerja.')) act(() => del(`/api/repos/${encodeURIComponent(r.id)}`), 'Repo dihapus')(); } }, icon('trash'), 'Hapus'),
+      h('div', { style: { display: 'flex', gap: '8px' } },
+        r.danger > 0 ? h('button', { class: 'btn', title: 'Menghapus berkas yang ditandai berisiko tinggi dari repo, lalu memindai ulang.', onclick: act(() => post(`/api/repos/${encodeURIComponent(r.id)}/strip`), (x) => `${x.removed} berkas dibuang`) }, 'Buang berkas berisiko') : null,
+        h('button', { class: 'btn', onclick: act(() => post(`/api/repos/${encodeURIComponent(r.id)}/rescan`), 'Dipindai ulang') }, 'Pindai ulang'),
+        h('button', { class: 'btn pri', onclick: () => m.close() }, 'Tutup')))));
+}

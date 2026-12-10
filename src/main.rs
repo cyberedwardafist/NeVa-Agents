@@ -4,6 +4,9 @@
 #![recursion_limit = "256"]
 
 mod agent;
+mod box_api;
+mod repos;
+mod wslbox;
 mod apimodels;
 mod apps;
 mod catalog;
@@ -31,6 +34,7 @@ mod hf;
 mod home;
 mod jobs;
 mod ollama;
+mod pyportable;
 mod server;
 mod storage;
 mod storage_move;

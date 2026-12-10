@@ -14,7 +14,9 @@ VersionInfoVersion={#NumVersion}
 AppPublisher=NeVa Agents
 ; Per pengguna: tidak perlu hak admin, dan folder aplikasi bisa ditulis (pengaturan & data default ada di sini).
 PrivilegesRequired=lowest
-DefaultDirName={autopf}\NeVa Agents
+DefaultDirName={code:DefaultAppDir}\NeVa Agents
+DisableDirPage=no
+UsePreviousAppDir=yes
 DefaultGroupName=NeVa Agents
 DisableProgramGroupPage=yes
 OutputDir=..\dist
@@ -61,5 +63,34 @@ end;
 
 function NeedsWebView2: Boolean;
 begin
-  Result := not (HasWV2(HKLM32, WV2) or HasWV2(HKCU, 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'));
+  Result := not DirExists(ExpandConstant('{app}\webview2-runtime')) and not (HasWV2(HKLM32, WV2) or HasWV2(HKCU, 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'));
+end;
+
+function GetDriveTypeW(lpRootPathName: String): Cardinal; external 'GetDriveTypeW@kernel32.dll stdcall';
+
+// Folder bawaan: drive tetap NON-sistem dengan ruang kosong terbesar (mis. D:), supaya drive C tidak terisi.
+// Bila hanya ada drive sistem, pakai lokasi biasa per pengguna. Pengguna tetap bisa mengganti di wizard.
+function DefaultAppDir(Param: String): String;
+var
+  I: Integer;
+  Root, SysDrive, BestRoot: String;
+  Free, Total, Best: Cardinal;
+begin
+  SysDrive := Uppercase(ExtractFileDrive(ExpandConstant('{sys}')));
+  BestRoot := '';
+  Best := 0;
+  for I := Ord('C') to Ord('Z') do
+  begin
+    Root := Chr(I) + ':\';
+    if (Uppercase(Chr(I) + ':') <> SysDrive) and (GetDriveTypeW(Root) = 3) then
+      if GetSpaceOnDisk(Root, True, Free, Total) and (Free > Best) then
+      begin
+        Best := Free;
+        BestRoot := Root;
+      end;
+  end;
+  if BestRoot <> '' then
+    Result := BestRoot + 'Apps'
+  else
+    Result := ExpandConstant('{autopf}');
 end;

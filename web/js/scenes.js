@@ -2,6 +2,7 @@
 // Gambar latar dibuat sebagai SVG di sini (tanpa berkas gambar), warna panel & aksen diatur oleh css/scenes.css
 // lewat atribut data-scene di <html>. Pilihan disimpan di peramban (localStorage) dan dipasang lebih awal oleh theme.js.
 import { h, icon } from './util.js';
+import { mountFx, setFx } from './fx.js';
 
 const KEY = 'neva.scene';
 const KEY_ANIM = 'neva.sceneAnim';
@@ -10,6 +11,8 @@ export const SCENES = [
   { id: 'ubur', name: 'Ubur-ubur pixel', sub: 'Laut dalam bergaya 8-bit' },
   { id: 'cyber', name: 'Cyberpunk', sub: 'Kota neon di malam hujan' },
   { id: 'alam', name: 'Alam', sub: 'Bukit, pinus, dan awan pagi' },
+  { id: 'galaxy', name: 'Galaxy', sub: 'Box bercahaya saat disentuh kursor' },
+  { id: 'natal', name: 'Malam Natal', sub: 'Salju menumpuk, sapu dengan kursor' },
 ];
 const valid = (id) => SCENES.some((s) => s.id === id);
 const NS = 'http://www.w3.org/2000/svg';
@@ -169,7 +172,63 @@ function alam(p, thumb) {
   return s;
 }
 
-const BUILD = { ubur, cyber, alam };
+// ---------------------------------------------------------------- galaxy
+function galaxy(p, thumb) {
+  const r = rng(31);
+  const gauss = () => (r() + r() + r() - 1.5) / 1.5;
+  const dot = (x, y, rad, c, o) => `<circle cx="${num(x)}" cy="${num(y)}" r="${num(rad)}" fill="${c}" opacity="${num(o)}"/>`;
+  const neb = (id, c, o) => `<radialGradient id="${p}${id}"><stop offset="0" stop-color="${c}" stop-opacity="${o}"/><stop offset="1" stop-color="${c}" stop-opacity="0"/></radialGradient>`;
+  let s = `<defs>${neb('n1', '#7a3cff', .5)}${neb('n2', '#0fa9d8', .34)}${neb('n3', '#e0489a', .3)}${neb('core', '#ffe9c9', .95)}</defs><rect width="1600" height="900" fill="#06041a"/>`;
+  s += `<ellipse cx="420" cy="700" rx="620" ry="330" fill="url(#${p}n1)"/><ellipse cx="980" cy="500" rx="520" ry="240" transform="rotate(-24 980 500)" fill="url(#${p}n2)"/><ellipse cx="1260" cy="240" rx="480" ry="320" fill="url(#${p}n3)"/>`;
+  const tint = ['#ffffff', '#cfe0ff', '#ffd9f2', '#a8ecff'];
+  // pita bima sakti melintang
+  for (let i = 0; i < (thumb ? 180 : 620); i++) { const x = r() * 1600; s += dot(x, 820 - x * .42 + gauss() * 130, .5 + r() * 1.1, tint[(r() * 4) | 0], .25 + r() * .55); }
+  // galaksi spiral
+  let sp = '';
+  for (let arm = 0; arm < 3; arm++) {
+    for (let i = 0; i < (thumb ? 90 : 260); i++) {
+      const t = r(), a = arm * 2.094 + t * 4.4 + gauss() * .32, d = 16 + t * 300 + gauss() * 22;
+      sp += dot(Math.cos(a) * d, Math.sin(a) * d, .6 + (1 - t) * 1.5 + r() * .6, t < .3 ? '#ffe6c4' : tint[1 + ((r() * 3) | 0)], 1 - t * .5);
+    }
+  }
+  s += `<g transform="translate(900 610) rotate(-18) scale(1.7 .9)">${sp}<circle r="95" fill="url(#${p}core)"/></g>`;
+  for (let i = 0; i < (thumb ? 30 : 90); i++) s += `<circle class="sc-tw" cx="${num(r() * 1600)}" cy="${num(r() * 900)}" r="${num(.9 + r() * 1.5)}" fill="#fff" style="--d:${num(2 + r() * 4)}s;--l:${num(-r() * 5)}s"/>`;
+  if (!thumb) {
+    for (const [x, y, d] of [[260, 80, 11], [900, 40, 17]]) s += `<g transform="translate(${x} ${y})"><path class="sc-shoot" d="M0 0 L-120 -52" stroke="#dff4ff" stroke-width="2" stroke-linecap="round" style="--d:${d}s"/></g>`;
+  }
+  return s;
+}
+
+// ---------------------------------------------------------------- malam natal
+function natal(p, thumb) {
+  const r = rng(25);
+  let s = `<defs><linearGradient id="${p}sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#070d24"/><stop offset=".6" stop-color="#14244a"/><stop offset="1" stop-color="#2f4372"/></linearGradient>
+<linearGradient id="${p}hill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7b92c4"/><stop offset=".5" stop-color="#455a8d"/><stop offset="1" stop-color="#35487a"/></linearGradient>
+<radialGradient id="${p}moon"><stop offset="0" stop-color="#fff4d6" stop-opacity=".55"/><stop offset="1" stop-color="#fff4d6" stop-opacity="0"/></radialGradient></defs>`;
+  s += `<rect width="1600" height="900" fill="url(#${p}sky)"/><circle cx="1330" cy="170" r="230" fill="url(#${p}moon)"/><circle cx="1330" cy="170" r="54" fill="#fdf1cf"/><circle cx="1352" cy="154" r="46" fill="#14213f" opacity=".16"/>`;
+  for (let i = 0; i < (thumb ? 40 : 110); i++) s += `<circle class="sc-tw" cx="${num(r() * 1600)}" cy="${num(r() * 480)}" r="${num(.7 + r() * 1.3)}" fill="#fff" style="--d:${num(2 + r() * 4)}s;--l:${num(-r() * 5)}s"/>`;
+  s += '<path d="M0 700 Q300 610 640 700 T1280 690 T1600 660 V900 H0Z" fill="#3d5285"/>';
+  const house = (x, y, w, hh, c) => {
+    let o = `<path d="M${x} ${y} h${w} v${-hh} l${-w / 2} ${-w * .42} l${-w / 2} ${w * .42}Z" fill="${c}"/><path d="M${x - 8} ${y - hh} L${x + w / 2} ${y - hh - w * .46} L${x + w + 8} ${y - hh}" fill="none" stroke="#eef4ff" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>`;
+    for (let i = 0; i < Math.floor(w / 44); i++) o += `<rect class="sc-glow" x="${x + 16 + i * 42}" y="${y - hh + 22}" width="20" height="24" rx="3" fill="#ffcf6b"/>`;
+    return o;
+  };
+  s += house(90, 770, 150, 90, '#26324f') + house(270, 790, 110, 70, '#33284a') + house(420, 760, 180, 105, '#24304c') + house(900, 780, 130, 80, '#33284a') + house(1050, 765, 170, 100, '#26324f');
+  s += '<path d="M0 780 Q360 730 760 790 T1600 750 V900 H0Z" fill="url(#${p}hill)" stroke="#b9cbee" stroke-width="5"/>';
+  // pohon natal
+  const cx = 1420;
+  s += `<rect x="${cx - 16}" y="778" width="32" height="46" fill="#4a3226"/>`;
+  for (const [y, w, hh] of [[790, 250, 150], [700, 200, 135], [615, 148, 120]]) s += `<path d="M${cx - w / 2} ${y} L${cx} ${y - hh} L${cx + w / 2} ${y} Q${cx} ${y - 26} ${cx - w / 2} ${y}Z" fill="#17503f"/>`;
+  const lamp = ['#ff6b5e', '#ffd46b', '#7fd0ff'];
+  [[-86, 758], [-30, 744], [34, 750], [92, 764], [-62, 672], [4, 662], [64, 678], [-40, 592], [30, 586], [-8, 540]].forEach(([dx, y], i) => {
+    s += `<circle class="sc-tw" cx="${cx + dx}" cy="${y}" r="7" fill="${lamp[i % 3]}" style="--d:${num(1.2 + (i % 4) * .35)}s;--l:${num(-i * .3)}s"/>`;
+  });
+  s += `<path class="sc-glow" d="M${cx} 462 l11 28 30 2 -23 19 8 29 -26 -17 -26 17 8 -29 -23 -19 30 -2Z" fill="#ffd46b"/>`;
+  s += `<path d="M0 860 Q420 820 900 868 T1600 840 V900 H0Z" fill="url(#${p}hill)" stroke="#b9cbee" stroke-width="5"/>`;
+  return s;
+}
+
+const BUILD = { ubur, cyber, alam, galaxy, natal };
 const sceneSvg = (id, prefix, thumb) => (BUILD[id] ? wrap(BUILD[id](prefix, thumb)) : '');
 
 // ---------------------------------------------------------------- antarmuka
@@ -190,6 +249,7 @@ export function applyScene(id, { save = true, instant = false } = {}) {
   clearTimeout(swapTimer);
   const paint = () => { layer.innerHTML = sceneSvg(id, 's', false); layer.style.opacity = id ? '1' : '0'; };
   if (instant) paint(); else { layer.style.opacity = '0'; swapTimer = setTimeout(paint, 220); }
+  setFx(id, animOn);
   syncCards();
 }
 
@@ -197,6 +257,7 @@ function setAnim(on) {
   animOn = on;
   if (on) delete root.dataset.sceneAnim; else root.dataset.sceneAnim = 'off';
   try { localStorage.setItem(KEY_ANIM, on ? '1' : '0'); } catch { /* abaikan */ }
+  setFx(cur, on);
 }
 
 const card = (s) => {
@@ -235,5 +296,6 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && drawer.c
 
 document.body.prepend(layer);
 document.body.append(btn, drawer);
+mountFx(layer);
 if (!animOn) root.dataset.sceneAnim = 'off';
 applyScene(cur, { save: false, instant: true });

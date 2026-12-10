@@ -1,5 +1,30 @@
 # Changelog
 
+## 2.2.5
+- **Dua tema latar baru** (tombol palet di kanan atas):
+  - **Galaxy**: pusaran bintang, nebula, dan bintang jatuh. Box yang disentuh kursor memancarkan cahaya di tepi luarnya, titik terangnya mengikuti kursor.
+  - **Malam Natal**: salju turun di desa, salju menumpuk di atas box, bisa disapu dengan kursor lalu menumpuk lagi.
+- Saklar "Animasi latar" mati (atau pengaturan sistem "kurangi gerak"): salju tidak turun dan tidak menumpuk lagi, hanya tumpukan diam yang tetap bisa disapu.
+- File baru: `web/js/fx.js`.
+
+## 2.2.4
+Gabungan tiga jalur: perbaikan graphify, ruang kerja neva-box (sebelumnya diberi nomor 2.3.0), serta panel izin dan Python portabel.
+
+- **Perbaikan graphify (mode Semantik)**: galat "all semantic chunks failed for backend 'openai'" karena lingkungan graphify tidak punya paket Python `openai`. Pemasangan kini memakai `graphifyy[openai]`, dan saat *Bangun graf* mode Semantik, bila `openai`/`tiktoken` belum ada di lingkungan NeVa, keduanya dipasang otomatis (tak perlu pasang ulang graphify).
+- Catatan: bila graphify memakai jalur kustom/PATH (bukan bawaan NeVa), pasang manual: `pip install "graphifyy[openai]"` pada Python yang sama.
+- **Izin & pertanyaan ala panel**: permintaan izin kini muncul sebagai panel di atas kotak tulis (bukan kartu di tengah chat): judul "NeVa ingin menjalankan perintah" dengan chevron untuk melipat, catatan alasan, kotak kode yang bisa digulir, tombol **Tolak** (`Esc`) di kiri dan **Izinkan sekali** (`Ctrl`+`Enter`) di kanan, "Selalu izinkan alat ini" bila diperbolehkan, dan kotak **Balas** untuk menolak sambil memberi arahan lain (dikirim ke agen sebagai alasan penolakan). Beberapa izin sekaligus diantre ("1 dari 2"). Di alur chat tersisa penanda kecil "Butuh masukanmu". Mode Voice/Live memakai versi ringkas. File baru: `web/js/approval.js`, `web/css/approval.css`.
+- **Semua data ke folder aplikasi** (drive C tidak terisi):
+  - Installer: folder bawaan = drive tetap non-sistem dengan ruang kosong terbesar (mis. `D:\Apps\NeVa Agents`), tetap bisa diganti di wizard.
+  - **Python milik NeVa**: suara (F5-TTS) dan graphify memakai Python yang diunduh ke `<Mesin & alat>/python` (python-build-standalone, SHA256 diperiksa), bukan Python sistem. Saklar di Pengaturan → Mesin & model ("Python milik NeVa", bawaan menyala); bila unduhan gagal jatuh ke Python sistem. Modul baru `src/pyportable.rs`.
+  - **WebView2 portabel (opsional)**: bila folder `webview2-runtime` (paket Fixed Version) ada di folder aplikasi, NeVa memakainya dan installer tidak memasang runtime sistem.
+  - Pemasangan global oleh perintah agen dikurung ke `<Mesin & alat>/alat`: `npm -g`, `pnpm`, `pip --user`, `pipx`, `uv`, `go`, `nuget`, `dotnet`, `yarn`, `deno`, `bun`, `gradle`, `poetry`; folder `bin`-nya ditaruh di depan PATH. Toolchain milikmu (rustup/cargo) sengaja tidak dipindah.
+  - Tetap di luar folder: komponen WebView2 sistem bila tidak memakai versi portabel, dan `~\.neva-lokasi.json` (±200 byte) hanya bila folder aplikasi tidak bisa ditulis.
+- **Ruang kerja terisolasi "neva-box"** (WSL2, tanpa Docker): satu distro Linux khusus milik NeVa. Agen menjalankan repo dan tool (git, python, node, nmap, ...) di dalamnya, bukan di Windows. Drive Windows tidak terlihat (`automount` mati), program Windows tidak bisa dijalankan (`interop` mati), PATH bersih; NeVa memeriksa sendiri ketiganya setelah pemasangan dan menolak memakai ruang kerja bila gagal. Batas RAM opsional lewat `~/.wslconfig` (hanya ditulis bila belum ada). Pemasangan dari tab Repo, bisa dari basis resmi (`wsl --install -d`) atau berkas rootfs sendiri (mis. Kali). Distro milik pengguna tidak pernah disentuh.
+- **Tab "Repo"** di Ekstensi: kirim alamat GitHub (hanya https biasa; `ext::`, `file:`, `ssh:` ditolak), folder, atau zip. Repo diambil ke area transit di dalam box, **dipindai sebelum apa pun dijalankan** (`src/box_assets/vet.py`: curl|sh, reverse shell, kode tersamar, penambang, skrip install otomatis, pembaca kredensial, biner, dll.), hasilnya lewat dialog keamanan yang sama dengan skill/MCP. Boleh dibuang berkas berisiko tinggi, dipindai ulang, atau dihapus.
+- **Tool agen baru**: `box_exec` (perintah di box, keluaran langsung tampil, `background` untuk server), `repo_list`, `box_import`, `box_export` (pengguna menyetujui pemindahan berkas; hasil ke `<workspace>/hasil-box/<nama>`). Selama ruang kerja aktif `run_command` (shell Windows) dimatikan (bisa diubah). Setiap perintah dicatat di `logs/box-aksi.log`; tombol "Log aksi agen" menampilkannya.
+- Pengaturan baru `box` (`enabled`, `exclusive`, `confirm`, `base`, `rootfs`, `limitRam`, `ramGb`). Endpoint: `/api/box*`, `/api/repos*`. File baru: `src/wslbox.rs`, `src/repos.rs`, `src/box_api.rs`, `src/box_assets/vet.py`, `web/js/repo.js`, `web/css/repo.css`, `tests/bagian5_box.rs`, `docs/BOX.md`.
+- Catatan jujur: alur WSL (`wsl --install/--export/--import`) belum dijalankan di Windows asli; di Linux diuji dengan skrip pengganti `wsl.exe` (`NEVA_WSL`). Lihat docs/BOX.md.
+
 ## 2.2.3
 - **Digabung dari jalur 2.1.7**: menu `/` di kotak chat (sematkan skill ke pesan) dan mode skill *Otomatis* / *Tanya dulu* (kartu pilih skill, tool `suggest_skills`). Rinciannya ada di catatan 2.1.7 di bawah. File baru: `web/js/skillpick.js`, `web/css/skillpick.css`.
 - **Audit penempatan data** — semua jejak yang masih bisa jatuh ke drive C kini dikurung ke folder NeVa:

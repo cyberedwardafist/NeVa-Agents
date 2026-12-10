@@ -234,6 +234,8 @@ async fn graphify_status_tanpa_pemasangan_dan_build_ditolak() {
     assert!(b["error"].as_str().unwrap().contains("belum terpasang"), "{b}");
     // Python tidak ada di PATH (di Windows launcher `py.exe` ada di folder sistem dan tetap ditemukan, jadi dilewati)
     if !cfg!(windows) {
+        // Python NeVa dimatikan: tanpa Python sistem di PATH, pemasangan ditolak (bila menyala, NeVa mengunduh Python sendiri).
+        app.api("PUT", "/api/settings", Some(json!({ "pythonOwn": false }))).await;
         let (code, _) = app.api("POST", "/api/graphify/install", Some(json!({}))).await;
         assert_eq!(code, 400);
     }

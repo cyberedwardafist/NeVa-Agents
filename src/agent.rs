@@ -346,6 +346,17 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
     let loc = cx.app.store.locations();
     let mut defs = tools::definitions();
     defs.extend(crate::connectors::tools(&cx.app.store.load_settings())); // konektor bawaan (bagian 1)
+    {
+        // Ruang kerja terisolasi: tool box_* ditambah; shell Windows dimatikan bila "eksklusif" (bawaan).
+        let stg = cx.app.store.load_settings();
+        let bx = crate::wslbox::tools(&stg, loc.root.as_deref());
+        if !bx.is_empty() {
+            if stg["box"]["exclusive"].as_bool() != Some(false) {
+                defs.retain(|d| d.name != "run_command");
+            }
+            defs.extend(bx);
+        }
+    }
     let mut mcp_map: HashMap<String, (String, String)> = HashMap::new();
     for t in cx.app.mcp.tools() {
         defs.push(ToolDef { name: intern(&t.name), risk: t.risk, description: t.description.clone(), schema: t.schema.clone() });
@@ -373,6 +384,10 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
         let mut sys_text = build_system_prompt(&cwd, cx.home, cx.vault, &user_prompt, cx.mode, &memory, &env.skills_dir.as_deref().map(|b| crate::skills::skills_prompt(b, ask_skills)).unwrap_or_default());
         if cx.mode == "chat" {
             sys_text.push_str(&project_section(&cwd, &chat["tasks"]));
+        }
+        if env.defs.iter().any(|d| d.name == "box_exec") {
+            sys_text.push_str("\n\n");
+            sys_text.push_str(&crate::wslbox::prompt_section(&settings, loc.root.as_deref()));
         }
         if let Some(sb) = &env.sandbox {
             sys_text.push_str("\n\n");
@@ -619,8 +634,16 @@ async fn exec_call(cx: &mut AgentCtx<'_>, env: &Env, chat: &mut Value, mi: usize
             set_result(&run, chat, mi, ci, &id, "denied", "Dibatalkan.".into(), true, started);
             return;
         }
-        if ans == "deny" {
-            set_result(&run, chat, mi, ci, &id, "denied", "Pengguna menolak tindakan ini. Jangan ulangi; tanyakan apa yang diinginkan.".into(), true, started);
+        if ans == "deny" || ans.starts_with("deny:") {
+            // "deny:<teks>" = pengguna menolak sekaligus membalas dengan arahan lain (kotak Balas di kartu izin).
+            let note = ans.strip_prefix("deny:").map(str::trim).unwrap_or("");
+            let msg = if note.is_empty() {
+                "Pengguna menolak tindakan ini. Jangan ulangi; tanyakan apa yang diinginkan.".to_string()
+            } else {
+                let short: String = note.chars().take(2000).collect();
+                format!("Pengguna menolak tindakan ini dan membalas: \"{short}\". Jangan ulangi tindakan yang sama; ikuti arahan itu.")
+            };
+            set_result(&run, chat, mi, ci, &id, "denied", msg, true, started);
             return;
         }
         if ans == "always" && !verdict.danger && name != "run_command" {
@@ -699,7 +722,9 @@ async fn exec_call(cx: &mut AgentCtx<'_>, env: &Env, chat: &mut Value, mi: usize
         set_result_files(&run, chat, mi, ci, &id, st, text, started, &files);
         return;
     }
-    let result = if crate::connectors::is_connector(&name) {
+    let result = if crate::wslbox::is_tool(&name) {
+        crate::wslbox::run(loc.root.as_deref(), env.workspace_dir.as_deref(), &name, &args_obj, &mut tctx).await
+    } else if crate::connectors::is_connector(&name) {
         crate::connectors::run(&cx.app.store.load_settings(), env.workspace_dir.as_deref(), &name, &args_obj, &mut tctx).await
     } else {
         tools::run(&name, &args_obj, &mut tctx).await

@@ -114,3 +114,45 @@ html[data-scene-anim=off] #scene .sc-tb{display:none}
 
 /* Halaman Pengetahuan punya kanvas sendiri: tombol dan laci tema latar disembunyikan di sana. */
 html[data-page="pengetahuan"] .sc-btn,html[data-page="pengetahuan"] .sc-drawer{display:none!important}
+
+/* ---- galaxy & malam natal ---- */
+html:root[data-scene=galaxy]{
+  --bg:#06041a;--bg2:#06041a;--surface:rgba(26,20,62,.68);--surface2:rgba(26,20,62,.46);
+  --glass:rgba(20,15,52,.46);--glass-soft:rgba(10,7,32,.18);--glass2:rgba(15,11,40,.9);
+  --edge:rgba(178,160,255,.2);--line:rgba(178,160,255,.16);--line2:rgba(178,160,255,.3);
+  --text:#EFEBFF;--muted:#BDB4DF;--faint:#9A91BF;
+  --accent:#B6A6FF;--accent2:#5FD8FF;--accent-soft:rgba(182,166,255,.2);--accent-ink:#140C36;
+  --user:rgba(82,56,160,.52);--code:rgba(8,5,26,.76);--hi:rgba(255,255,255,.08);
+  --danger:#FF8F8F;--danger-soft:#3B2025;--warn:#FFD27A;--warn-soft:#3A2F18;--ok:#6CE0A8;
+  --shadow:0 1px 1px rgba(0,0,0,.4),0 12px 32px rgba(0,0,0,.5);color-scheme:dark}
+html:root[data-scene=natal]{
+  --bg:#0b1430;--bg2:#0b1430;--surface:rgba(18,30,62,.74);--surface2:rgba(18,30,62,.52);
+  --glass:rgba(14,24,52,.56);--glass-soft:rgba(8,14,34,.24);--glass2:rgba(11,19,43,.92);
+  --edge:rgba(200,220,255,.2);--line:rgba(200,220,255,.16);--line2:rgba(200,220,255,.3);
+  --text:#F5F7FF;--muted:#C3CEE8;--faint:#9DAACB;
+  --accent:#F4C56A;--accent2:#E0675A;--accent-soft:rgba(244,197,106,.18);--accent-ink:#2B1B02;
+  --user:rgba(128,44,52,.6);--code:rgba(7,12,30,.76);--hi:rgba(255,255,255,.08);
+  --danger:#FF9A8F;--danger-soft:#43222A;--warn:#FFD27A;--warn-soft:#3A2F18;--ok:#7FD6A4;
+  --shadow:0 1px 1px rgba(0,0,0,.4),0 12px 32px rgba(0,0,0,.45);color-scheme:dark}
+
+.sc-shoot{opacity:0;animation:sc-shoot var(--d,12s) ease-in infinite}
+@keyframes sc-shoot{0%{transform:translate(0,0);opacity:0}2%{opacity:1}11%{transform:translate(480px,208px);opacity:0}100%{transform:translate(480px,208px);opacity:0}}
+
+.fx-snow{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
+.fx-snow[hidden]{display:none}
+.fx-snow.back{z-index:-1}
+.fx-snow.front{z-index:50}
+
+.fx-glow{position:fixed;z-index:51;pointer-events:none;opacity:0;transition:opacity .18s ease;
+  box-shadow:0 0 14px 2px rgba(150,120,255,.55),0 0 38px 6px rgba(80,190,255,.28)}
+.fx-glow.on{opacity:1}
+.fx-glow::before{content:"";position:absolute;inset:0;padding:1.5px;border-radius:inherit;
+  background:radial-gradient(190px circle at var(--mx,50%) var(--my,0%),#fff,#7fe3ff 22%,#a98bff 48%,#ff8ad8 70%,rgba(150,120,255,.5));
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
+  -webkit-mask-composite:xor;mask-composite:exclude}
+.fx-glow::after{content:"";position:absolute;inset:-18px;border-radius:34px;filter:blur(7px);
+  background:radial-gradient(130px circle at calc(var(--mx,50%) + 18px) calc(var(--my,0%) + 18px),rgba(127,227,255,.42),transparent 72%);
+  padding:18px;
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
+  -webkit-mask-composite:xor;mask-composite:exclude}
+@media (prefers-reduced-motion:reduce){.sc-shoot{animation:none}.fx-glow{transition:none}}

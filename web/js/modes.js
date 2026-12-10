@@ -7,6 +7,7 @@ import { S, emit, activeModel } from './store.js';
 import { put } from './api.js';
 import { createVoice, loadCfg, saveCfg } from './voice.js';
 import { toggleSidebar } from './sidebar.js';
+import { approvalPanel } from './approval.js';
 import { chatBus, ask as chatAsk, isBusy, stopAnswer, hasChat, voiceHost } from './chat.js';
 
 const LABEL = { chat: 'Chat', voice: 'Voice', live: 'Live', standby: 'Standby' };
@@ -175,9 +176,9 @@ function wave(canvas, getState) {
 // ---------- bagian bersama: kartu izin, tag, metrik ----------
 function approvalCard(ev) {
   if (!ev) return null;
-  return h('div', { class: `approve ${ev.danger ? 'danger' : ''}` }, h('h4', {}, icon(ev.danger ? 'warn' : 'shield'), `${ev.label} — butuh izinmu`), ev.detail ? h('pre', {}, String(ev.detail).slice(0, 300)) : null,
-    h('div', { class: 'small muted' }, 'Katakan “izinkan” atau “tolak”, atau tekan tombol.'),
-    h('div', { class: 'row' }, h('button', { class: 'btn pri', onclick: () => { pendingApproval = null; ev.answer('allow'); ui?.approval(null); } }, 'Izinkan'), h('button', { class: 'btn danger', onclick: () => { pendingApproval = null; ev.answer('deny'); ui?.approval(null); } }, 'Tolak')));
+  const go = (d) => { pendingApproval = null; ev.answer(d.startsWith('deny') ? 'deny' : 'allow'); ui?.approval(null); };
+  const p = approvalPanel({ title: `${ev.label} — butuh izinmu`, reason: 'Katakan “izinkan” atau “tolak”, atau tekan tombol.', detail: ev.detail, danger: ev.danger }, go, { compact: true });
+  return p.el;
 }
 function tagText() {
   const e = eng; if (!e?.active) return { t: '', c: '' };

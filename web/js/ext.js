@@ -5,18 +5,19 @@ import { postGuarded } from './safety.js';
 import { S, emit } from './store.js';
 import { skillMode, setSkillMode } from './skillpick.js';
 import { refresh } from './models.js';
+import { repoTab, stopRepoPoll } from './repo.js';
 
 let tab = 'skill';
 
 export function mountExt(main, sub) {
-  if (['skill', 'mcp', 'konektor'].includes(sub)) tab = sub;
+  if (['skill', 'mcp', 'konektor', 'repo'].includes(sub)) tab = sub;
   const body = h('div');
-  const tabs = h('div', { class: 'tabs' }, [['skill', 'Skill'], ['mcp', 'Server MCP'], ['konektor', 'Konektor']].map(([k, l]) => h('button', { class: tab === k ? 'on' : '', onclick: () => { location.hash = `#/ekstensi/${k}`; } }, l)));
+  const tabs = h('div', { class: 'tabs' }, [['skill', 'Skill'], ['mcp', 'Server MCP'], ['konektor', 'Konektor'], ['repo', 'Repo']].map(([k, l]) => h('button', { class: tab === k ? 'on' : '', onclick: () => { location.hash = `#/ekstensi/${k}`; } }, l)));
   const root = h('div', { class: 'page' }, h('div', { class: 'page-in' }, h('h1', {}, 'Ekstensi'),
-    h('p', { class: 'lead' }, 'Tambahkan kemampuan untuk NeVa: skill (instruksi kerja), server MCP (alat eksternal), dan konektor (aplikasi yang dihubungkan ke NeVa).'), tabs, body));
+    h('p', { class: 'lead' }, 'Tambahkan kemampuan untuk NeVa: skill (instruksi kerja), server MCP (alat eksternal), konektor (aplikasi yang dihubungkan ke NeVa), dan repo (program orang lain yang dijalankan di ruang kerja terisolasi).'), tabs, body));
   main.replaceChildren(h('div', { class: 'topbar' }, h('button', { class: 'ic-btn burger', onclick: toggleSidebar, 'aria-label': 'Buka/tutup sidebar', title: 'Buka/tutup sidebar (Ctrl B)' }, icon('menu')), h('h1', {}, '')), root);
-  ({ skill: skillTab, mcp: mcpTab, konektor: connTab })[tab](body).catch((e) => body.replaceChildren(h('div', { class: 'callout err' }, e.message)));
-  return () => stopPoll();
+  ({ skill: skillTab, mcp: mcpTab, konektor: connTab, repo: repoTab })[tab](body).catch((e) => body.replaceChildren(h('div', { class: 'callout err' }, e.message)));
+  return () => { stopPoll(); stopRepoPoll(); };
 }
 
 // ---------- Skill: sumber populer + skill terpasang ----------

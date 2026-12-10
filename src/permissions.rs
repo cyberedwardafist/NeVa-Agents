@@ -62,6 +62,13 @@ pub fn decide(settings: &Value, loc: &Locations, tool: &ToolDef, args: &Value, c
     if tool.name == "run_command" && catastrophic(command) {
         return v("deny", Some("Perintah ini berpotensi menghancurkan sistem/data dan diblokir di semua mode."), false);
     }
+    if tool.risk == "box" {
+        let confirm = settings["box"]["confirm"].as_bool() == Some(true);
+        return if confirm && mode != "penuh" { v("ask", Some("Menjalankan perintah di ruang kerja terisolasi (neva-box)"), false) } else { v("allow", None, false) };
+    }
+    if tool.risk == "box_io" {
+        return if mode == "penuh" { v("allow", None, false) } else { v("ask", Some("Memindahkan berkas antara komputermu dan ruang kerja terisolasi"), false) };
+    }
     if tool.risk == "meta" {
         return v("allow", None, false);
     }

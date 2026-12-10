@@ -19,6 +19,18 @@ fn set_webview_data_dir() {
     };
     let _ = std::fs::create_dir_all(&dir);
     std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &dir);
+    // WebView2 "Fixed Version" di dalam folder aplikasi (opsional): bila ada, runtime tidak lagi memakai
+    // komponen sistem di drive C. Taruh isi paket Fixed Version di `<folder aplikasi>\webview2-runtime`.
+    let rt = loc.app_root.join("webview2-runtime");
+    let has = |d: &std::path::Path| d.join("msedgewebview2.exe").exists();
+    let found = if has(&rt) {
+        Some(rt)
+    } else {
+        std::fs::read_dir(&rt).ok().and_then(|it| it.flatten().map(|e| e.path()).find(|p| p.is_dir() && has(p)))
+    };
+    if let Some(f) = found {
+        std::env::set_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", f);
+    }
 }
 
 pub fn run(url: String, port: u16, on_close: impl Fn() + 'static) -> ! {

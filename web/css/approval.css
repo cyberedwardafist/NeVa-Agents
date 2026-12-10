@@ -1,0 +1,49 @@
+/* Kartu izin: panel di atas kotak tulis */
+.ap-dock{padding:0 22px 8px}
+.ap-dock:empty{display:none}
+.ap-dock .apv{max-width:var(--col,780px);margin:0 auto}
+.apv{border:1px solid var(--edge,var(--line2));background:var(--glass2,var(--surface));-webkit-backdrop-filter:var(--blur,none);backdrop-filter:var(--blur,none);border-radius:18px;box-shadow:var(--shadow,0 6px 24px rgba(0,0,0,.14));overflow:hidden;animation:apv-in .16s ease-out}
+.apv.busy{opacity:.55;pointer-events:none}
+@keyframes apv-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.apv-head{width:100%;display:flex;align-items:center;gap:9px;padding:12px 16px;border:0;background:none;color:var(--text);font:600 14.5px var(--sans);text-align:left;cursor:pointer}
+.apv-ic{display:grid;place-items:center;color:var(--warn);flex:none}.apv.danger .apv-ic{color:var(--danger)}
+.apv-ic .i{width:17px;height:17px}
+.apv-title{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.apv-count{font:500 12px var(--sans);color:var(--muted);background:color-mix(in srgb,var(--text) 8%,transparent);padding:1px 8px;border-radius:99px;flex:none}
+.apv-chev{margin-left:auto;color:var(--muted);display:grid;place-items:center;transition:transform .18s}
+.apv-chev .i{width:15px;height:15px}
+.apv.closed .apv-chev{transform:rotate(-90deg)}
+.apv.closed .apv-body{display:none}
+.apv-body{padding:0 16px 14px;display:flex;flex-direction:column;gap:10px}
+.apv-note{font-size:13px;line-height:1.45;color:var(--muted)}
+.apv.danger .apv-note{color:var(--danger)}
+.apv-code{margin:0;padding:11px 13px;border:1px solid var(--line);border-radius:12px;background:color-mix(in srgb,var(--bg2) 85%,transparent);color:var(--text);font:12.5px/1.55 var(--mono);white-space:pre-wrap;word-break:break-word;max-height:176px;overflow:auto;outline:none}
+.apv-code:focus-visible{border-color:var(--accent2)}
+.apv-act{display:flex;justify-content:space-between;gap:10px}
+.apv-btn{display:inline-flex;align-items:center;gap:9px;border:1px solid transparent;border-radius:11px;padding:8px 14px;font:600 13.5px var(--sans);cursor:pointer;transition:filter .12s,background .12s}
+.apv-btn.deny{background:color-mix(in srgb,var(--text) 9%,transparent);color:var(--text)}
+.apv-btn.deny:hover{background:color-mix(in srgb,var(--text) 15%,transparent)}
+.apv-btn.allow{background:var(--text);color:var(--bg)}
+.apv-btn.allow:hover{filter:brightness(1.12)}
+.apv-btn.allow.danger{background:var(--danger);color:#fff}
+.apv-btn kbd{font:500 11px var(--sans);padding:1px 7px;border-radius:6px;background:color-mix(in srgb,currentColor 14%,transparent);opacity:.8}
+.apv-always{align-self:center;border:0;background:none;color:var(--muted);font:500 12.5px var(--sans);text-decoration:underline;text-underline-offset:3px;cursor:pointer;padding:0}
+.apv-always:hover{color:var(--text)}
+.apv-reply{display:flex;align-items:center;gap:6px;margin:0 12px 12px;padding:4px 6px 4px 14px;border:1px solid var(--line2);border-radius:14px;background:color-mix(in srgb,var(--bg2) 55%,transparent)}
+.apv-reply:focus-within{border-color:var(--accent2)}
+.apv.closed .apv-reply{display:none}
+.apv-reply-in{flex:1;min-width:0;border:0;outline:none;background:none;color:var(--text);font:14px var(--sans);padding:7px 0}
+.apv-send{border:0;background:none;color:var(--muted);width:30px;height:30px;border-radius:9px;display:grid;place-items:center;cursor:pointer}
+.apv-send:hover{background:color-mix(in srgb,var(--text) 10%,transparent);color:var(--text)}
+.apv-send .i{width:16px;height:16px}
+/* penanda di dalam chat */
+.ap-pill{display:inline-flex;align-items:center;gap:8px;margin:6px 0;padding:4px 12px 4px 10px;border-radius:99px;background:var(--warn-soft);color:var(--warn);font:600 12.5px var(--sans);border:0;cursor:pointer}
+.ap-pill i{width:8px;height:8px;border-radius:50%;background:currentColor;animation:pulse 1.2s infinite}
+.ap-pill .i{width:13px;height:13px}
+/* versi ringkas (mode Voice/Live) */
+.apv.compact{border-radius:14px;box-shadow:none}
+.apv.compact .apv-head{padding:8px 10px;font-size:12.5px}
+.apv.compact .apv-body{padding:0 10px 10px;gap:8px}
+.apv.compact .apv-btn{padding:6px 10px;font-size:12.5px;flex:1;justify-content:center}
+.apv.compact .apv-note{display:none}
+@media (max-width:640px){.ap-dock{padding:0 10px 8px}.apv-act{flex-direction:column-reverse}.apv-btn{justify-content:center}.apv-btn kbd{display:none}}

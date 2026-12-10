@@ -832,6 +832,37 @@ fn done_i(inst: &Mutex<Inst>, key: &str) {
     });
 }
 
+/// Python untuk membuat venv: Python milik NeVa di folder "Mesin & alat" (bawaan, diunduh bila belum ada),
+/// atau Python sistem bila pengaturan `pythonOwn` dimatikan / unduhan gagal.
+async fn pick_python(app: &AppState, inst: &Arc<Mutex<Inst>>) -> Result<SysPython, String> {
+    let st = &app.store;
+    let own = st.load_settings()["pythonOwn"].as_bool().unwrap_or(true);
+    let eng = st.dir("engine");
+    let from_own = |p: (String, String)| SysPython { cmd: p.0, pre: Vec::new(), version: p.1 };
+    if own {
+        if let Some(p) = crate::pyportable::installed(eng.as_deref()) {
+            return Ok(from_own(p));
+        }
+    } else if let Some(sys) = find_system_python().await {
+        return Ok(sys);
+    }
+    let mut why = String::new();
+    if own {
+        if let Some(e) = eng.as_deref() {
+            let i2 = inst.clone();
+            let log = move |l: String| log_line(&i2, &l);
+            match crate::pyportable::ensure(e, &log).await {
+                Ok(p) => return Ok(from_own(p)),
+                Err(e) => why = format!(" (Python NeVa gagal dipasang: {e})"),
+            }
+        }
+        if let Some(sys) = find_system_python().await {
+            return Ok(sys);
+        }
+    }
+    Err(format!("Python 3.10–3.13 tidak tersedia{why}. Periksa koneksi lalu coba lagi, atau pasang dari python.org."))
+}
+
 async fn run_install(app: &AppState, inst: &Arc<Mutex<Inst>>, mut cancel: watch::Receiver<bool>, cur: &mut &'static str) -> Result<(), String> {
     let st = &app.store;
     let root = need_dir(st)?;
@@ -848,7 +879,7 @@ async fn run_install(app: &AppState, inst: &Arc<Mutex<Inst>>, mut cancel: watch:
     }
     if !ready {
         begin_i(inst, cur, "python");
-        let sys = find_system_python().await.ok_or_else(|| "Python 3.10–3.13 tidak ditemukan. Pasang dari python.org (centang “Add to PATH”) lalu coba lagi.".to_string())?;
+        let sys = pick_python(app, inst).await?;
         ist(inst, "python", |s| s.detail = format!("Python {}", sys.version));
         done_i(inst, "python");
 

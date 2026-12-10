@@ -4,7 +4,7 @@ import { h, icon, modal } from './util.js';
 import { api, post } from './api.js';
 
 const LEVEL = { danger: 'Berisiko tinggi', warn: 'Perlu perhatian' };
-const SUBJECT = { skill: (r) => `Skill dari ${r.title}`, mcp: (r) => (r.items.length > 1 ? 'Server MCP ini' : `Server MCP “${r.title}”`), connector: (r) => `Konektor ${r.title}`, api: (r) => `Alamat API ${r.title}` };
+const SUBJECT = { skill: (r) => `Skill dari ${r.title}`, mcp: (r) => (r.items.length > 1 ? 'Server MCP ini' : `Server MCP “${r.title}”`), connector: (r) => `Konektor ${r.title}`, repo: (r) => `Repo ${r.title}`, api: (r) => `Alamat API ${r.title}` };
 
 function finding(f) {
   return h('li', { class: `sfind ${f.level}` },
@@ -47,7 +47,7 @@ async function sendGuarded(method, path, body) {
     if (e.code !== 'UNSAFE' || !e.data?.report) throw e;
     const { report, token } = e.data;
     if (!(await safetyDialog(report))) {
-      if (token) post('/api/skills/discard', { token }).catch(() => {});
+      if (token) post(path.startsWith('/api/repos') ? '/api/repos/discard' : '/api/skills/discard', { token }).catch(() => {});
       return null;
     }
     return api(method, path, { ...body, token, force: true });

@@ -92,6 +92,7 @@ pub fn default_settings(workspace: Option<&Path>) -> Value {
             "tts": { "kind": "browser", "binary": "", "model": "", "url": "", "apiKey": "", "openaiModel": "tts-1", "voice": "", "rate": 1,
                      "f5": { "voiceId": "", "preset": "indof5", "ckpt": "", "vocab": "", "nfe": 32, "speed": 1, "device": "auto" } }
         },
+        "pythonOwn": true,
         "hfToken": "",
         "systemPrompt": "",
         "connectors": {
@@ -100,6 +101,7 @@ pub fn default_settings(workspace: Option<&Path>) -> Value {
             "upscayl": { "enabled": false, "binary": "", "models": "" },
             "buzz": { "enabled": false, "binary": "" }
         },
+        "box": { "enabled": true, "exclusive": true, "confirm": false, "base": "Ubuntu-24.04", "rootfs": "", "limitRam": true, "ramGb": 8 },
         "vault": { "autoGraphify": false, "graphifyMode": "llm", "graphifyPath": "" }
     })
 }
@@ -178,6 +180,62 @@ impl Store {
             let d = cache.join(sub);
             let _ = fs::create_dir_all(&d);
             std::env::set_var(k, &d);
+        }
+        self.confine_tools(&root, &cache);
+    }
+
+    /// Pemasangan GLOBAL yang dijalankan agen (`npm -g`, `pip --user`, `pipx`, `go install`, …) juga dikurung ke
+    /// folder "Mesin & alat" (`<engine>/alat`). Hanya variabel lingkungan untuk proses anak; toolchain milikmu
+    /// (rustup/cargo, Python, Node) tidak dipindah, jadi tidak rusak. Folder `bin` ditaruh di depan PATH.
+    fn confine_tools(&self, root: &Path, cache: &Path) {
+        let tools = self.dir("engine").unwrap_or_else(|| root.join("engine")).join("alat");
+        let sub = |name: &str| -> PathBuf {
+            let d = tools.join(name);
+            let _ = fs::create_dir_all(&d);
+            d
+        };
+        let npm_prefix = sub("npm-global");
+        let pnpm_home = sub("pnpm");
+        let pipx_bin = sub("pipx-bin");
+        let go_path = sub("go");
+        let deno = sub("deno");
+        let bun = sub("bun");
+        for (k, v) in [
+            ("npm_config_prefix", npm_prefix.clone()),
+            ("PNPM_HOME", pnpm_home.clone()),
+            ("PYTHONUSERBASE", sub("python-user")),
+            ("PIPX_HOME", sub("pipx")),
+            ("PIPX_BIN_DIR", pipx_bin.clone()),
+            ("UV_TOOL_DIR", sub("uv-tools")),
+            ("UV_TOOL_BIN_DIR", sub("uv-bin")),
+            ("UV_PYTHON_INSTALL_DIR", sub("uv-python")),
+            ("GOPATH", go_path.clone()),
+            ("GOCACHE", cache.join("go-build")),
+            ("NUGET_PACKAGES", sub("nuget")),
+            ("DOTNET_CLI_HOME", sub("dotnet")),
+            ("YARN_CACHE_FOLDER", cache.join("yarn")),
+            ("COREPACK_HOME", cache.join("corepack")),
+            ("DENO_DIR", deno),
+            ("BUN_INSTALL", bun.clone()),
+            ("BUN_INSTALL_CACHE_DIR", cache.join("bun")),
+            ("GRADLE_USER_HOME", sub("gradle")),
+            ("POETRY_CACHE_DIR", cache.join("poetry")),
+        ] {
+            let _ = fs::create_dir_all(&v);
+            std::env::set_var(k, &v);
+        }
+        // Perintah yang dipasang global harus bisa langsung dijalankan: bin-nya di depan PATH.
+        let mut front: Vec<PathBuf> = vec![npm_prefix.clone(), npm_prefix.join("bin"), pnpm_home, pipx_bin, go_path.join("bin"), bun.join("bin")];
+        front.retain(|p| !p.as_os_str().is_empty());
+        let cur = std::env::var_os("PATH").unwrap_or_default();
+        let mut all: Vec<PathBuf> = front;
+        for p in std::env::split_paths(&cur) {
+            if !all.contains(&p) {
+                all.push(p);
+            }
+        }
+        if let Ok(joined) = std::env::join_paths(all) {
+            std::env::set_var("PATH", joined);
         }
     }
 
