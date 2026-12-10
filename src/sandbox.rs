@@ -75,7 +75,7 @@ fn rel_of(p: &Path, base: &Path) -> Option<String> {
 /// Tool berkas diarahkan ke staging: tulis/ubah di folder tujuan dipindah ke staging dengan salin-saat-tulis
 /// (berkas aslinya disalin dulu ke staging supaya edit_file tetap bekerja); baca memakai salinan staging bila ada.
 pub fn remap_args(sb: &Sandbox, name: &str, args: &mut Value) {
-    if !matches!(name, "write_file" | "edit_file" | "read_file") {
+    if !matches!(name, "write_file" | "edit_file" | "read_file" | "create_office") {
         return;
     }
     let Some(raw) = args["path"].as_str().map(String::from) else { return };

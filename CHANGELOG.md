@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.2.10
+- **Panel berkas kini punya tab** (seperti panel Claude): setiap berkas yang dibuka dari chat masuk ke tab sendiri, bisa berpindah dan menutup tab satu per satu (maks 8 tab; yang tertua otomatis dilepas). Membuka berkas yang tabnya sudah ada memuat ulang isinya dari disk. Tombol **+** membuka folder kerja percakapan di tab baru, dan **Ctrl/Cmd + klik** pada berkas di daftar folder/zip membukanya di tab baru. Tombol Perbesar dan Tutup panel kini ada di baris tab.
+- **Dua tampilan: Hasil dan Kode.** Berkas HTML/HTM, SVG, Markdown, CSV/TSV punya saklar **Hasil | Kode** di kepala panel. *Hasil* = HTML dijalankan di iframe terisolasi (sandbox tanpa `allow-same-origin`, jadi tidak bisa menyentuh API/penyimpanan NeVa; berkas pendamping seperti CSS/JS terpisah tidak ikut dimuat), SVG tampil sebagai gambar, Markdown dirender, CSV jadi tabel. *Kode* = teks dengan warna sintaks. Pilihan tampilan diingat per tab. Berkas kode lain (js, py, json, dsb.) kini juga berwarna sintaks. Tombol **Muat ulang** ditambahkan.
+- Berubah: `web/js/filepanel.js`, `web/js/fputil.js`, `web/js/chat.js`, `web/css/app.css`, `Cargo.toml`, `Cargo.lock`.
+
+## 2.2.9
+- **Tombol tema/pet (palet) ikut bergeser saat panel berkas terbuka**, seperti ikon sampah: tombol dan laci tema/pet kini berada di sisi kanan area chat, tidak lagi menutupi tombol Unduh / Perbesar / Tutup di panel. Saat panel diperbesar penuh atau di layar sempit, kepala panel menyisakan ruang di kanan untuk tombol palet.
+- **Lebar panel berkas bisa diseret** (seperti panel di Claude): tarik tepi kiri panel untuk melebarkan/menyempitkan (min 300 px, area chat tetap min 320 px). Klik dua kali pada tepi = kembali ke ukuran awal; saat tepi difokus, panah kiri/kanan menggeser 24 px. Lebar terakhir diingat.
+- Berubah: `web/js/filepanel.js`, `web/css/app.css`, `web/css/scenes.css`, `Cargo.toml`, `Cargo.lock`.
+
+## 2.2.8
+- **Perbaikan: layar putih / terpotong setelah keluar dari Standby.** Setelah pulau ditutup, jendela sudah besar tetapi WebView2 tertinggal di ukuran pulau (area putih, sisanya tembus ke wallpaper). Kini `src/window.rs` memaksa ukuran WebView2 mengikuti jendela (`set_bounds`) pada setiap `Resized` dan beberapa kali sesudah keluar Standby; bila sebelumnya maksimal, jendela hanya dimaksimalkan lagi tanpa `set_inner_size`.
+- **Pulau Standby kini menempel ke tepi atas layar** (gaya notch): sisi atas rata dengan layar, sudut bawah membulat, ada lekukan melengkung di kiri-kanan atas supaya menyatu dengan tepi layar. Pil lebih lebar (240 x 34) dan mengembang jadi kartu 340 x 232 yang tetap menempel ke atas.
+- Berubah: `src/window.rs`, `web/js/modes.js`, `web/css/voice.css`, `Cargo.toml`, `Cargo.lock`.
+- Catatan jujur: bagian Rust belum dikompilasi/dijalankan di Windows asli.
+
 ## 2.2.7
 - **Standby = Dynamic Island ala Mac.** Saat mode Standby dinyalakan di jendela NeVa, aplikasi "tertutup": jendela utama berubah jadi pil hitam kecil di tengah-atas layar, **tanpa bingkai, tanpa tombol di taskbar, selalu di atas** jendela lain. Pil menampilkan status (NeVa / Mendengarkan / Berpikir… / Berbicara / Layar dibagikan) dan equalizer kecil. Klik pil → mengembang dengan animasi pegas jadi kartu (gelombang suara, keterangan, tombol Bicara dan Layar); terbuka otomatis saat mendengarkan atau saat ada permintaan izin, lalu menutup sendiri 6 detik setelah selesai. Tahan ±0,6 dtk = bagikan layar (seperti sebelumnya). Tombol "Buka chat penuh" / ✕ mengembalikan jendela persis seperti semula (posisi, ukuran, maksimal, bingkai, taskbar).
   - Teknis: jendela dibuat transparan; halaman mengirim perintah lewat `window.ipc` (`standby`, `island`) ke `src/window.rs` (tao `set_decorations`, `set_always_on_top`, `set_skip_taskbar` khusus Windows, `set_outer_position`). Di peramban biasa (mode `--open`) pulau tetap melayang di dalam halaman seperti dulu.

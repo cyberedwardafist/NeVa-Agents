@@ -2,14 +2,24 @@
 
 export const extOf = (name) => { const i = String(name || '').lastIndexOf('.'); return i >= 0 ? name.slice(i + 1).toLowerCase() : ''; };
 
-const IMG = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp']);
-const AUD = new Set(['mp3', 'wav', 'ogg', 'm4a']);
-const VID = new Set(['mp4', 'webm']);
-const TEXT = new Set(['txt', 'log', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'py', 'rs', 'toml', 'yaml', 'yml', 'html', 'htm', 'css', 'xml', 'sh', 'ps1', 'bat', 'sql', 'ini', 'cfg', 'env', 'c', 'h', 'cpp', 'java', 'go', 'php', 'rb', 'vue', 'svelte', 'gitignore', 'lock']);
+const IMG = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'avif', 'ico', 'apng', 'jfif']);
+const AUD = new Set(['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac', 'opus']);
+const VID = new Set(['mp4', 'webm', 'm4v', 'mov', 'mkv', 'ogv']);
+const TEXT = new Set(['txt', 'log', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'py', 'rs', 'toml', 'yaml', 'yml', 'html', 'htm', 'css', 'xml', 'sh', 'ps1', 'bat', 'sql', 'ini', 'cfg', 'env', 'c', 'h', 'cpp', 'java', 'go', 'php', 'rb', 'vue', 'svelte', 'gitignore', 'lock', 'kt', 'kts', 'swift', 'cs', 'hpp', 'cc', 'dart', 'lua', 'r', 'pl', 'scala', 'scss', 'less', 'jsonl', 'dockerfile', 'conf', 'properties', 'gradle', 'asm', 'ino', 'tex', 'srt', 'vtt', 'gcode', 'scad', 'step', 'stp', 'iges', 'igs', 'dxf', 'dae']);
+
+/** Berkas yang punya dua tampilan di panel: 'hasil' (render) dan 'kode'. Mengembalikan tampilan bawaan, atau null bila hanya satu tampilan. */
+const DUAL = { html: 'hasil', htm: 'hasil', svg: 'hasil', md: 'hasil', markdown: 'hasil', csv: 'hasil', tsv: 'hasil' };
+export const defaultView = (name) => DUAL[extOf(name)] || null;
 
 export function kindOf(name) {
   const e = extOf(name);
+  if (/^(docm|dotx|dotm)$/.test(e)) return 'docx';
+  if (/^(xlsm|xltx|xltm)$/.test(e)) return 'xlsx';
+  if (/^(pptm|ppsx|ppsm|potx)$/.test(e)) return 'pptx';
   if (e === 'docx' || e === 'xlsx' || e === 'pptx' || e === 'zip' || e === 'pdf') return e;
+  if (/^(stl|obj|off|ply|glb|gltf)$/.test(e)) return 'model';
+  if (/^(odt|ods|odp)$/.test(e)) return 'odf';
+  if (e === 'ipynb') return 'notebook';
   if (IMG.has(e)) return 'image';
   if (AUD.has(e)) return 'audio';
   if (VID.has(e)) return 'video';

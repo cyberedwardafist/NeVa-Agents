@@ -171,10 +171,38 @@ button.chip:hover{border-color:var(--line2);background:var(--surface2)}
 .chatshell{display:flex;height:100%;min-height:0;min-width:0}
 .chatshell>.chatroot{flex:1 1 0;min-width:0}
 .chatshell.wide>.chatroot{display:none}
-.fpanel{flex:0 0 min(48%,680px);display:flex;flex-direction:column;min-width:0;min-height:0;border-left:1px solid var(--line);background:var(--bg)}
-.chatshell.wide .fpanel{flex:1 1 0;border-left:0}
-@media(max-width:900px){.fpanel{position:absolute;inset:0;z-index:20;flex:none;width:100%;border-left:0}}
-.fp-head{display:flex;align-items:center;gap:6px;padding:8px 12px;min-height:54px;border-bottom:1px solid var(--line)}
+.fpanel{position:relative;flex:0 0 var(--fpw,min(48%,680px));max-width:calc(100% - 320px);display:flex;flex-direction:column;min-width:min(300px,100%);min-height:0;border-left:1px solid var(--line);background:var(--bg)}
+.chatshell.wide .fpanel{flex:1 1 0;max-width:none;border-left:0}
+.chatshell.wide .fp-bar{padding-right:60px}
+/* pegangan lebar panel (tepi kiri) */
+.fp-grip{position:absolute;left:-4px;top:0;bottom:0;width:9px;cursor:col-resize;z-index:6;touch-action:none}
+.fp-grip::after{content:"";position:absolute;left:4px;top:0;bottom:0;width:2px;background:var(--accent);opacity:0;transition:opacity .15s}
+.fp-grip:hover::after,.fp-grip:focus-visible::after,html.fp-resizing .fp-grip::after{opacity:.7}
+.fp-grip:focus-visible{outline:none}
+.chatshell.wide .fp-grip{display:none}
+html.fp-resizing{cursor:col-resize;user-select:none}
+html.fp-resizing iframe{pointer-events:none}
+@media(max-width:900px){.fpanel{position:absolute;inset:0;z-index:20;flex:none;width:100%;max-width:none;border-left:0}.fp-grip{display:none}.fp-bar{padding-right:60px}}
+.fp-bar{display:flex;align-items:center;gap:4px;padding:7px 10px;min-height:46px;border-bottom:1px solid var(--line)}
+.fp-bar .sp{flex:1}
+.fp-tbs{display:flex;align-items:center;gap:4px;min-width:0;overflow-x:auto;scrollbar-width:none}.fp-tbs::-webkit-scrollbar{display:none}
+.fp-tb{display:flex;align-items:center;flex:0 1 auto;min-width:0;max-width:170px;border:1px solid transparent;border-radius:9px;color:var(--muted)}
+.fp-tb:hover{background:var(--bg2);color:var(--text)}
+.fp-tb.on{background:var(--surface);border-color:var(--line2);color:var(--text)}
+.fp-tb-main{display:flex;align-items:center;gap:6px;min-width:0;border:0;background:none;color:inherit;padding:5px 2px 5px 9px;font-size:13px}
+.fp-tb-main span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fp-tb .i{width:15px;height:15px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.fp-tb-x{border:0;background:none;color:inherit;padding:3px;margin-right:3px;border-radius:5px;display:inline-grid;place-items:center;opacity:.55}
+.fp-tb-x:hover{opacity:1;background:var(--bg2)}.fp-tb-x .i{width:13px;height:13px}
+.fp-tb-main:focus-visible,.fp-tb-x:focus-visible,.fp-seg button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.fp-head{display:flex;align-items:center;gap:6px;padding:6px 12px;min-height:44px;border-bottom:1px solid var(--line)}
+.fp-seg{display:inline-flex;gap:2px;padding:2px;background:var(--bg2);border:1px solid var(--line);border-radius:9px}
+.fp-seg button{border:0;background:none;color:var(--muted);font-size:12.5px;padding:3px 11px;border-radius:7px}
+.fp-seg button:hover{color:var(--text)}
+.fp-seg button.on{background:var(--surface);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.14)}
+.fp-body.live{padding:0;overflow:hidden}
+.fp-body.live .fp-frame{height:100%;min-height:0;border-radius:0}
+.fp-code{background:var(--code)}.fp-code code{font:inherit;background:none;padding:0}
 .fp-head .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
 .fp-head .faint{font-weight:400}
 a.ic-btn{align-items:center;justify-content:center;color:var(--muted);text-decoration:none}a.ic-btn:hover{color:var(--text)}

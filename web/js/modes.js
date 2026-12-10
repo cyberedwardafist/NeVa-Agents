@@ -374,20 +374,20 @@ function buildIsland() {
   const nameEl = h('b', { class: 'sbi-name' }, 'NeVa'), capEl = h('div', { class: 'sbi-cap' }, 'Standby'), tagEl = h('div', { class: 'sbi-tag' });
   const apBox = h('div', { class: 'sbi-ap' });
   const lblEl = h('span', { class: 'sbi-lbl' }, 'NeVa');
-  const PAD = 8; let sentW = 0, sentH = 0, autoOpened = false, closeT = 0, sizeT = 0;
+  const PADX = 16, PADB = 10; let sentW = 0, sentH = 0, autoOpened = false, closeT = 0, sizeT = 0;
   const isl = h('div', { class: `sbi${NATIVE ? ' nat' : ''}`, 'data-sub': 'dock', 'data-edge': NATIVE ? 'top' : pos.edge, 'data-st': 'idle', role: 'button', tabindex: '0', title: 'Klik: buka · Tahan diam ±0,6 dtk: bagikan layar · Seret: pindahkan' },
-    h('div', { class: 'sbi-pill' }, markSvg('sbi-mark'), lblEl, h('span', { class: 'sbi-eq' }, h('i'), h('i'), h('i'))),
+    h('div', { class: 'sbi-clip' }, h('div', { class: 'sbi-pill' }, markSvg('sbi-mark'), lblEl, h('span', { class: 'sbi-eq' }, h('i'), h('i'), h('i'))),
     h('div', { class: 'sbi-card' }, h('div', { class: 'sbi-top' }, markSvg('sbi-mark'), nameEl, h('span', { class: 'sp' }),
       h('button', { class: 'sbi-x', title: 'Buka chat penuh', onclick: (e) => { e.stopPropagation(); leave(); } }, icon('chat')), h('button', { class: 'sbi-x', title: 'Tutup Standby', onclick: (e) => { e.stopPropagation(); leave(); } }, icon('x'))),
       cv, capEl, tagEl, apBox,
-      h('div', { class: 'sbi-act' }, h('button', { class: 'btn', onclick: (e) => { e.stopPropagation(); micAction(); } }, icon('mic'), 'Bicara'), h('button', { class: 'btn', onclick: async (e) => { e.stopPropagation(); await toggleShare(); } }, icon('screen'), 'Layar'))));
+      h('div', { class: 'sbi-act' }, h('button', { class: 'btn', onclick: (e) => { e.stopPropagation(); micAction(); } }, icon('mic'), 'Bicara'), h('button', { class: 'btn', onclick: async (e) => { e.stopPropagation(); await toggleShare(); } }, icon('screen'), 'Layar')))));
   document.body.append(isl);
   const stopWave = wave(cv, () => eng?.state || 'idle');
 
-  // Jendela asli = pulau + PAD di tiap sisi (transparan). Membesar: jendela dibesarkan dulu lalu pulau beranimasi;
+  // Jendela asli = pulau + ruang transparan (PADX kiri-kanan untuk lekukan telinga, PADB di bawah untuk bayangan); sisi atas menempel tepi layar. Membesar: jendela dibesarkan dulu lalu pulau beranimasi;
   // mengecil: pulau beranimasi dulu, jendela menyusul.
   const nativePlace = () => {
-    const w = open ? 340 : 196, hh = open ? 232 : 38, ww = w + PAD * 2, wh = hh + PAD * 2;
+    const w = open ? 340 : 240, hh = open ? 232 : 34, ww = w + PADX * 2, wh = hh + PADB;
     Object.assign(isl.style, { width: `${w}px`, height: `${hh}px` }); isl.dataset.sub = open ? 'card' : 'dock';
     clearTimeout(sizeT);
     const send = () => { if (ww !== sentW || wh !== sentH) { sentW = ww; sentH = wh; win({ cmd: 'island', w: ww, h: wh }); } };

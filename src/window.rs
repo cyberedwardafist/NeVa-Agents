@@ -11,17 +11,33 @@ use wry::WebViewBuilder;
 
 /// Perintah dari halaman web (mode Standby) ke jendela, lewat `window.ipc.postMessage(JSON)`:
 ///   {"cmd":"standby","on":true|false}        jendela berubah jadi "pulau" (Dynamic Island) / kembali normal
-///   {"cmd":"island","w":212,"h":54}          ukuran pulau (piksel logis), tetap di tengah-atas layar
+///   {"cmd":"island","w":212,"h":54}          ukuran pulau (piksel logis), menempel di tengah-atas layar
 enum Cmd {
     Standby(bool),
     Island { w: f64, h: f64 },
+    /// Paksa WebView2 mengikuti ukuran jendela (dikirim setelah jendela berganti ukuran/bingkai).
+    Resync,
 }
 
 /// Ukuran pulau saat pertama muncul (piksel logis).
-const ISLAND_W: f64 = 212.0; // = pil 196 + 2 x 8 (ruang transparan)
-const ISLAND_H: f64 = 54.0; // = pil 38 + 2 x 8
-/// Jarak pulau dari tepi atas layar (piksel logis).
-const ISLAND_TOP: f64 = 6.0;
+const ISLAND_W: f64 = 272.0; // = pil 240 + 2 x 16 (ruang transparan untuk lekukan "telinga")
+const ISLAND_H: f64 = 44.0; // = pil 34 + 10 (ruang bayangan di bawah)
+/// Jarak pulau dari tepi atas layar (piksel logis): 0 = menempel ke tepi atas, seperti notch.
+const ISLAND_TOP: f64 = 0.0;
+
+/// Samakan ukuran WebView2 dengan area klien jendela. wry hanya mengubah ukuran WebView2 saat WM_SIZE; kalau
+/// bingkai jendela baru saja diganti (set_decorations) ukuran area klien yang terbaca bisa masih ukuran lama,
+/// sehingga WebView2 tertinggal kecil/putih sementara jendela transparan sudah besar.
+fn resync(webview: &wry::WebView, window: &Window) {
+    let s = window.inner_size();
+    if s.width == 0 || s.height == 0 {
+        return;
+    }
+    let _ = webview.set_bounds(wry::Rect {
+        position: wry::dpi::Position::Physical(wry::dpi::PhysicalPosition::new(0, 0)),
+        size: wry::dpi::Size::Physical(wry::dpi::PhysicalSize::new(s.width, s.height)),
+    });
+}
 
 #[cfg(windows)]
 fn skip_taskbar(w: &Window, skip: bool) {
@@ -70,6 +86,7 @@ fn set_webview_data_dir() {
 pub fn run(url: String, port: u16, on_close: impl Fn() + 'static) -> ! {
     let event_loop = EventLoopBuilder::<Cmd>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+    let resync_proxy = event_loop.create_proxy();
     let window = WindowBuilder::new()
         .with_title("NeVa Agents")
         // Transparan agar pulau Standby bisa berujung bulat; halaman normal tetap menggambar latar penuh.
@@ -82,7 +99,7 @@ pub fn run(url: String, port: u16, on_close: impl Fn() + 'static) -> ! {
     let prefix = format!("http://127.0.0.1:{port}");
     set_webview_data_dir();
 
-    let _webview = WebViewBuilder::new(&window)
+    let webview = WebViewBuilder::new(&window)
         .with_transparent(true)
         .with_url(&url)
         .with_ipc_handler(move |req: wry::http::Request<String>| {
@@ -142,6 +159,8 @@ pub fn run(url: String, port: u16, on_close: impl Fn() + 'static) -> ! {
                 window.set_always_on_top(true);
                 island_place(&window, ISLAND_W, ISLAND_H);
             }
+            Event::WindowEvent { event: WindowEvent::Resized(_), .. } => resync(&webview, &window),
+            Event::UserEvent(Cmd::Resync) => resync(&webview, &window),
             Event::UserEvent(Cmd::Standby(false)) if island => {
                 island = false;
                 window.set_always_on_top(false);
@@ -150,12 +169,23 @@ pub fn run(url: String, port: u16, on_close: impl Fn() + 'static) -> ! {
                 window.set_resizable(true);
                 window.set_min_inner_size(Some(LogicalSize::new(900.0, 600.0)));
                 if let Some((pos, size, maximized)) = saved.take() {
-                    window.set_inner_size(size);
-                    window.set_outer_position(pos);
                     if maximized {
+                        // Jangan set ukuran lagi: ukuran yang tersimpan = ukuran saat maksimal.
                         window.set_maximized(true);
+                    } else {
+                        window.set_inner_size(size);
+                        window.set_outer_position(pos);
                     }
                 }
+                resync(&webview, &window);
+                // Windows menerapkan bingkai/ukuran secara bertahap; sinkronkan ulang beberapa kali setelahnya.
+                let p = resync_proxy.clone();
+                std::thread::spawn(move || {
+                    for ms in [60u64, 200, 500, 1000] {
+                        std::thread::sleep(std::time::Duration::from_millis(ms));
+                        let _ = p.send_event(Cmd::Resync);
+                    }
+                });
                 window.set_focus();
             }
             Event::UserEvent(Cmd::Island { w, h }) if island => island_place(&window, w, h),

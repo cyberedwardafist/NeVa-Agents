@@ -26,6 +26,7 @@ mod runs;
 mod sandbox;
 mod skills;
 mod store;
+mod office;
 mod tools;
 mod error;
 mod fsbrowse;

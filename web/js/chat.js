@@ -5,7 +5,7 @@ import { S, on, emit, activeModel } from './store.js';
 import { renderMd } from './md.js';
 import { openAddModel } from './models.js';
 import { modePicker, dictationButton } from './modes.js';
-import { openTarget, closePanel } from './filepanel.js';
+import { openTarget, closePanel, setPanelHome } from './filepanel.js';
 import { extOf, fmtBytes } from './fputil.js';
 import { createSlash, renderPins, skillChips, skillPickCard } from './skillpick.js';
 import { approvalPanel } from './approval.js';
@@ -445,6 +445,7 @@ function addCall(refs, c) {
   updateGroup(refs);
 }
 
+setPanelHome(() => V?.chat?.cwd || S.state.settings.workspaces?.[0] || '');
 const openFile = (f) => { if (V?.shell) openTarget(V.shell, { path: f.path, name: f.name, dir: !!f.dir }); };
 const fileCard = (f) => h('div', { class: 'filecard', role: 'button', tabindex: 0, title: f.path, onclick: () => openFile(f), onkeydown: (e) => { if (e.key === 'Enter') openFile(f); } },
   !f.dir && IMG_RE.test(f.name || '') ? thumbOf(f.path, f.name) : icon(f.dir ? 'folder' : 'file'), h('span', { class: 'fn' }, f.name),

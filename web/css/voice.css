@@ -129,13 +129,19 @@ html.sb-collapsed .vo-top .vo-side{display:inline-flex}
 html.standby-native,html.standby-native body{background:transparent!important}
 html.standby-native body::before,html.standby-native body::after{display:none!important}
 html.standby-native body>*:not(.sbi){display:none!important}
-.sbi.nat{left:50%!important;top:8px!important;transform:translateX(-50%);border-radius:19px;background:#000;box-shadow:0 4px 14px rgba(0,0,0,.38);
+.sbi.nat{left:50%!important;top:0!important;transform:translateX(-50%);overflow:visible;border-radius:0 0 18px 18px;background:#000;box-shadow:0 4px 10px rgba(0,0,0,.35);
   transition:width .45s cubic-bezier(.3,1.25,.4,1),height .45s cubic-bezier(.3,1.25,.4,1),border-radius .4s,box-shadow .2s}
-.sbi.nat[data-sub=card]{border-radius:30px}
-.sbi.nat .sbi-pill{justify-content:space-between;padding:0 14px 0 11px;gap:8px;flex-direction:row}
-.sbi-lbl{flex:1;min-width:0;font:600 12.5px/1 var(--sans);color:#ECE9E1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left}
+.sbi.nat[data-sub=card]{border-radius:0 0 30px 30px}
+/* menempel ke tepi atas layar: isi dipotong di .sbi-clip, "telinga" melengkung di kiri-kanan atas menyatu dengan tepi layar */
+.sbi.nat .sbi-clip{position:absolute;inset:0;overflow:hidden;border-radius:inherit}
+.sbi.nat::before,.sbi.nat::after{content:"";position:absolute;top:0;width:14px;height:14px;pointer-events:none}
+.sbi.nat::before{left:-14px;background:radial-gradient(circle at 0 100%,transparent 13.5px,#000 14px)}
+.sbi.nat::after{right:-14px;background:radial-gradient(circle at 100% 100%,transparent 13.5px,#000 14px)}
+.sbi:not(.nat) .sbi-clip{display:contents}
+.sbi.nat .sbi-pill{justify-content:space-between;padding:0 16px 0 12px;gap:8px;flex-direction:row}
+.sbi-lbl{flex:1;min-width:0;font:600 12.5px/1 var(--sans);color:#ECE9E1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center}
 .sbi.nat[data-st=listen] .sbi-lbl,.sbi.nat[data-st=speak] .sbi-lbl{color:#9ED3C2}
-.sbi.nat.sharing{box-shadow:0 0 0 2px #E27B63,0 4px 14px rgba(0,0,0,.38)}
-.sbi.nat .sbi-card{padding:14px 16px}
+.sbi.nat.sharing{box-shadow:0 0 0 2px #E27B63,0 4px 10px rgba(0,0,0,.35)}
+.sbi.nat .sbi-card{padding:16px 18px 14px}
 @media (prefers-reduced-motion:reduce){.sbi.nat{transition:none}}
 .sbi:not(.nat) .sbi-lbl{display:none}

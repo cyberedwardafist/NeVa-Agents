@@ -123,6 +123,12 @@ pub fn definitions() -> Vec<ToolDef> {
             schema: json!({ "type": "object", "properties": { "path": { "type": "string" }, "content": { "type": "string" } }, "required": ["path", "content"] }),
         },
         ToolDef {
+            name: "create_office",
+            risk: "write",
+            description: "Buat berkas Word, Excel, atau PowerPoint sesuai akhiran path. .docx: isi content (# judul, ## subjudul, - butir). .xlsx: isi sheets (teks berawalan = menjadi rumus). .pptx: isi slides. Setelah itu tampilkan dengan present_files.".into(),
+            schema: json!({ "type": "object", "properties": { "path": { "type": "string" }, "content": { "type": "string" }, "sheets": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" }, "rows": { "type": "array", "items": { "type": "array" } } } } }, "slides": { "type": "array", "items": { "type": "object", "properties": { "title": { "type": "string" }, "bullets": { "type": "array", "items": { "type": "string" } } } } } }, "required": ["path"] }),
+        },
+        ToolDef {
             name: "edit_file",
             risk: "write",
             description: "Ganti teks persis di berkas. old_string harus unik kecuali replace_all=true.".into(),
@@ -175,6 +181,7 @@ pub fn specs(defs: &[ToolDef]) -> Value {
 pub fn describe(name: &str, a: &Value) -> Option<String> {
     match name {
         "write_file" => Some(format!("Tulis {} ({} karakter)", a["path"].as_str().unwrap_or(""), a["content"].as_str().map(|c| c.chars().count()).unwrap_or(0))),
+        "create_office" => Some(format!("Buat {}", a["path"].as_str().unwrap_or(""))),
         "edit_file" => Some(format!("Ubah {}", a["path"].as_str().unwrap_or(""))),
         "run_command" => a["command"].as_str().map(String::from),
         "suggest_skills" => Some(format!("Saran skill: {}", a["names"].as_array().map(|n| n.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default())),
@@ -197,7 +204,7 @@ pub fn resolve_in(cwd: &Path, p: &str) -> PathBuf {
 /// Path yang disentuh sebuah tool (untuk pemeriksaan izin).
 pub fn paths(name: &str, a: &Value, cwd: &Path) -> Vec<PathBuf> {
     match name {
-        "read_file" | "write_file" | "edit_file" => vec![resolve_in(cwd, a["path"].as_str().unwrap_or(""))],
+        "read_file" | "write_file" | "edit_file" | "create_office" => vec![resolve_in(cwd, a["path"].as_str().unwrap_or(""))],
         "list_dir" | "search_files" => vec![resolve_in(cwd, a["path"].as_str().unwrap_or("."))],
         _ => vec![],
     }
@@ -218,6 +225,7 @@ pub async fn run(name: &str, a: &Value, ctx: &mut ToolCtx) -> Result<ToolOut, St
         "read_file" => read_file(a, ctx).await,
         "write_file" => write_file(a, ctx).await,
         "edit_file" => edit_file(a, ctx).await,
+        "create_office" => create_office(a, ctx).await,
         "list_dir" => list_dir(a, ctx).await,
         "search_files" => search_files(a, ctx).await,
         "run_command" => run_command(a, ctx).await,
@@ -273,6 +281,16 @@ async fn write_file(a: &Value, ctx: &ToolCtx) -> Result<ToolOut, String> {
     }
     tokio::fs::write(&f, content).await.map_err(|e| format!("{}: {e}", f.display()))?;
     ok(format!("{} {} ({} karakter)", if existed { "Menimpa" } else { "Membuat" }, f.display(), content.chars().count()))
+}
+
+async fn create_office(a: &Value, ctx: &ToolCtx) -> Result<ToolOut, String> {
+    let f = resolve_in(&ctx.cwd, a["path"].as_str().unwrap_or(""));
+    let data = crate::office::build(&f.to_string_lossy(), a)?;
+    if let Some(p) = f.parent() {
+        tokio::fs::create_dir_all(p).await.map_err(|e| e.to_string())?;
+    }
+    tokio::fs::write(&f, &data).await.map_err(|e| format!("{}: {e}", f.display()))?;
+    ok(format!("Membuat {} ({} byte)", f.display(), data.len()))
 }
 
 async fn edit_file(a: &Value, ctx: &ToolCtx) -> Result<ToolOut, String> {

@@ -203,7 +203,7 @@ fn collect(vault: &Path, models_dir: Option<&Path>, chat: &Value) -> Links {
             };
             let res = c["result"]["text"].as_str().unwrap_or("");
             let now = chrono::Utc::now().to_rfc3339();
-            if matches!(name, "read_file" | "write_file" | "edit_file") && a["path"].as_str().is_some() {
+            if matches!(name, "read_file" | "write_file" | "edit_file" | "create_office") && a["path"].as_str().is_some() {
                 let abs = crate::home::resolve(cwd.join(a["path"].as_str().unwrap_or("")));
                 if inside_vault(vault, &abs) {
                     continue;

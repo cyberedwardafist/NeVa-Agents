@@ -1,10 +1,12 @@
 // Panel samping untuk melihat berkas hasil kerja: Office (docx/xlsx/pptx), zip, folder, gambar, PDF, teks.
 import { h, icon } from './util.js';
 import { renderMd } from './md.js';
-import { extOf, kindOf, buildTree, countFiles, colIndex, colName, normZipPath, parseCsv, fmtBytes } from './fputil.js';
+import { officeView } from './office.js';
+import { modelView, odfView, notebookView, hexView } from './viewers.js';
+import { extOf, kindOf, defaultView, buildTree, countFiles, normZipPath, parseCsv, fmtBytes } from './fputil.js';
 
 const TEXT_CAP = 300000;
-let P = null; // { host, el, head, body, cur, stack, tok }
+let P = null; // { host, el, bar, head, body, tabs, tab, cur, stack, tok }
 
 const fsUrl = (path, extra = '') => `/api/download?path=${encodeURIComponent(path)}${extra}`;
 const zipUrl = (zip, entry, cap = 5000000) => `/api/preview/zipentry?path=${encodeURIComponent(zip)}&entry=${encodeURIComponent(entry)}&cap=${cap}`;
@@ -30,60 +32,183 @@ const attr = (el, local) => Array.from(el.attributes).find((a) => a.localName ==
 const all = (el, ln) => Array.from(el.getElementsByTagNameNS('*', ln));
 const kidsOf = (el, ln) => Array.from(el.children).filter((c) => c.localName === ln);
 
-export function closePanel() {
-  if (!P) return;
-  P.el.remove(); P.host.classList.remove('has-panel', 'wide'); P = null;
+const FPW_KEY = 'neva.fp.w';
+const rootEl = document.documentElement;
+
+/** Lebar panel dipakai CSS (--fp-w) agar tombol tema/pet ikut bergeser ke kiri seperti ikon sampah, tidak menutupi tombol panel. */
+function syncVar() {
+  if (!P) { rootEl.classList.remove('fp-open'); rootEl.style.removeProperty('--fp-w'); return; }
+  const solo = P.host.classList.contains('wide') || matchMedia('(max-width:900px)').matches; // panel menutupi seluruh area
+  rootEl.classList.add('fp-open');
+  rootEl.style.setProperty('--fp-w', solo ? '0px' : `${P.el.offsetWidth}px`);
 }
 
-/** t: { path, name, dir? }. Membuka (atau mengganti isi) panel di dalam elemen host. */
+export function closePanel() {
+  if (!P) return;
+  P.ro?.disconnect();
+  P.el.remove(); P.host.classList.remove('has-panel', 'wide'); P = null;
+  rootEl.classList.remove('fp-resizing');
+  syncVar();
+}
+
+/** Pegangan di tepi kiri panel: seret untuk melebarkan/menyempitkan, klik dua kali = ukuran awal, panah kiri/kanan = geser 24 px. */
+function addGrip(el, host) {
+  const MIN = 300, CHAT_MIN = 320;
+  const maxW = () => Math.max(MIN, host.clientWidth - CHAT_MIN);
+  const setW = (w) => el.style.setProperty('--fpw', `${Math.round(Math.min(maxW(), Math.max(MIN, w)))}px`);
+  const save = () => { try { localStorage.setItem(FPW_KEY, String(el.offsetWidth)); } catch { /* abaikan */ } };
+  const grip = h('div', { class: 'fp-grip', role: 'separator', 'aria-orientation': 'vertical', tabindex: '0', title: 'Seret untuk melebarkan / menyempitkan · klik dua kali: ukuran awal' });
+  let drag = false;
+  grip.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || host.classList.contains('wide')) return;
+    drag = true; grip.setPointerCapture(e.pointerId); rootEl.classList.add('fp-resizing'); e.preventDefault();
+  });
+  grip.addEventListener('pointermove', (e) => { if (drag) setW(host.getBoundingClientRect().right - e.clientX); });
+  const end = () => { if (!drag) return; drag = false; rootEl.classList.remove('fp-resizing'); save(); };
+  grip.addEventListener('pointerup', end); grip.addEventListener('pointercancel', end);
+  grip.addEventListener('dblclick', () => { el.style.removeProperty('--fpw'); try { localStorage.removeItem(FPW_KEY); } catch { /* abaikan */ } });
+  grip.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault(); setW(el.offsetWidth + (e.key === 'ArrowLeft' ? 24 : -24)); save();
+  });
+  el.append(grip);
+  let w = 0; try { w = parseInt(localStorage.getItem(FPW_KEY) || '', 10); } catch { /* abaikan */ }
+  if (w > 0) setW(w);
+}
+
+// ---------------------------------------------------------------- tab
+const MAX_TABS = 8;
+const keyOf = (t) => (t.zip ? `z:${t.zip}|${t.entry}` : `p:${t.path}`);
+let HOME = null; // () => folder kerja percakapan; dipakai tombol "+"
+export function setPanelHome(fn) { HOME = fn; }
+
+/** t: { path, name, dir? }. Membuka berkas di tab (tab baru, atau tab yang sudah ada dimuat ulang dari disk). */
 export function openTarget(host, t) {
   if (!host) return;
   if (!P || P.host !== host) { closePanel(); build(host); }
-  P.stack = []; P.tok = (P.tok || 0) + 1;
-  render(t);
+  addTab(t);
+}
+
+function addTab(t) {
+  const key = keyOf(t);
+  let tab = P.tabs.find((x) => x.key === key);
+  if (tab) { tab.cache.clear(); tab.view = null; tab.stack.length = 0; tab.cur = tab.root; }
+  else {
+    if (P.tabs.length >= MAX_TABS) { const old = P.tabs.find((x) => x !== P.tab); if (old) P.tabs.splice(P.tabs.indexOf(old), 1); }
+    tab = { key, root: t, cur: t, stack: [], view: null, cache: new Map() };
+    P.tabs.push(tab);
+  }
+  activate(tab);
+}
+
+function activate(tab) {
+  P.tab = tab; P.stack = tab.stack; P.tok++;
+  render(tab.cur);
+}
+
+function dropTab(tab) {
+  const i = P.tabs.indexOf(tab);
+  if (i < 0) return;
+  P.tabs.splice(i, 1);
+  if (!P.tabs.length) return closePanel();
+  if (P.tab === tab) activate(P.tabs[Math.min(i, P.tabs.length - 1)]); else renderBar();
+}
+
+function openHome() {
+  const dir = HOME && HOME();
+  if (!dir) return;
+  addTab({ path: dir, name: dir.split(/[\\/]/).filter(Boolean).pop() || dir, dir: true });
 }
 
 function build(host) {
+  const bar = h('div', { class: 'fp-bar' });
   const head = h('div', { class: 'fp-head' });
   const body = h('div', { class: 'fp-body' });
-  const el = h('aside', { class: 'fpanel' }, head, body);
+  const el = h('aside', { class: 'fpanel' }, bar, head, body);
   host.append(el); host.classList.add('has-panel');
-  P = { host, el, head, body, cur: null, stack: [], tok: 0 };
+  P = { host, el, bar, head, body, cur: null, stack: [], tok: 0, ro: null, tabs: [], tab: null };
+  addGrip(el, host);
+  P.ro = new ResizeObserver(syncVar); P.ro.observe(el);
+  syncVar();
+}
+
+/** Baris tab: [tab berkas ...] [+] ........ [perbesar] [tutup panel] */
+function renderBar() {
+  const tabs = P.tabs.map((tab) => {
+    const on = tab === P.tab, cur = tab.cur;
+    return h('div', { class: `fp-tb${on ? ' on' : ''}`, role: 'tab', 'aria-selected': String(on), title: cur.name },
+      h('button', { class: 'fp-tb-main', type: 'button', onclick: () => { if (tab !== P.tab) activate(tab); } }, icon(cur.dir ? 'folder' : 'file'), h('span', {}, cur.name)),
+      h('button', { class: 'fp-tb-x', type: 'button', title: 'Tutup tab', 'aria-label': `Tutup ${cur.name}`, onclick: (e) => { e.stopPropagation(); dropTab(tab); } }, icon('x')));
+  });
+  const plus = HOME && HOME() ? h('button', { class: 'ic-btn fp-plus', type: 'button', title: 'Buka folder kerja di tab baru', 'aria-label': 'Tab baru', onclick: openHome }, icon('plus')) : null;
+  P.bar.replaceChildren(
+    h('div', { class: 'fp-tbs', role: 'tablist' }, ...tabs), plus, h('span', { class: 'sp' }),
+    h('button', { class: 'ic-btn', title: 'Perbesar / kecilkan', onclick: () => { P.host.classList.toggle('wide'); syncVar(); } }, icon('expand')),
+    h('button', { class: 'ic-btn', title: 'Tutup panel', onclick: closePanel }, icon('x')));
+  P.bar.querySelector('.fp-tb.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
 function setHead(t, sub) {
-  const back = P.stack.length ? h('button', { class: 'ic-btn', title: 'Kembali', onclick: () => { const prev = P.stack.pop(); P.tok++; render(prev); } }, icon('back')) : null;
+  const back = P.stack.length ? h('button', { class: 'ic-btn', title: 'Kembali', onclick: () => { const prev = P.stack.pop(); P.tab.view = null; P.tok++; render(prev); } }, icon('back')) : null;
   const dl = t.path && !t.dir ? h('a', { class: 'ic-btn', href: fsUrl(t.path), download: t.name, title: 'Unduh' }, icon('download')) : null;
+  const reload = h('button', { class: 'ic-btn', title: 'Muat ulang', onclick: () => { P.tab.cache.clear(); P.tok++; render(P.cur); } }, icon('refresh'));
   const ext = extOf(t.name).toUpperCase();
+  const def = t.dir ? null : defaultView(t.name);
+  const view = def ? (P.tab.view || def) : null;
+  const seg = def ? h('div', { class: 'fp-seg', role: 'tablist', 'aria-label': 'Tampilan berkas' },
+    ...[['hasil', 'Hasil'], ['kode', 'Kode']].map(([id, label]) => h('button', { type: 'button', role: 'tab', class: view === id ? 'on' : '', 'aria-selected': String(view === id), onclick: () => { if (view !== id) { P.tab.view = id; P.tok++; render(P.cur); } } }, label))) : null;
   P.head.replaceChildren(...[
     back,
     h('div', { class: 't' }, h('span', {}, t.name), h('span', { class: 'faint' }, ` · ${sub || (t.dir ? 'Folder' : ext || 'Berkas')}`)),
-    dl,
-    h('button', { class: 'ic-btn', title: 'Perbesar / kecilkan', onclick: () => P.host.classList.toggle('wide') }, icon('expand')),
-    h('button', { class: 'ic-btn', title: 'Tutup', onclick: closePanel }, icon('x'))].filter(Boolean));
+    seg, reload, dl].filter(Boolean));
 }
 
 const note = (txt) => h('div', { class: 'fp-note' }, txt);
 
+/** Teks berkas, disimpan per tab agar pindah Hasil/Kode/tab tidak mengunduh ulang. */
+function getText(t, cap = TEXT_CAP) {
+  const c = P.tab.cache, k = `${keyOf(t)}|${cap}`;
+  if (!c.has(k)) c.set(k, fetchText(t, cap).catch((e) => { c.delete(k); throw e; }));
+  return c.get(k);
+}
+
 function render(t) {
-  P.cur = t;
+  P.cur = t; P.tab.cur = t;
   const tok = P.tok;
   const kind = t.dir ? 'dir' : kindOf(t.name);
+  const def = t.dir ? null : defaultView(t.name);
+  const view = def ? (P.tab.view || def) : null;
+  renderBar();
   setHead(t);
+  P.body.classList.toggle('live', view === 'hasil' && /^html?$/.test(extOf(t.name)));
   P.body.replaceChildren(note('Memuat…'));
   const done = (node) => { if (P && P.tok === tok) P.body.replaceChildren(node); };
   const fail = (e) => done(h('div', { class: 'fp-note' }, `Tidak bisa menampilkan: ${e.message || e}`));
   const inZip = !!t.zip;
   const run = async () => {
     if (kind === 'dir' || (kind === 'zip' && !inZip)) return renderList(t, kind, done);
-    if (!inZip && (kind === 'docx' || kind === 'xlsx' || kind === 'pptx')) return renderOffice(t, kind, done, () => P && P.tok === tok);
+    if (!inZip && (kind === 'docx' || kind === 'xlsx' || kind === 'pptx')) return done(await officeView(t.path, kind));
+    if (def) return renderDual(t, view, done);
+    if (kind === 'model') {
+      const sibling = (uri) => (t.zip ? zipUrl(t.zip, normZipPath(t.entry.split('/').slice(0, -1).join('/') || '.', uri), 8000000) : fsUrl(`${t.path.replace(/[^\\/]*$/, '')}${uri}`));
+      return done(await modelView(t, t.zip ? zipUrl(t.zip, t.entry, 8000000) : srcUrl(t), sibling));
+    }
+    if (kind === 'odf' && !inZip) {
+      const r = await fetch(zipUrl(t.path, 'content.xml', 8000000));
+      if (!r.ok) throw new Error(await errMsg(r));
+      return done(await odfView(await r.text()));
+    }
+    if (kind === 'notebook') {
+      const { text, truncated } = await getText(t, 5000000);
+      return done(truncated ? renderText(t, 'text', text, true) : notebookView(text, codeNode));
+    }
     if (kind === 'image') return done(h('img', { class: 'fp-img', src: srcUrl(t), alt: t.name }));
     if (kind === 'audio') return done(h('audio', { controls: true, src: srcUrl(t), style: { width: '100%' } }));
     if (kind === 'video') return done(h('video', { controls: true, src: srcUrl(t), class: 'fp-img' }));
     if (kind === 'pdf' && !inZip) return done(h('iframe', { class: 'fp-frame', src: fsUrl(t.path, '&inline=1') }));
-    if (kind === 'pdf' || kind === 'docx' || kind === 'xlsx' || kind === 'pptx' || kind === 'zip') return done(noPreview(t));
-    const { text, truncated, bin } = await fetchText(t, kind === 'other' ? 40000 : TEXT_CAP);
-    if (kind === 'other' && bin) return done(noPreview(t));
+    if (kind === 'pdf' || kind === 'docx' || kind === 'xlsx' || kind === 'pptx' || kind === 'zip' || kind === 'odf') return done(noPreview(t));
+    const { text, truncated, bin } = await getText(t, kind === 'other' ? 40000 : TEXT_CAP);
+    if (kind === 'other' && bin) return done(await hexView(srcUrl(t)));
     done(renderText(t, kind, text, truncated));
   };
   run().catch(fail);
@@ -91,6 +216,39 @@ function render(t) {
 
 const noPreview = (t) => h('div', { class: 'fp-note' }, 'Tidak ada pratinjau untuk jenis berkas ini.',
   t.path ? h('div', { style: { marginTop: '10px' } }, h('a', { class: 'btn', href: fsUrl(t.path), download: t.name }, icon('download'), 'Unduh')) : null);
+
+// Bahasa highlight.js untuk ekstensi yang namanya berbeda.
+const HL = { html: 'xml', htm: 'xml', svg: 'xml', vue: 'xml', svelte: 'xml', md: 'markdown', mjs: 'javascript', cjs: 'javascript', js: 'javascript', jsx: 'javascript', ts: 'typescript', tsx: 'typescript', py: 'python', rs: 'rust', sh: 'bash', yml: 'yaml', ps1: 'powershell', bat: 'dos', rb: 'ruby', h: 'c', env: 'ini', cfg: 'ini', toml: 'ini', gitignore: 'plaintext' };
+
+/** Kode dengan warna sintaks (bila highlight.js tersedia dan berkasnya tidak terlalu besar). */
+function codeNode(text, ext) {
+  const pre = h('pre', { class: 'fp-text fp-code' });
+  const code = document.createElement('code');
+  let html = null;
+  try {
+    const hl = window.NV?.hljs, lang = HL[ext] || ext;
+    if (hl && text.length <= 150000 && hl.getLanguage(lang)) html = hl.highlight(text, { language: lang, ignoreIllegals: true }).value;
+  } catch { html = null; }
+  if (html != null) code.innerHTML = html; else code.textContent = text;
+  pre.append(code);
+  return pre;
+}
+
+/** Berkas dengan dua tampilan: Hasil (render) dan Kode. */
+async function renderDual(t, view, done) {
+  const ext = extOf(t.name);
+  const { text, truncated } = await getText(t, TEXT_CAP);
+  const trunc = truncated ? note(`Hanya ${fmtBytes(TEXT_CAP)} pertama yang ditampilkan. Unduh untuk isi lengkap.`) : null;
+  if (view === 'kode' || (truncated && /^html?$/.test(ext))) return done(h('div', {}, codeNode(text, ext), trunc));
+  if (/^html?$/.test(ext)) {
+    // Tanpa allow-same-origin: halaman buatan agen berjalan terisolasi dan tidak bisa menyentuh API/penyimpanan NeVa.
+    const frame = h('iframe', { class: 'fp-frame', sandbox: 'allow-scripts allow-forms allow-modals allow-popups', referrerpolicy: 'no-referrer', title: t.name });
+    frame.srcdoc = text;
+    return done(frame);
+  }
+  if (ext === 'svg') return done(h('img', { class: 'fp-img', src: srcUrl(t), alt: t.name }));
+  return done(renderText(t, kindOf(t.name), text, truncated));
+}
 
 function renderText(t, kind, text, truncated) {
   const wrap = h('div');
@@ -101,7 +259,7 @@ function renderText(t, kind, text, truncated) {
   } else {
     let out = text;
     if (kind === 'json' && !truncated) { try { out = JSON.stringify(JSON.parse(text), null, 2); } catch { /* tampilkan apa adanya */ } }
-    wrap.append(h('pre', { class: 'fp-text' }, out));
+    wrap.append(codeNode(out, extOf(t.name)));
   }
   if (truncated) wrap.append(note(`Hanya ${fmtBytes(TEXT_CAP)} pertama yang ditampilkan. Unduh untuk isi lengkap.`));
   return wrap;
@@ -118,120 +276,16 @@ async function renderList(t, kind, done) {
   const total = countFiles(tree);
   const sizeSum = (data.entries || []).reduce((n, e) => n + (e.dir ? 0 : e.size || 0), 0);
   setHead(t, kind === 'zip' ? `ZIP · ${total} berkas` : `Folder · ${total} berkas`);
-  const pick = (k) => {
+  const pick = (k, ev) => {
     const next = kind === 'zip' ? { zip: t.path, entry: k.path, name: k.name } : { path: `${t.path}/${k.path}`, name: k.name };
-    P.stack.push(t); P.tok++; render(next);
+    if (ev && (ev.ctrlKey || ev.metaKey)) return addTab(next); // Ctrl/Cmd + klik = buka di tab baru
+    P.stack.push(t); P.tab.view = null; P.tok++; render(next);
   };
   const open = total <= 40;
   const ul = (node, depth) => h('ul', { class: 'ftree' }, ...node.kids.map((k) => (k.dir
     ? h('li', {}, h('details', { open: open || depth < 1 }, h('summary', {}, icon('folder'), h('span', { class: 'fn' }, k.name), h('span', { class: 'faint small' }, `${countFiles(k)}`)), ul(k, depth + 1)))
-    : h('li', {}, h('button', { class: 'frow', onclick: () => pick(k), title: k.path }, icon('file'), h('span', { class: 'fn' }, k.name), h('span', { class: 'faint small' }, fmtBytes(k.size)))))));
+    : h('li', {}, h('button', { class: 'frow', onclick: (e) => pick(k, e), title: `${k.path} · Ctrl+klik: tab baru` }, icon('file'), h('span', { class: 'fn' }, k.name), h('span', { class: 'faint small' }, fmtBytes(k.size)))))));
   done(h('div', {}, h('div', { class: 'fp-note' }, `${total} berkas · ${fmtBytes(sizeSum)}${kind === 'dir' ? ' · node_modules, .git, target disembunyikan' : ''}`),
     total ? ul(tree, 0) : note('Kosong.'), data.truncated ? note('Daftar dipotong karena terlalu banyak entri.') : null));
-}
-
-// ---------------------------------------------------------------- Office (pratinjau teks)
-
-async function renderOffice(t, kind, done, alive) {
-  const info = note('Pratinjau teks: tata letak, gambar, dan grafik tidak ditampilkan. Unduh untuk membuka penuh.');
-  let node;
-  if (kind === 'docx') node = await docxView(t.path);
-  else if (kind === 'xlsx') node = await xlsxView(t.path, alive);
-  else node = await pptxView(t.path);
-  done(h('div', {}, info, node));
-}
-
-const runText = (p) => {
-  let s = '';
-  const walk = (n) => { for (const c of n.childNodes) { if (c.nodeType !== 1) continue; if (c.localName === 't') s += c.textContent; else if (c.localName === 'tab') s += '\t'; else if (c.localName === 'br') s += '\n'; else walk(c); } };
-  walk(p);
-  return s;
-};
-
-async function docxView(path) {
-  const doc = await fetchXml(path, 'word/document.xml');
-  if (!doc) throw new Error('Bukan berkas Word yang valid.');
-  const body = all(doc, 'body')[0];
-  const out = h('div', { class: 'fp-doc' });
-  let budget = 4000;
-  const para = (p) => {
-    const text = runText(p);
-    if (!text.trim()) return null;
-    const style = attr(all(p, 'pStyle')[0] || p, 'val') || '';
-    const m = /^(?:Heading|heading|Judul)\s?(\d)/.exec(style);
-    if (/^Title$|^Judul$/i.test(style)) return h('h2', {}, text);
-    if (m) return h(Number(m[1]) <= 1 ? 'h3' : 'h4', {}, text);
-    return h('p', {}, all(p, 'numPr').length ? `• ${text}` : text);
-  };
-  for (const n of Array.from(body ? body.children : [])) {
-    if (budget-- <= 0) { out.append(note('Dokumen dipotong karena panjang.')); break; }
-    if (n.localName === 'p') { const e = para(n); if (e) out.append(e); }
-    else if (n.localName === 'tbl') {
-      out.append(h('div', { class: 'fp-scroll' }, h('table', { class: 'fp-table' }, h('tbody', {}, ...kidsOf(n, 'tr').map((tr) => h('tr', {}, ...kidsOf(tr, 'tc').map((tc) => h('td', {}, kidsOf(tc, 'p').map(runText).filter(Boolean).join('\n')))))))));
-    }
-  }
-  if (!out.children.length) out.append(note('Dokumen kosong.'));
-  return out;
-}
-
-async function xlsxView(path, alive) {
-  const [wb, rels, sst] = await Promise.all([fetchXml(path, 'xl/workbook.xml'), fetchXml(path, 'xl/_rels/workbook.xml.rels'), fetchXml(path, 'xl/sharedStrings.xml')]);
-  if (!wb) throw new Error('Bukan berkas Excel yang valid.');
-  const shared = sst ? all(sst, 'si').map((si) => all(si, 't').map((x) => x.textContent).join('')) : [];
-  const relMap = new Map(rels ? all(rels, 'Relationship').map((r) => [r.getAttribute('Id'), r.getAttribute('Target')]) : []);
-  const sheets = all(wb, 'sheet').map((s, i) => ({ name: s.getAttribute('name') || `Sheet${i + 1}`, target: normZipPath('xl', relMap.get(attr(s, 'id')) || `worksheets/sheet${i + 1}.xml`) }));
-  if (!sheets.length) throw new Error('Tidak ada lembar kerja.');
-  const view = h('div');
-  const tabs = h('div', { class: 'fp-tabs' });
-  const show = async (i) => {
-    tabs.querySelectorAll('button').forEach((b, j) => b.classList.toggle('on', j === i));
-    view.replaceChildren(note('Memuat lembar…'));
-    const sx = await fetchXml(path, sheets[i].target);
-    if (!alive()) return;
-    if (!sx) { view.replaceChildren(note('Lembar tidak bisa dibaca.')); return; }
-    const rows = []; let maxC = 0;
-    for (const row of all(sx, 'row').slice(0, 300)) {
-      const cells = [];
-      for (const c of kidsOf(row, 'c')) {
-        const ci = colIndex(c.getAttribute('r'));
-        if (ci >= 40) continue;
-        const ty = c.getAttribute('t');
-        const v = kidsOf(c, 'v')[0];
-        let val;
-        if (ty === 's') val = shared[Number(v?.textContent)] ?? '';
-        else if (ty === 'inlineStr') val = all(c, 't').map((x) => x.textContent).join('');
-        else if (ty === 'b') val = v?.textContent === '1' ? 'TRUE' : 'FALSE';
-        else val = v?.textContent ?? '';
-        cells[ci] = val; maxC = Math.max(maxC, ci + 1);
-      }
-      rows.push({ rn: Number(row.getAttribute('r')) || rows.length + 1, cells });
-    }
-    if (!rows.length) { view.replaceChildren(note('Lembar kosong.')); return; }
-    const head = h('tr', {}, h('th', {}, ''), ...Array.from({ length: maxC }, (_, c) => h('th', {}, colName(c))));
-    const body = rows.map((r) => h('tr', {}, h('th', {}, r.rn), ...Array.from({ length: maxC }, (_, c) => h('td', {}, r.cells[c] ?? ''))));
-    view.replaceChildren(h('div', { class: 'fp-scroll' }, h('table', { class: 'fp-table' }, h('tbody', {}, head, ...body))),
-      ...(rows.length >= 300 ? [note('Hanya 300 baris pertama yang ditampilkan.')] : []),
-      note('Angka dan tanggal tampil sebagai nilai mentah (tanggal berupa nomor seri).'));
-  };
-  sheets.forEach((s, i) => tabs.append(h('button', { class: 'fp-tab', onclick: () => show(i).catch((e) => view.replaceChildren(note(e.message))) }, s.name)));
-  await show(0);
-  return h('div', {}, sheets.length > 1 ? tabs : null, view);
-}
-
-async function pptxView(path) {
-  const r = await fetch(listUrl(path));
-  if (!r.ok) throw new Error(await errMsg(r));
-  const num = (n) => Number(/slide(\d+)\.xml$/.exec(n)[1]);
-  const names = (await r.json()).entries.map((e) => e.name).filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n)).sort((a, b) => num(a) - num(b)).slice(0, 80);
-  if (!names.length) throw new Error('Tidak ada slide.');
-  const docs = await Promise.all(names.map((n) => fetchXml(path, n)));
-  const out = h('div', { class: 'fp-slides' });
-  docs.forEach((d, i) => {
-    const lines = d ? all(d, 'p').map((p) => all(p, 't').map((x) => x.textContent).join('')).filter((s) => s.trim()) : [];
-    out.append(h('div', { class: 'fp-slide' }, h('div', { class: 'faint small' }, `Slide ${i + 1}`),
-      lines.length ? h('div', { class: 'st' }, lines[0]) : h('div', { class: 'faint' }, '(tanpa teks)'),
-      ...lines.slice(1).map((l) => h('p', {}, l))));
-  });
-  return out;
 }
 
