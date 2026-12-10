@@ -17,7 +17,7 @@ export function kindOf(name) {
   if (/^(xlsm|xltx|xltm)$/.test(e)) return 'xlsx';
   if (/^(pptm|ppsx|ppsm|potx)$/.test(e)) return 'pptx';
   if (e === 'docx' || e === 'xlsx' || e === 'pptx' || e === 'zip' || e === 'pdf') return e;
-  if (/^(stl|obj|off|ply|glb|gltf)$/.test(e)) return 'model';
+  if (/^(stl|obj|off|ply|glb|gltf|3mf)$/.test(e)) return 'model';
   if (/^(odt|ods|odp)$/.test(e)) return 'odf';
   if (e === 'ipynb') return 'notebook';
   if (IMG.has(e)) return 'image';

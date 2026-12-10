@@ -755,7 +755,7 @@ async fn preview_zipentry(State(st): State<AppState>, Query(q): Query<HashMap<St
         return json_error(StatusCode::FORBIDDEN, "Di luar folder kerja yang diizinkan.");
     }
     let entry = q.get("entry").cloned().unwrap_or_default();
-    let cap: usize = q.get("cap").and_then(|c| c.parse().ok()).unwrap_or(400_000).min(8_000_000);
+    let cap: usize = q.get("cap").and_then(|c| c.parse().ok()).unwrap_or(400_000).min(64_000_000);
     match tokio::task::spawn_blocking(move || read_zip_entry(&p, &entry, cap)).await {
         Ok(Ok((bytes, mime))) => {
             let mut res = Response::new(Body::from(bytes));

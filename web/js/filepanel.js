@@ -191,7 +191,7 @@ function render(t) {
     if (def) return renderDual(t, view, done);
     if (kind === 'model') {
       const sibling = (uri) => (t.zip ? zipUrl(t.zip, normZipPath(t.entry.split('/').slice(0, -1).join('/') || '.', uri), 8000000) : fsUrl(`${t.path.replace(/[^\\/]*$/, '')}${uri}`));
-      return done(await modelView(t, t.zip ? zipUrl(t.zip, t.entry, 8000000) : srcUrl(t), sibling));
+      return done(await modelView(t, t.zip ? zipUrl(t.zip, t.entry, 64000000) : srcUrl(t), sibling));
     }
     if (kind === 'odf' && !inZip) {
       const r = await fetch(zipUrl(t.path, 'content.xml', 8000000));
