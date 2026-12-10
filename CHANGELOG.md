@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.7
+- **Standby = Dynamic Island ala Mac.** Saat mode Standby dinyalakan di jendela NeVa, aplikasi "tertutup": jendela utama berubah jadi pil hitam kecil di tengah-atas layar, **tanpa bingkai, tanpa tombol di taskbar, selalu di atas** jendela lain. Pil menampilkan status (NeVa / Mendengarkan / Berpikir… / Berbicara / Layar dibagikan) dan equalizer kecil. Klik pil → mengembang dengan animasi pegas jadi kartu (gelombang suara, keterangan, tombol Bicara dan Layar); terbuka otomatis saat mendengarkan atau saat ada permintaan izin, lalu menutup sendiri 6 detik setelah selesai. Tahan ±0,6 dtk = bagikan layar (seperti sebelumnya). Tombol "Buka chat penuh" / ✕ mengembalikan jendela persis seperti semula (posisi, ukuran, maksimal, bingkai, taskbar).
+  - Teknis: jendela dibuat transparan; halaman mengirim perintah lewat `window.ipc` (`standby`, `island`) ke `src/window.rs` (tao `set_decorations`, `set_always_on_top`, `set_skip_taskbar` khusus Windows, `set_outer_position`). Di peramban biasa (mode `--open`) pulau tetap melayang di dalam halaman seperti dulu.
+  - Catatan jujur: bagian Rust ini belum dikompilasi/dijalankan di Windows asli.
+- **Pet bisa lebih dari satu (maks 6)** dan **saling berinteraksi**: kartu di tab Pet kini saklar (klik = keluarkan / simpan), penghitung "Aktif: n/6". Interaksi (bisa dimatikan lewat "Saling berinteraksi"): saling **menyapa** (bila berpapasan atau setelah diseret ke dekat pet lain), **berkunjung** (satu mendatangi yang lain lalu bertukar sapaan), **main bareng** (bertemu di tengah, lompat bersama), dan **kejar-kejaran** (yang dikejar kabur, terpojok pun ganti arah; berakhir "Kena!"). Semua pet ikut bekerja/menunggu/gagal/melambai sesuai status NeVa; gelembung status hanya di pet pertama. Pengaturan lama (satu pet) otomatis dipindahkan.
+- Berubah: `src/window.rs`, `web/js/modes.js`, `web/css/voice.css`, `web/js/pets.js`, `web/css/pets.css`.
+
 ## 2.2.6
 - **Panel tema latar kini punya dua tab: "Tema latar" dan "Pet"** (tombol palet di kanan atas; tab terakhir yang dipakai diingat, panah kiri/kanan berpindah tab).
 - **Pet**: teman kecil bergaya pixel-art yang melayang di layar. Enam pet bawaan: Reazmon Wolf, Code, Zero Two, Mecha Darkin, Shiny Demon Wolf, RX-78-2 Gundam. Kartu pilihan menampilkan animasi diamnya.

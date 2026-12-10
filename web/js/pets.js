@@ -1,12 +1,14 @@
-// Pet: karakter kecil bergaya pixel-art yang melayang di layar dan bereaksi pada status NeVa.
+// Pet: teman kecil bergaya pixel-art yang melayang di layar. Bisa dikeluarkan lebih dari satu (maks 6) dan mereka saling berinteraksi:
+// menyapa, berkunjung, bermain bersama, dan kejar-kejaran. Semuanya juga bereaksi pada status NeVa (bekerja / menunggu izin / gagal / selesai).
 // Format aset = atlas "Codex pet": 1536x1872 px, 8 kolom x 9 baris, bingkai 192x208 (web/assets/pets/<id>/spritesheet.webp).
 // Daftar pet ada di web/assets/pets/pets.json; menambah pet = taruh folder baru + satu entri di berkas itu.
 // Baris atlas: 0 diam, 1 lari kanan, 2 lari kiri, 3 melambai, 4 melompat, 5 gagal, 6 menunggu, 7 bekerja, 8 meninjau.
 import { h, icon } from './util.js';
 import { chatBus } from './chat.js';
 
-const KEY = 'neva.pet';
-const FW = 192, FH = 208, COLS = 8, ROWS = 9;
+const KEY = 'neva.pet.v2';
+const KEY_OLD = 'neva.pet'; // versi 2.2.6: satu pet
+const FW = 192, FH = 208, COLS = 8, ROWS = 9, MAX = 6;
 const ST = {
   idle: { row: 0, n: 6, fps: 5 },
   right: { row: 1, n: 8, fps: 12 },
@@ -19,219 +21,332 @@ const ST = {
   review: { row: 8, n: 6, fps: 6 },
 };
 export const PET_SIZES = [['s', 'Kecil', 0.4], ['m', 'Sedang', 0.55], ['l', 'Besar', 0.75]];
-const DEF = { on: true, id: 'reazmon-wolf', size: 'm', wander: true, fx: 0.97, fy: 0.96 };
 const reduce = matchMedia('(prefers-reduced-motion: reduce)');
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const rand = (a, b) => a + Math.random() * (b - a);
+const pick = (a) => a[(Math.random() * a.length) | 0];
+const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = (Math.random() * (i + 1)) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
-let cfg = { ...DEF };
-try { cfg = { ...DEF, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch { /* abaikan */ }
+// ---------------------------------------------------------------- pengaturan
+let cfg = { on: true, size: 'm', wander: true, interact: true, list: [] };
+(function load() {
+  try {
+    const v = JSON.parse(localStorage.getItem(KEY) || 'null');
+    if (v && Array.isArray(v.list)) { cfg = { ...cfg, ...v }; return; }
+    const o = JSON.parse(localStorage.getItem(KEY_OLD) || 'null');
+    if (o && o.id) { cfg = { ...cfg, on: o.on !== false, size: o.size || 'm', wander: o.wander !== false, list: [{ uid: 1, id: o.id, fx: o.fx ?? 0.97, fy: o.fy ?? 0.96 }] }; return; }
+  } catch { /* abaikan */ }
+  cfg.list = [{ uid: 1, id: 'reazmon-wolf', fx: 0.97, fy: 0.96 }];
+})();
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch { /* abaikan */ } };
 
 export let PETS = [];
 const sizeK = () => (PET_SIZES.find((s) => s[0] === cfg.size) || PET_SIZES[1])[2];
-const petById = (id) => PETS.find((p) => p.id === id) || PETS[0];
-
-// ---------------------------------------------------------------- hewan di layar
-const sprite = h('div', { class: 'pet-sprite', role: 'img', 'aria-label': 'Pet NeVa', tabindex: '0' });
-const bubble = h('div', { class: 'pet-bubble', hidden: true });
-const box = h('div', { class: 'pet', hidden: true }, bubble, sprite);
-
-let base = 'idle';            // dari status NeVa: idle | work | waiting | failed | review
-let temp = null;              // aksi sesaat: { s, until, loops }
-let walk = null;              // { to, dir }
-let dragging = false;
-let frame = 0, acc = 0, lastKey = '', last = 0;
-let x = 0, y = 0;             // posisi kiri-atas (px)
-let baseTimer = 0, bubbleTimer = 0, wanderTimer = 0;
-
 const dims = () => { const k = sizeK(); return { w: Math.round(FW * k), hgt: Math.round(FH * k), k }; };
-function place() {
-  const { w, hgt } = dims();
-  x = clamp(cfg.fx, 0, 1) * Math.max(0, innerWidth - w);
-  y = clamp(cfg.fy, 0, 1) * Math.max(0, innerHeight - hgt);
-  box.style.transform = `translate(${x}px,${y}px)`;
-}
-function move(nx, ny) {
-  const { w, hgt } = dims();
-  x = clamp(nx, 0, Math.max(0, innerWidth - w)); y = clamp(ny, 0, Math.max(0, innerHeight - hgt));
-  box.style.transform = `translate(${x}px,${y}px)`;
-  box.classList.toggle('low', y < 90); // gelembung pindah ke bawah bila pet di tepi atas
-  cfg.fx = innerWidth - w > 0 ? x / (innerWidth - w) : 1;
-  cfg.fy = innerHeight - hgt > 0 ? y / (innerHeight - hgt) : 1;
-}
-function skin() {
-  const p = petById(cfg.id); if (!p) return;
-  const { w, hgt, k } = dims();
-  Object.assign(sprite.style, { width: `${w}px`, height: `${hgt}px`, backgroundImage: `url("${p.sheet}")`, backgroundSize: `${Math.round(COLS * FW * k)}px ${Math.round(ROWS * FH * k)}px` });
-  sprite.setAttribute('aria-label', `Pet NeVa: ${p.name}`);
-  lastKey = '';
+const petById = (id) => PETS.find((p) => p.id === id);
+const pets = new Map(); // uid -> Pet (urutan = urutan dikeluarkan; yang pertama jadi "pemimpin" gelembung status)
+let chatBase = 'idle';  // dari status NeVa: idle | work | waiting | failed
+let baseTimer = 0;
+
+// ---------------------------------------------------------------- satu pet
+class Pet {
+  constructor(rec) {
+    this.rec = rec;
+    this.base = 'idle'; this.temp = null; this.walk = null; this.drag = false; this.lock = false;
+    this.frame = 0; this.acc = 0; this.key = ''; this.x = 0; this.y = 0; this.dir = 'right';
+    this.sayText = ''; this.sayUntil = 0; this.sayTimer = 0;
+    this.wanderAt = performance.now() + rand(4000, 9000);
+    this.sprite = h('div', { class: 'pet-sprite', role: 'img', tabindex: '0' });
+    this.bubble = h('div', { class: 'pet-bubble', hidden: true });
+    this.el = h('div', { class: 'pet' }, this.bubble, this.sprite);
+    this.el.hidden = !cfg.on;
+    this.bind();
+    document.body.append(this.el);
+    this.skin(); this.place();
+  }
+  get meta() { return petById(this.rec.id) || PETS[0]; }
+  get lead() { return pets.values().next().value === this; }
+
+  skin() {
+    const m = this.meta; if (!m) return;
+    const { w, hgt, k } = dims();
+    Object.assign(this.sprite.style, { width: `${w}px`, height: `${hgt}px`, backgroundImage: `url("${m.sheet}")`, backgroundSize: `${Math.round(COLS * FW * k)}px ${Math.round(ROWS * FH * k)}px` });
+    this.sprite.setAttribute('aria-label', `Pet NeVa: ${m.name}`);
+    this.key = '';
+  }
+  place() {
+    const { w, hgt } = dims();
+    this.put(clamp(this.rec.fx, 0, 1) * Math.max(0, innerWidth - w), clamp(this.rec.fy, 0, 1) * Math.max(0, innerHeight - hgt), false);
+  }
+  /** Pindahkan ke (nx, ny) px; remember = simpan sebagai posisi tersimpan. */
+  put(nx, ny, remember = true) {
+    const { w, hgt } = dims();
+    this.x = clamp(nx, 0, Math.max(0, innerWidth - w)); this.y = clamp(ny, 0, Math.max(0, innerHeight - hgt));
+    this.el.style.transform = `translate(${this.x}px,${this.y}px)`;
+    this.el.classList.toggle('low', this.y < 90); // gelembung pindah ke bawah bila di tepi atas
+    if (remember) { this.rec.fx = innerWidth - w > 0 ? this.x / (innerWidth - w) : 1; this.rec.fy = innerHeight - hgt > 0 ? this.y / (innerHeight - hgt) : 1; }
+  }
+  free() { return cfg.on && chatBase === 'idle' && this.base === 'idle' && !this.temp && !this.walk && !this.drag && !this.lock; }
+  state() { return this.drag ? 'jump' : this.temp ? this.temp.s : this.walk ? this.dir : this.base; }
+
+  say(text, ms = 1800) {
+    clearTimeout(this.sayTimer);
+    this.sayText = text; this.sayUntil = performance.now() + ms;
+    this.refreshBubble();
+    this.sayTimer = setTimeout(() => this.refreshBubble(), ms + 60);
+  }
+  refreshBubble() {
+    let t = '';
+    if (this.sayText && performance.now() < this.sayUntil) t = this.sayText;
+    else if (this.lead) t = { work: 'Sedang bekerja…', waiting: 'Butuh izinmu', failed: 'Ada galat' }[chatBase] || '';
+    this.bubble.textContent = t; this.bubble.hidden = !t || !cfg.on;
+  }
+  act(s, loops = 1, text = '') {
+    const d = ST[s]; this.temp = { s, until: performance.now() + (d.n / d.fps) * 1000 * loops }; this.walk = null; this.frame = 0; this.acc = 0;
+    if (text) this.say(text, (d.n / d.fps) * 1000 * loops + 700);
+  }
+  goTo(tx, ty, speed = 90, done = null) { this.walk = { tx, ty, speed, done }; this.temp = null; }
+  stop() { this.walk = null; this.temp = null; }
+
+  setBase(s) {
+    this.base = s; if (s !== 'idle') { this.walk = null; this.temp = null; }
+    this.refreshBubble();
+  }
+
+  update(dt, now) {
+    if (this.temp && now > this.temp.until) { this.temp = null; this.wanderAt = now + rand(6000, 14000); }
+    if (this.walk && (this.base !== 'idle' || this.drag)) this.walk = null;
+    if (this.walk) {
+      const w = this.walk, dx = w.tx - this.x, dy = w.ty - this.y, dist = Math.hypot(dx, dy), step = w.speed * (sizeK() / 0.55) ** 0.5 * dt;
+      if (Math.abs(dx) > 2) this.dir = dx > 0 ? 'right' : 'left';
+      if (dist <= step) { this.put(w.tx, w.ty); this.walk = null; this.wanderAt = now + rand(6000, 14000); w.done?.(); }
+      else this.put(this.x + (dx / dist) * step, this.y + (dy / dist) * step, false);
+    } else if (cfg.wander && !reduce.matches && this.free() && now > this.wanderAt) {
+      this.wanderAt = now + rand(6000, 14000);
+      if (Math.random() < 0.3) this.act('jump');
+      else { const { w, hgt } = dims(); this.goTo(rand(0, Math.max(0, innerWidth - w)), clamp(this.y + rand(-70, 70), Math.max(0, innerHeight * 0.4), Math.max(0, innerHeight - hgt))); }
+    }
+    const state = this.state(), s = ST[state] || ST.idle;
+    if (state !== this.key) { this.key = state; this.frame = 0; this.acc = 0; }
+    const { w, hgt } = dims();
+    if (reduce.matches) this.frame = 0;
+    else { this.acc += dt * s.fps; while (this.acc >= 1) { this.acc -= 1; this.frame = (this.frame + 1) % s.n; } }
+    this.sprite.style.backgroundPosition = `${-(this.drag ? 2 : this.frame) % s.n * w}px ${-s.row * hgt}px`;
+  }
+
+  bind() {
+    let down = null;
+    const sp = this.sprite;
+    sp.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      down = { px: e.clientX, py: e.clientY, ox: this.x, oy: this.y, moved: false };
+      sp.setPointerCapture(e.pointerId);
+    });
+    sp.addEventListener('pointermove', (e) => {
+      if (!down) return;
+      const dx = e.clientX - down.px, dy = e.clientY - down.py;
+      if (!down.moved && Math.hypot(dx, dy) > 5) { down.moved = true; this.drag = true; this.walk = null; abortInter(this); this.el.classList.add('drag'); document.body.append(this.el); }
+      if (down.moved) this.put(down.ox + dx, down.oy + dy, false);
+    });
+    const end = () => {
+      if (!down) return;
+      const moved = down.moved; down = null; this.drag = false; this.el.classList.remove('drag');
+      if (moved) { this.put(this.x, this.y); save(); this.wanderAt = performance.now() + 8000; neighbourGreet(this); }
+      else if (this.base === 'idle') this.act('wave', 1, pick(['Halo!', 'Hai!', 'Hmm?']));
+      else this.act('jump');
+    };
+    sp.addEventListener('pointerup', end);
+    sp.addEventListener('pointercancel', end);
+    sp.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); this.act('wave', 1, 'Halo!'); } });
+  }
+  destroy() { clearTimeout(this.sayTimer); abortInter(this); this.el.remove(); }
 }
 
-function current() {
-  if (dragging) return 'jump';
-  if (temp) return temp.s;
-  if (walk) return walk.dir;
-  return base;
+// ---------------------------------------------------------------- interaksi antar pet
+let inter = null;            // satu interaksi pada satu waktu: { type, a, b, phase, at, t0 }
+let nextInter = performance.now() + rand(9000, 16000);
+const pairCool = new Map();  // "uidA-uidB" -> waktu boleh menyapa lagi
+const gap = () => dims().w * 0.78;
+
+function freePets() { return [...pets.values()].filter((p) => p.free()); }
+function finishInter(now = performance.now()) {
+  if (!inter) return;
+  for (const p of [inter.a, inter.b]) { p.lock = false; p.walk = null; p.wanderAt = now + rand(5000, 12000); }
+  inter = null; nextInter = now + rand(12000, 25000);
 }
-function paint(state, f) {
-  const { w, hgt } = dims();
-  const s = ST[state] || ST.idle;
-  sprite.style.backgroundPosition = `${-(f % s.n) * w}px ${-s.row * hgt}px`;
+function abortInter(p = null) { if (inter && (!p || inter.a === p || inter.b === p)) finishInter(); }
+
+function startInter(type, a, b) {
+  const now = performance.now();
+  a.lock = b.lock = true; a.stop(); b.stop();
+  inter = { type, a, b, phase: 'go', at: 0, t0: now, flee: 0 };
+  pairCool.set(`${Math.min(a.rec.uid, b.rec.uid)}-${Math.max(a.rec.uid, b.rec.uid)}`, now + 25000);
+  const side = a.x < b.x ? -1 : 1;
+  if (type === 'visit') {
+    a.say('Ke sana ah…', 1500);
+    a.goTo(b.x + side * gap(), b.y, 95, () => { inter && (inter.phase = 'meet'); });
+  } else if (type === 'play') {
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, g = gap() / 2;
+    inter.arrived = 0;
+    const arrive = () => { if (inter && ++inter.arrived === 2) inter.phase = 'meet'; };
+    a.goTo(mx + side * g, my, 95, arrive); b.goTo(mx - side * g, my, 95, arrive);
+    a.say('Main yuk!', 1500);
+  } else if (type === 'chase') {
+    a.say('Kejar!', 1400); b.say('Eh!', 1000); inter.phase = 'run';
+  } else { inter.phase = 'meet'; } // greet langsung
 }
 
+function stepInter(now) {
+  if (!inter) return;
+  const { a, b } = inter;
+  if (chatBase !== 'idle' || !pets.has(a.rec.uid) || !pets.has(b.rec.uid) || a.drag || b.drag) return finishInter(now);
+  if (inter.type === 'chase' && inter.phase === 'run') {
+    const dist = Math.hypot(a.x - b.x, a.y - b.y), { w, hgt } = dims();
+    if (dist < w * 0.6) { a.stop(); b.stop(); a.act('jump', 1, 'Kena!'); b.act('jump', 1, 'Aduh!'); inter.phase = 'end'; inter.at = now + 1700; return; }
+    if (now - inter.t0 > 6500) { a.stop(); b.stop(); a.say('Capek…', 1500); b.say('Hehe', 1500); inter.phase = 'end'; inter.at = now + 1500; return; }
+    if (now > inter.flee) { // arahkan ulang tiap 0,35 dtk
+      inter.flee = now + 350;
+      a.goTo(b.x, b.y, 118);
+      let dx = b.x - a.x, dy = b.y - a.y; const d = Math.hypot(dx, dy) || 1; dx /= d; dy /= d;
+      let tx = b.x + dx * 260, ty = b.y + dy * 160;
+      const maxX = Math.max(0, innerWidth - w), maxY = Math.max(0, innerHeight - hgt);
+      if (tx < 0 || tx > maxX || ty < innerHeight * 0.35 || ty > maxY) { tx = rand(0, maxX); ty = rand(innerHeight * 0.45, maxY); } // terpojok: lari ke arah lain
+      b.goTo(clamp(tx, 0, maxX), clamp(ty, 0, maxY), 112);
+    }
+  } else if (inter.phase === 'meet') {
+    if (inter.type === 'play') { a.act('jump', 2, 'Yey!'); b.act('jump', 2, 'Ayo!'); inter.phase = 'end'; inter.at = now + 2400; }
+    else { a.act('wave', 1, pick(['Hai!', 'Apa kabar?', 'Halo!'])); inter.phase = 'reply'; inter.at = now + 450; }
+  } else if (inter.phase === 'reply' && now > inter.at) {
+    b.act('wave', 1, pick(['Halo juga!', 'Baik!', 'Hai!'])); inter.phase = 'end'; inter.at = now + 2000;
+  } else if (inter.phase === 'end' && now > inter.at) finishInter(now);
+}
+
+function scheduleInter(now) {
+  if (!cfg.on || !cfg.interact || inter || reduce.matches || pets.size < 2) return;
+  const f = freePets(); if (f.length < 2) return;
+  // bersebelahan tanpa disengaja -> menyapa
+  for (let i = 0; i < f.length; i++) for (let j = i + 1; j < f.length; j++) {
+    const a = f[i], b = f[j], key = `${Math.min(a.rec.uid, b.rec.uid)}-${Math.max(a.rec.uid, b.rec.uid)}`;
+    if (Math.hypot(a.x - b.x, a.y - b.y) < dims().w * 1.1 && now > (pairCool.get(key) || 0)) return startInter('greet', a, b);
+  }
+  if (now < nextInter) return;
+  const [a, b] = shuffle(f); startInter(pick(['visit', 'visit', 'play', 'chase']), a, b);
+}
+function neighbourGreet(p) {
+  if (!cfg.interact || inter || chatBase !== 'idle') return;
+  const near = freePets().find((q) => q !== p && Math.hypot(q.x - p.x, q.y - p.y) < dims().w * 1.2);
+  if (near && p.free()) startInter('greet', p, near);
+}
+
+// ---------------------------------------------------------------- putaran utama
+let last = 0, scanAt = 0;
 function loop(t) {
   requestAnimationFrame(loop);
   const dt = Math.min(0.1, (t - (last || t)) / 1000); last = t;
-  if (box.hidden) return;
-  if (temp && t > temp.until) { temp = null; if (base === 'idle') scheduleWander(); }
-  if (walk && base === 'idle' && !temp && !dragging) {
-    const step = 90 * dt * (sizeK() / 0.55 > 1 ? 1.2 : 1);
-    const nx = x + Math.sign(walk.to - x) * step;
-    if (Math.abs(walk.to - x) <= step) { move(walk.to, y); walk = null; scheduleWander(); } else move(nx, y);
-  } else if (walk) walk = null;
-  const state = current();
-  const s = ST[state] || ST.idle;
-  if (state !== lastKey) { lastKey = state; frame = 0; acc = 0; }
-  if (reduce.matches) { paint(state, 0); return; }
-  acc += dt * s.fps;
-  while (acc >= 1) { acc -= 1; frame = (frame + 1) % s.n; }
-  paint(state, dragging ? 2 : frame);
+  if (!pets.size || !cfg.on || document.hidden || document.documentElement.classList.contains('standby-native')) return;
+  for (const p of pets.values()) p.update(dt, t);
+  stepInter(t);
+  if (t > scanAt) { scanAt = t + 900; scheduleInter(t); }
 }
 
-// ---------------------------------------------------------------- gelembung & status
-function say(text, ms = 0) {
-  clearTimeout(bubbleTimer);
-  if (!text) { bubble.hidden = true; return; }
-  bubble.textContent = text; bubble.hidden = false;
-  if (ms) bubbleTimer = setTimeout(() => { if (base === 'idle') bubble.hidden = true; else bubbleForBase(); }, ms);
-}
-function bubbleForBase() {
-  const t = { work: 'Sedang bekerja…', waiting: 'Butuh izinmu', failed: 'Ada galat', review: 'Hasil siap ditinjau' }[base];
-  say(t || '');
-}
-function setBase(s, expireMs = 0) {
+// ---------------------------------------------------------------- status NeVa
+function setChat(s, expireMs = 0) {
   clearTimeout(baseTimer);
-  base = s;
-  if (s !== 'idle') { walk = null; clearTimeout(wanderTimer); }
-  bubbleForBase();
-  if (expireMs) baseTimer = setTimeout(() => setBase('idle'), expireMs);
-  else if (s === 'idle') scheduleWander();
+  chatBase = s;
+  if (s !== 'idle') abortInter();
+  pets.forEach((p) => p.setBase(s));
+  if (expireMs) baseTimer = setTimeout(() => setChat('idle'), expireMs);
 }
-function act(s, loops = 1, text = '') {
-  const d = ST[s]; temp = { s, until: performance.now() + (d.n / d.fps) * 1000 * loops }; walk = null; frame = 0; acc = 0;
-  if (text) say(text, temp.until - performance.now() + 700);
-}
-
 chatBus.on((ev) => {
-  if (!cfg.on) return;
+  if (!cfg.on || !pets.size) return;
   switch (ev.type) {
     case 'text': case 'tool': case 'thinking': case 'status':
-      if (base !== 'waiting' || ev.type === 'tool') setBase('work', 25000); break;
-    case 'approval': setBase('waiting', 0); break;
+      if (chatBase !== 'waiting' || ev.type === 'tool') setChat('work', 25000); break;
+    case 'approval': setChat('waiting'); break;
     case 'done':
-      if (ev.error) setBase('failed', 7000);
-      else { setBase('idle'); act('wave', 2, 'Selesai'); }
+      if (ev.error) setChat('failed', 7000);
+      else { setChat('idle'); pets.forEach((p, i) => p.act('wave', 2, i === 0 ? 'Selesai' : '')); }
       break;
     default: break;
   }
 });
+addEventListener('resize', () => pets.forEach((p) => p.place()));
 
-// ---------------------------------------------------------------- berkeliaran
-function scheduleWander() {
-  clearTimeout(wanderTimer);
-  if (!cfg.on || !cfg.wander || reduce.matches) return;
-  wanderTimer = setTimeout(() => {
-    if (box.hidden || base !== 'idle' || temp || dragging || document.hidden) return scheduleWander();
-    if (Math.random() < 0.3) { act('jump'); return; }
-    const { w } = dims(); const max = Math.max(0, innerWidth - w);
-    let to = Math.random() * max;
-    if (Math.abs(to - x) < 120) to = x < max / 2 ? Math.min(max, x + 200) : Math.max(0, x - 200);
-    walk = { to, dir: to > x ? 'right' : 'left' };
-  }, 6000 + Math.random() * 9000);
-}
-
-// ---------------------------------------------------------------- interaksi
-let down = null;
-sprite.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0) return;
-  down = { px: e.clientX, py: e.clientY, ox: x, oy: y, moved: false };
-  sprite.setPointerCapture(e.pointerId);
-});
-sprite.addEventListener('pointermove', (e) => {
-  if (!down) return;
-  const dx = e.clientX - down.px, dy = e.clientY - down.py;
-  if (!down.moved && Math.hypot(dx, dy) > 5) { down.moved = true; dragging = true; walk = null; box.classList.add('drag'); }
-  if (down.moved) move(down.ox + dx, down.oy + dy);
-});
-const end = () => {
-  if (!down) return;
-  const moved = down.moved; down = null; dragging = false; box.classList.remove('drag');
-  if (moved) save();
-  else if (base === 'idle') act('wave', 1, 'Halo!');
-  else act('jump');
-};
-sprite.addEventListener('pointerup', end);
-sprite.addEventListener('pointercancel', end);
-sprite.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); act('wave', 1, 'Halo!'); } });
-addEventListener('resize', () => { if (!box.hidden) place(); });
-
-// ---------------------------------------------------------------- pengaturan (dipakai laci)
+// ---------------------------------------------------------------- kelola daftar pet
 const subs = new Set();
 const notify = () => subs.forEach((f) => f(cfg));
-export const petConfig = () => ({ ...cfg });
+export const onPetChange = (f) => { subs.add(f); return () => subs.delete(f); };
+export const petConfig = () => ({ ...cfg, list: cfg.list.map((r) => ({ ...r })) });
+
+function spawn(rec) { const p = new Pet(rec); pets.set(rec.uid, p); return p; }
+function addPet(id) {
+  if (cfg.list.length >= MAX || !petById(id)) return;
+  const n = cfg.list.length;
+  const rec = { uid: Math.max(0, ...cfg.list.map((r) => r.uid)) + 1, id, fx: clamp(0.97 - n * 0.13 - rand(0, 0.04), 0.05, 1), fy: clamp(0.96 - rand(0, 0.14), 0, 1) };
+  cfg.list.push(rec);
+  const p = spawn(rec); p.act('wave', 1, 'Halo!');
+}
+function removePet(id) {
+  const rec = cfg.list.find((r) => r.id === id); if (!rec) return;
+  cfg.list = cfg.list.filter((r) => r !== rec);
+  pets.get(rec.uid)?.destroy(); pets.delete(rec.uid);
+}
+/** Keluarkan / simpan satu jenis pet (tombol kartu). */
+export function togglePet(id) {
+  if (!cfg.on) { cfg.on = true; pets.forEach((p) => { p.el.hidden = false; }); }
+  if (cfg.list.some((r) => r.id === id)) removePet(id); else addPet(id);
+  save(); notify();
+}
 export function setPet(patch) {
-  const idChanged = patch.id && patch.id !== cfg.id;
+  const sizeChanged = patch.size && patch.size !== cfg.size;
   cfg = { ...cfg, ...patch }; save();
-  box.hidden = !cfg.on || !PETS.length;
-  if (!box.hidden) { skin(); place(); if (idChanged) act('wave', 1); if (patch.wander === false) { walk = null; clearTimeout(wanderTimer); } else scheduleWander(); }
-  else { say(''); walk = null; }
+  pets.forEach((p) => { p.el.hidden = !cfg.on; if (sizeChanged) { p.skin(); p.place(); } p.refreshBubble(); });
+  if (!cfg.on) abortInter();
+  if (patch.interact === false) abortInter();
   notify();
 }
-export const onPetChange = (f) => { subs.add(f); return () => subs.delete(f); };
 
 export async function mountPet() {
-  try {
-    const r = await fetch('/assets/pets/pets.json');
-    PETS = await r.json();
-  } catch { PETS = []; }
+  try { PETS = await (await fetch('/assets/pets/pets.json')).json(); } catch { PETS = []; }
   if (!PETS.length) return;
-  if (!PETS.some((p) => p.id === cfg.id)) cfg.id = PETS[0].id;
-  document.body.append(box);
-  box.hidden = !cfg.on;
-  skin(); place();
+  cfg.list = cfg.list.filter((r) => petById(r.id)).slice(0, MAX);
+  cfg.list.forEach(spawn);
   requestAnimationFrame(loop);
-  scheduleWander();
   notify();
 }
 
 // ---------------------------------------------------------------- tab "Pet" di laci
 export function petPane() {
   const list = h('div', { class: 'sc-list pt-list' });
-  const chkOn = h('input', { type: 'checkbox', onchange: (e) => setPet({ on: e.target.checked }) });
-  const chkWander = h('input', { type: 'checkbox', onchange: (e) => setPet({ wander: e.target.checked }) });
+  const count = h('span', { class: 'pt-count' });
+  const chk = (key) => h('input', { type: 'checkbox', onchange: (e) => setPet({ [key]: e.target.checked }) });
+  const chkOn = chk('on'), chkWander = chk('wander'), chkInter = chk('interact');
   const sizes = h('div', { class: 'pt-seg', role: 'group', 'aria-label': 'Ukuran pet' },
     PET_SIZES.map(([id, label]) => h('button', { type: 'button', 'data-id': id, 'aria-pressed': 'false', onclick: () => setPet({ size: id }) }, label)));
   const pane = h('div', { class: 'sc-pane', id: 'sc-pane-pet', role: 'tabpanel' },
-    h('p', { class: 'sc-sub' }, 'Pilih teman kecil yang menemani di layar. Ia bekerja saat NeVa bekerja, menunggu saat butuh izinmu, dan bisa kamu seret.'),
+    h('p', { class: 'sc-sub' }, 'Keluarkan satu atau lebih teman kecil (maks ', String(MAX), '). Mereka bekerja saat NeVa bekerja, saling menyapa, bermain, dan kejar-kejaran. ', count),
     list,
     h('div', { class: 'pt-opts' },
       h('label', { class: 'pt-row' }, h('span', {}, 'Tampilkan pet'), chkOn),
       h('label', { class: 'pt-row' }, h('span', {}, 'Berkeliaran sendiri'), chkWander),
+      h('label', { class: 'pt-row' }, h('span', {}, 'Saling berinteraksi'), chkInter),
       h('div', { class: 'pt-row' }, h('span', {}, 'Ukuran'), sizes)));
 
   const draw = () => {
     list.replaceChildren(...PETS.map((p) => {
       const k = 0.5, w = FW * k, hh = FH * k;
       const thumb = h('div', { class: 'pt-thumb' }, h('i', { style: `width:${w}px;height:${hh}px;background-image:url("${p.sheet}");background-size:${COLS * w}px ${ROWS * hh}px;--end:${-6 * w}px` }));
-      return h('button', { class: 'sc-card pt-card', type: 'button', 'data-id': p.id, 'aria-pressed': 'false', title: p.description, onclick: () => setPet({ id: p.id, on: true }) },
+      return h('button', { class: 'sc-card pt-card', type: 'button', 'data-id': p.id, 'aria-pressed': 'false', title: p.description, onclick: () => togglePet(p.id) },
         thumb, h('div', { class: 'sc-meta' }, h('div', {}, h('b', {}, p.name)), h('span', { class: 'sc-check' }, icon('check'))));
     }));
     sync(cfg);
   };
   const sync = (c) => {
-    chkOn.checked = !!c.on; chkWander.checked = !!c.wander;
-    list.querySelectorAll('.pt-card').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.id === c.id && c.on)));
+    chkOn.checked = !!c.on; chkWander.checked = !!c.wander; chkInter.checked = !!c.interact;
+    const act = new Set(c.list.map((r) => r.id));
+    list.querySelectorAll('.pt-card').forEach((b) => b.setAttribute('aria-pressed', String(c.on && act.has(b.dataset.id))));
     sizes.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.id === c.size)));
+    count.textContent = `Aktif: ${c.list.length}/${MAX}`;
   };
   onPetChange((c) => { if (!list.children.length && PETS.length) draw(); else sync(c); });
   if (PETS.length) draw();

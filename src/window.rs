@@ -3,11 +3,45 @@
 
 use std::path::PathBuf;
 
-use tao::dpi::LogicalSize;
+use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoop};
-use tao::window::WindowBuilder;
+use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tao::window::{Window, WindowBuilder};
 use wry::WebViewBuilder;
+
+/// Perintah dari halaman web (mode Standby) ke jendela, lewat `window.ipc.postMessage(JSON)`:
+///   {"cmd":"standby","on":true|false}        jendela berubah jadi "pulau" (Dynamic Island) / kembali normal
+///   {"cmd":"island","w":212,"h":54}          ukuran pulau (piksel logis), tetap di tengah-atas layar
+enum Cmd {
+    Standby(bool),
+    Island { w: f64, h: f64 },
+}
+
+/// Ukuran pulau saat pertama muncul (piksel logis).
+const ISLAND_W: f64 = 212.0; // = pil 196 + 2 x 8 (ruang transparan)
+const ISLAND_H: f64 = 54.0; // = pil 38 + 2 x 8
+/// Jarak pulau dari tepi atas layar (piksel logis).
+const ISLAND_TOP: f64 = 6.0;
+
+#[cfg(windows)]
+fn skip_taskbar(w: &Window, skip: bool) {
+    use tao::platform::windows::WindowExtWindows;
+    let _ = w.set_skip_taskbar(skip);
+}
+#[cfg(not(windows))]
+fn skip_taskbar(_w: &Window, _skip: bool) {}
+
+/// Letakkan jendela (lebar w, tinggi h logis) di tengah-atas monitor tempatnya berada.
+fn island_place(window: &Window, w: f64, h: f64) {
+    window.set_inner_size(LogicalSize::new(w, h));
+    if let Some(m) = window.current_monitor().or_else(|| window.primary_monitor()) {
+        let sf = m.scale_factor();
+        let (mp, ms) = (m.position(), m.size());
+        let x = mp.x as f64 + (ms.width as f64 - w * sf) / 2.0;
+        let y = mp.y as f64 + ISLAND_TOP * sf;
+        window.set_outer_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+    }
+}
 
 /// Folder data WebView2 (cache, cookie, sesi). Ikut lokasi pilihan pengguna, bukan AppData di drive C.
 /// Diatur lewat variabel lingkungan resmi WebView2 supaya tidak bergantung pada API wry yang berubah-ubah.
@@ -34,9 +68,12 @@ fn set_webview_data_dir() {
 }
 
 pub fn run(url: String, port: u16, on_close: impl Fn() + 'static) -> ! {
-    let event_loop = EventLoop::new();
+    let event_loop = EventLoopBuilder::<Cmd>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
     let window = WindowBuilder::new()
         .with_title("NeVa Agents")
+        // Transparan agar pulau Standby bisa berujung bulat; halaman normal tetap menggambar latar penuh.
+        .with_transparent(true)
         .with_inner_size(LogicalSize::new(1280.0, 840.0))
         .with_min_inner_size(LogicalSize::new(900.0, 600.0))
         .build(&event_loop)
@@ -46,7 +83,22 @@ pub fn run(url: String, port: u16, on_close: impl Fn() + 'static) -> ! {
     set_webview_data_dir();
 
     let _webview = WebViewBuilder::new(&window)
+        .with_transparent(true)
         .with_url(&url)
+        .with_ipc_handler(move |req: wry::http::Request<String>| {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(req.body()) else { return };
+            match v.get("cmd").and_then(|c| c.as_str()) {
+                Some("standby") => {
+                    let _ = proxy.send_event(Cmd::Standby(v.get("on").and_then(|b| b.as_bool()).unwrap_or(false)));
+                }
+                Some("island") => {
+                    let w = v.get("w").and_then(|n| n.as_f64()).unwrap_or(ISLAND_W).clamp(80.0, 900.0);
+                    let h = v.get("h").and_then(|n| n.as_f64()).unwrap_or(ISLAND_H).clamp(30.0, 900.0);
+                    let _ = proxy.send_event(Cmd::Island { w, h });
+                }
+                _ => {}
+            }
+        })
         // Tautan ke luar dibuka di peramban bawaan, bukan di jendela NeVa.
         .with_new_window_req_handler(|u: String| {
             let _ = open::that(u);
@@ -63,11 +115,51 @@ pub fn run(url: String, port: u16, on_close: impl Fn() + 'static) -> ! {
         .build()
         .expect("tidak bisa membuat WebView (WebView2 Runtime terpasang?)");
 
+    // Keadaan jendela sebelum jadi pulau, supaya bisa dipulihkan persis (posisi, ukuran, maksimal).
+    let mut saved: Option<(PhysicalPosition<i32>, PhysicalSize<u32>, bool)> = None;
+    let mut island = false;
+
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
-        if let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event {
-            on_close(); // hentikan llama-server dan server MCP sebelum keluar
-            *control_flow = ControlFlow::Exit;
+        match event {
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                on_close(); // hentikan llama-server dan server MCP sebelum keluar
+                *control_flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(Cmd::Standby(true)) if !island => {
+                island = true;
+                saved = Some((
+                    window.outer_position().unwrap_or(PhysicalPosition::new(80, 60)),
+                    window.inner_size(),
+                    window.is_maximized(),
+                ));
+                // Tertutup: tanpa bingkai, tanpa tombol di taskbar, selalu di atas, ukuran pil kecil di tengah-atas layar.
+                window.set_maximized(false);
+                window.set_min_inner_size(None::<LogicalSize<f64>>);
+                window.set_decorations(false);
+                window.set_resizable(false);
+                skip_taskbar(&window, true);
+                window.set_always_on_top(true);
+                island_place(&window, ISLAND_W, ISLAND_H);
+            }
+            Event::UserEvent(Cmd::Standby(false)) if island => {
+                island = false;
+                window.set_always_on_top(false);
+                skip_taskbar(&window, false);
+                window.set_decorations(true);
+                window.set_resizable(true);
+                window.set_min_inner_size(Some(LogicalSize::new(900.0, 600.0)));
+                if let Some((pos, size, maximized)) = saved.take() {
+                    window.set_inner_size(size);
+                    window.set_outer_position(pos);
+                    if maximized {
+                        window.set_maximized(true);
+                    }
+                }
+                window.set_focus();
+            }
+            Event::UserEvent(Cmd::Island { w, h }) if island => island_place(&window, w, h),
+            _ => {}
         }
     });
 }

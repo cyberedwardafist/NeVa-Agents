@@ -16,6 +16,7 @@
 .pt-thumb i{display:block;image-rendering:auto;animation:pt-idle 1.2s steps(6) infinite;background-repeat:no-repeat}
 @keyframes pt-idle{from{background-position:0 0}to{background-position:var(--end) 0}}
 .pt-card .sc-meta{padding:7px 9px}
+.pt-count{display:inline-block;margin-left:2px;padding:0 8px;border-radius:999px;background:var(--accent-soft);color:var(--text);font-weight:600;font-size:11.5px;white-space:nowrap}
 .pt-opts{border-top:1px solid var(--edge)}
 .pt-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 16px;font-size:13px;color:var(--muted);cursor:pointer}
 .pt-row+.pt-row{border-top:1px solid var(--edge)}

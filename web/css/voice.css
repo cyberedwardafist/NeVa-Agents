@@ -124,3 +124,18 @@ html.sb-collapsed .vo-top .vo-side{display:inline-flex}
 .vo.live.has-video .dk-ic,.vo.live.has-video .dk-mini{color:#fff}
 .vo.live.has-video .dk-model{color:rgba(255,255,255,.8)}
 @media (max-width:700px){.dk-model{display:none}.dk-dots{min-width:8px}.dk-pill .vo-mic{margin:0 2px}.vo-bar.dk{gap:8px;padding:20px 10px 22px}.dk-round{width:44px;height:44px}.dk-pill{gap:2px;padding:0 6px}.dk-ic,.dk-mini,.dk-auto{width:34px;height:34px}}
+
+/* Standby di jendela NeVa: seluruh jendela = pulau (Dynamic Island) di tengah-atas layar. Jendela transparan, hanya pulau yang tampak. */
+html.standby-native,html.standby-native body{background:transparent!important}
+html.standby-native body::before,html.standby-native body::after{display:none!important}
+html.standby-native body>*:not(.sbi){display:none!important}
+.sbi.nat{left:50%!important;top:8px!important;transform:translateX(-50%);border-radius:19px;background:#000;box-shadow:0 4px 14px rgba(0,0,0,.38);
+  transition:width .45s cubic-bezier(.3,1.25,.4,1),height .45s cubic-bezier(.3,1.25,.4,1),border-radius .4s,box-shadow .2s}
+.sbi.nat[data-sub=card]{border-radius:30px}
+.sbi.nat .sbi-pill{justify-content:space-between;padding:0 14px 0 11px;gap:8px;flex-direction:row}
+.sbi-lbl{flex:1;min-width:0;font:600 12.5px/1 var(--sans);color:#ECE9E1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left}
+.sbi.nat[data-st=listen] .sbi-lbl,.sbi.nat[data-st=speak] .sbi-lbl{color:#9ED3C2}
+.sbi.nat.sharing{box-shadow:0 0 0 2px #E27B63,0 4px 14px rgba(0,0,0,.38)}
+.sbi.nat .sbi-card{padding:14px 16px}
+@media (prefers-reduced-motion:reduce){.sbi.nat{transition:none}}
+.sbi:not(.nat) .sbi-lbl{display:none}
