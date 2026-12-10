@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.6
+- **Panel tema latar kini punya dua tab: "Tema latar" dan "Pet"** (tombol palet di kanan atas; tab terakhir yang dipakai diingat, panah kiri/kanan berpindah tab).
+- **Pet**: teman kecil bergaya pixel-art yang melayang di layar. Enam pet bawaan: Reazmon Wolf, Code, Zero Two, Mecha Darkin, Shiny Demon Wolf, RX-78-2 Gundam. Kartu pilihan menampilkan animasi diamnya.
+  - Bereaksi pada NeVa: **bekerja** saat jawaban/alat berjalan, **menunggu** saat butuh izin, **gagal** bila giliran berakhir galat, **melambai** saat selesai. Gelembung kecil di atasnya menyebut statusnya.
+  - Bisa diseret ke mana saja (posisi diingat dan menyesuaikan ukuran jendela); klik = melambai/melompat; saat diam ia berkeliaran sendiri (lari kiri/kanan, kadang melompat).
+  - Opsi: tampilkan/sembunyikan, berkeliaran sendiri, ukuran (kecil/sedang/besar). Pengaturan "kurangi gerak" sistem membuat pet diam (hanya bingkai pertama tiap status).
+  - Format aset = atlas Codex pet (1536x1872 px, 8x9 bingkai 192x208) di `web/assets/pets/<id>/spritesheet.webp`. **Menambah pet**: taruh folder baru berisi `spritesheet.webp`, lalu tambahkan satu entri `{id, name, description, sheet}` di `web/assets/pets/pets.json`.
+- File baru: `web/js/pets.js`, `web/css/pets.css`, `web/assets/pets/*`. Berubah: `web/js/scenes.js`, `web/index.html`.
+
 ## 2.2.5
 - **Dua tema latar baru** (tombol palet di kanan atas):
   - **Galaxy**: pusaran bintang, nebula, dan bintang jatuh. Box yang disentuh kursor memancarkan cahaya di tepi luarnya, titik terangnya mengikuti kursor.

@@ -1,8 +1,9 @@
-// Tema latar: tombol palet di pojok kanan atas membuka panel di sisi kanan berisi pilihan latar bergambar.
+// Tema latar + Pet: tombol palet di pojok kanan atas membuka panel di sisi kanan dengan dua tab: "Tema latar" (latar bergambar) dan "Pet" (js/pets.js).
 // Gambar latar dibuat sebagai SVG di sini (tanpa berkas gambar), warna panel & aksen diatur oleh css/scenes.css
 // lewat atribut data-scene di <html>. Pilihan disimpan di peramban (localStorage) dan dipasang lebih awal oleh theme.js.
 import { h, icon } from './util.js';
 import { mountFx, setFx } from './fx.js';
+import { mountPet, petPane } from './pets.js';
 
 const KEY = 'neva.scene';
 const KEY_ANIM = 'neva.sceneAnim';
@@ -268,13 +269,31 @@ const card = (s) => {
     h('div', { class: 'sc-meta' }, h('div', {}, h('b', {}, s.name), h('small', {}, s.sub)), h('span', { class: 'sc-check' }, icon('check'))));
 };
 
-const btn = h('button', { class: 'sc-btn', type: 'button', title: 'Tema latar', 'aria-label': 'Tema latar', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', onclick: () => setOpen(!drawer.classList.contains('open')) }, icon('palette'));
-const drawer = h('aside', { class: 'sc-drawer', role: 'dialog', 'aria-label': 'Tema latar' },
-  h('div', { class: 'sc-head' }, h('b', {}, 'Tema latar'),
-    h('button', { class: 'ic-btn', type: 'button', title: 'Tutup', 'aria-label': 'Tutup', onclick: () => setOpen(false) }, icon('x'))),
+const btn = h('button', { class: 'sc-btn', type: 'button', title: 'Tema latar & pet', 'aria-label': 'Tema latar dan pet', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', onclick: () => setOpen(!drawer.classList.contains('open')) }, icon('palette'));
+const TABS = [['tema', 'Tema latar'], ['pet', 'Pet']];
+const tabBtns = TABS.map(([id, label]) => h('button', { class: 'sc-tab', type: 'button', role: 'tab', id: `sc-tab-${id}`, 'data-tab': id, 'aria-selected': 'false', 'aria-controls': `sc-pane-${id}`, onclick: () => setTab(id), onkeydown: tabKeys }, label));
+const themePane = h('div', { class: 'sc-pane', id: 'sc-pane-tema', role: 'tabpanel' },
   h('p', { class: 'sc-sub' }, 'Pilih suasana latar. Warna panel dan aksen ikut menyesuaikan.'),
   h('div', { class: 'sc-list' }, SCENES.map(card)),
   h('label', { class: 'sc-foot' }, h('span', {}, 'Animasi latar'), h('input', { type: 'checkbox', checked: animOn, onchange: (e) => setAnim(e.target.checked) })));
+const pane = { tema: themePane, pet: petPane() };
+const drawer = h('aside', { class: 'sc-drawer', role: 'dialog', 'aria-label': 'Tema latar dan pet' },
+  h('div', { class: 'sc-head' }, h('div', { class: 'sc-tabs', role: 'tablist', 'aria-label': 'Tampilan' }, tabBtns),
+    h('button', { class: 'ic-btn', type: 'button', title: 'Tutup', 'aria-label': 'Tutup', onclick: () => setOpen(false) }, icon('x'))),
+  themePane, pane.pet);
+let tab = 'tema';
+try { const v = localStorage.getItem('neva.sceneTab'); if (v === 'pet') tab = 'pet'; } catch { /* abaikan */ }
+function setTab(id, focus = false) {
+  tab = id;
+  try { localStorage.setItem('neva.sceneTab', id); } catch { /* abaikan */ }
+  tabBtns.forEach((b) => { const on = b.dataset.tab === id; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; if (on && focus) b.focus(); });
+  for (const k of Object.keys(pane)) pane[k].hidden = k !== id;
+}
+function tabKeys(e) {
+  if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+  e.preventDefault(); setTab(tab === 'tema' ? 'pet' : 'tema', true);
+}
+setTab(tab);
 drawer.inert = true;
 
 function syncCards() {
@@ -285,7 +304,7 @@ function setOpen(open, focusBack = true) {
   drawer.classList.toggle('open', open);
   drawer.inert = !open;
   btn.setAttribute('aria-expanded', String(open));
-  if (open) setTimeout(() => (drawer.querySelector('.sc-card[aria-pressed=true]') || drawer.querySelector('.sc-card'))?.focus(), 80);
+  if (open) setTimeout(() => (drawer.querySelector('.sc-tab[aria-selected=true]'))?.focus(), 80);
   else if (focusBack && drawer.contains(document.activeElement)) btn.focus();
 }
 
@@ -297,5 +316,6 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && drawer.c
 document.body.prepend(layer);
 document.body.append(btn, drawer);
 mountFx(layer);
+mountPet();
 if (!animOn) root.dataset.sceneAnim = 'off';
 applyScene(cur, { save: false, instant: true });

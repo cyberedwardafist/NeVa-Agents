@@ -1,0 +1,38 @@
+[
+  {
+    "id": "reazmon-wolf",
+    "name": "Reazmon Wolf",
+    "description": "An original black wolf Codex pet with cyan eyes, a silver chest patch, and agile pixel-art animations.",
+    "sheet": "/assets/pets/reazmon-wolf/spritesheet.webp"
+  },
+  {
+    "id": "code-default",
+    "name": "Code",
+    "description": "Codux bundled pet atlas.",
+    "sheet": "/assets/pets/code-default/spritesheet.webp"
+  },
+  {
+    "id": "002",
+    "name": "Zero Two",
+    "description": "A tiny Codex pet inspired by a pink-haired anime pilot heroine with red horn-like accents and a white-red suit.",
+    "sheet": "/assets/pets/002/spritesheet.webp"
+  },
+  {
+    "id": "mecha-darkin",
+    "name": "Mecha Darkin",
+    "description": "LOL，霸天剑魔，A compact chibi dark mecha pet with red eyes and a glowing red chest core.",
+    "sheet": "/assets/pets/mecha-darkin/spritesheet.webp"
+  },
+  {
+    "id": "shiny-demon-wolf",
+    "name": "Shiny Demon Wolf",
+    "description": "A compact shiny Demon Wolf companion in Codex digital pet sprite style.",
+    "sheet": "/assets/pets/shiny-demon-wolf/spritesheet.webp"
+  },
+  {
+    "id": "rx-78-2-gundam",
+    "name": "RX-78-2 Gundam",
+    "description": "A compact Codex pet version of the classic white, blue, red, and yellow RX-78-2 style mecha with V-fin helmet, yellow eyes, shoulder cannons, red feet, and a handheld beam rifle.",
+    "sheet": "/assets/pets/rx-78-2-gundam/spritesheet.webp"
+  }
+]

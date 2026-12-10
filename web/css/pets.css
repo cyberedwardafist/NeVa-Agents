@@ -1,0 +1,42 @@
+/* Pet (js/pets.js) + tab di laci tema (js/scenes.js). Dimuat setelah scenes.css. */
+
+/* ---- tab di kepala laci ---- */
+.sc-head{padding:10px 12px 6px 12px}
+.sc-tabs{display:flex;gap:4px;padding:3px;border-radius:11px;background:var(--surface2);border:1px solid var(--edge)}
+.sc-tab{padding:5px 14px;border:0;border-radius:8px;background:none;color:var(--muted);font:600 13.5px var(--sans);cursor:pointer}
+.sc-tab:hover{color:var(--text)}
+.sc-tab[aria-selected=true]{background:var(--accent-soft);color:var(--text);box-shadow:inset 0 0 0 1px var(--accent)}
+.sc-tab:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.sc-pane{display:flex;flex-direction:column;min-height:0;flex:1 1 auto}
+.sc-pane[hidden]{display:none}
+
+/* ---- kartu & opsi pet ---- */
+.pt-list{padding-bottom:8px}
+.pt-thumb{height:116px;display:grid;place-items:end center;background:radial-gradient(70% 60% at 50% 100%,var(--accent-soft),transparent 75%),var(--bg2);overflow:hidden;padding-bottom:6px}
+.pt-thumb i{display:block;image-rendering:auto;animation:pt-idle 1.2s steps(6) infinite;background-repeat:no-repeat}
+@keyframes pt-idle{from{background-position:0 0}to{background-position:var(--end) 0}}
+.pt-card .sc-meta{padding:7px 9px}
+.pt-opts{border-top:1px solid var(--edge)}
+.pt-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 16px;font-size:13px;color:var(--muted);cursor:pointer}
+.pt-row+.pt-row{border-top:1px solid var(--edge)}
+div.pt-row{cursor:default}
+.pt-row input{accent-color:var(--accent);width:16px;height:16px}
+.pt-seg{display:flex;gap:2px;padding:2px;border-radius:9px;background:var(--surface2);border:1px solid var(--edge)}
+.pt-seg button{padding:3px 10px;border:0;border-radius:7px;background:none;color:var(--muted);font:500 12px var(--sans);cursor:pointer}
+.pt-seg button[aria-pressed=true]{background:var(--accent-soft);color:var(--text);box-shadow:inset 0 0 0 1px var(--accent)}
+.pt-seg button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+
+/* ---- pet di layar ---- */
+.pet{position:fixed;left:0;top:0;z-index:56;pointer-events:none;will-change:transform}
+.pet[hidden]{display:none}
+.pet-sprite{position:relative;pointer-events:auto;cursor:grab;background-repeat:no-repeat;touch-action:none;user-select:none;-webkit-user-select:none;outline:none;filter:drop-shadow(0 4px 6px rgba(0,0,0,.28))}
+.pet-sprite:focus-visible{outline:2px dashed var(--accent);outline-offset:2px;border-radius:10px}
+.pet.drag .pet-sprite{cursor:grabbing}
+.pet-bubble{position:absolute;left:50%;bottom:calc(100% - 4px);transform:translateX(-50%);max-width:200px;padding:5px 10px;border-radius:12px;background:var(--glass2);color:var(--text);border:1px solid var(--edge);box-shadow:var(--shadow);font:500 12px/1.3 var(--sans);white-space:nowrap;pointer-events:none;animation:pt-pop .18s ease-out}
+.pet-bubble::after{content:"";position:absolute;left:50%;top:100%;width:8px;height:8px;margin:-4px 0 0 -4px;transform:rotate(45deg);background:var(--glass2);border-right:1px solid var(--edge);border-bottom:1px solid var(--edge)}
+.pet-bubble[hidden]{display:none}
+.pet.low .pet-bubble{bottom:auto;top:calc(100% - 4px)}
+.pet.low .pet-bubble::after{top:auto;bottom:100%;margin:0 0 -4px -4px;transform:rotate(225deg)}
+@keyframes pt-pop{from{opacity:0;transform:translate(-50%,4px) scale(.94)}to{opacity:1;transform:translate(-50%,0) scale(1)}}
+@media (prefers-reduced-motion:reduce){.pt-thumb i{animation:none}.pet-bubble{animation:none}}
+@media print{.pet{display:none}}
