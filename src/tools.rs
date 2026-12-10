@@ -125,8 +125,8 @@ pub fn definitions() -> Vec<ToolDef> {
         ToolDef {
             name: "create_office",
             risk: "write",
-            description: "Buat berkas Word, Excel, atau PowerPoint sesuai akhiran path. .docx: isi content (# judul, ## subjudul, - butir). .xlsx: isi sheets (teks berawalan = menjadi rumus). .pptx: isi slides. Setelah itu tampilkan dengan present_files.".into(),
-            schema: json!({ "type": "object", "properties": { "path": { "type": "string" }, "content": { "type": "string" }, "sheets": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" }, "rows": { "type": "array", "items": { "type": "array" } } } } }, "slides": { "type": "array", "items": { "type": "object", "properties": { "title": { "type": "string" }, "bullets": { "type": "array", "items": { "type": "string" } } } } } }, "required": ["path"] }),
+            description: "Buat berkas Word, Excel, atau PowerPoint sesuai akhiran path. .docx: isi content (# judul, ## subjudul, - butir, **tebal**, *miring*, tabel | a | b |). .xlsx: isi sheets (baris pertama menjadi judul kolom; teks berawalan = menjadi rumus). .pptx: isi slides, color opsional (hex 6 digit). Setelah itu tampilkan dengan present_files.".into(),
+            schema: json!({ "type": "object", "properties": { "path": { "type": "string" }, "content": { "type": "string" }, "sheets": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" }, "rows": { "type": "array", "items": { "type": "array" } } } } }, "color": { "type": "string" }, "slides": { "type": "array", "items": { "type": "object", "properties": { "title": { "type": "string" }, "bullets": { "type": "array", "items": { "type": "string" } } } } } }, "required": ["path"] }),
         },
         ToolDef {
             name: "edit_file",

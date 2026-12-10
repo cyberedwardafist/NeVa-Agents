@@ -39,25 +39,73 @@ fn pack(mut parts: Parts, types: &[(String, String)], main: &str) -> Result<Vec<
     Ok(z.finish().map_err(|e| e.to_string())?.into_inner())
 }
 
-/// Isi berupa teks: `# ` / `## ` judul, `- ` butir, selain itu paragraf.
+fn split_marks(s: &str, mark: &str) -> Vec<(String, bool)> {
+    let p: Vec<&str> = s.split(mark).collect();
+    let paired = p.len() % 2 == 1 && p.iter().skip(1).step_by(2).all(|x| !x.is_empty() && x.trim() == *x);
+    if !paired {
+        return vec![(s.to_string(), false)];
+    }
+    p.iter().enumerate().map(|(i, x)| (x.to_string(), i % 2 == 1)).collect()
+}
+
+/// Satu paragraf; mendukung **tebal** dan *miring*.
+fn para(text: &str, size: u32, bold: bool) -> String {
+    let mut runs = String::new();
+    for (seg, strong) in split_marks(text, "**") {
+        for (t, italic) in split_marks(&seg, "*") {
+            let b = if bold || strong { "<w:b/>" } else { "" };
+            let i = if italic { "<w:i/>" } else { "" };
+            runs += &format!(r#"<w:r><w:rPr>{b}{i}<w:sz w:val="{size}"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r>"#, esc(&t));
+        }
+    }
+    format!("<w:p>{runs}</w:p>")
+}
+
+fn table(rows: &[Vec<String>]) -> String {
+    let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if cols == 0 {
+        return String::new();
+    }
+    let grid = format!(r#"<w:gridCol w:w="{}"/>"#, 9000 / cols).repeat(cols);
+    let borders: String = ["top", "left", "bottom", "right", "insideH", "insideV"].iter().map(|n| format!(r#"<w:{n} w:val="single" w:sz="4" w:color="808080"/>"#)).collect();
+    let mut body = String::new();
+    for (r, row) in rows.iter().enumerate() {
+        body += "<w:tr>";
+        for c in 0..cols {
+            let shade = if r == 0 { r#"<w:tcPr><w:shd w:val="clear" w:fill="D9EAE5"/></w:tcPr>"# } else { "" };
+            body += &format!("<w:tc>{shade}{}</w:tc>", para(row.get(c).map(String::as_str).unwrap_or(""), 20, r == 0));
+        }
+        body += "</w:tr>";
+    }
+    format!(r#"<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>{borders}</w:tblBorders></w:tblPr><w:tblGrid>{grid}</w:tblGrid>{body}</w:tbl><w:p/>"#)
+}
+
+/// Isi berupa teks: `# ` / `## ` judul, `- ` butir, `| a | b |` tabel, selain itu paragraf.
 fn docx(a: &Value) -> Result<Vec<u8>, String> {
     let text = a["content"].as_str().filter(|s| !s.trim().is_empty()).ok_or("content kosong.")?;
-    let body: String = text
-        .lines()
-        .map(|l| {
-            let (t, size, bold) = if let Some(t) = l.strip_prefix("# ") {
-                (t.to_string(), 36, true)
-            } else if let Some(t) = l.strip_prefix("## ").or_else(|| l.strip_prefix("### ")) {
-                (t.to_string(), 28, true)
-            } else if let Some(t) = l.strip_prefix("- ") {
-                (format!("• {t}"), 22, false)
-            } else {
-                (l.to_string(), 22, false)
-            };
-            let b = if bold { "<w:b/>" } else { "" };
-            format!(r#"<w:p><w:r><w:rPr>{b}<w:sz w:val="{size}"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#, esc(&t))
-        })
-        .collect();
+    let mut body = String::new();
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    for l in text.lines() {
+        let t = l.trim();
+        if t.len() > 1 && t.starts_with('|') && t.ends_with('|') {
+            if !t.chars().all(|c| "|-: ".contains(c)) {
+                rows.push(t[1..t.len() - 1].split('|').map(|c| c.trim().to_string()).collect());
+            }
+            continue;
+        }
+        body += &table(&rows);
+        rows.clear();
+        body += &if let Some(h) = l.strip_prefix("# ") {
+            para(h, 36, true)
+        } else if let Some(h) = l.strip_prefix("## ").or_else(|| l.strip_prefix("### ")) {
+            para(h, 28, true)
+        } else if let Some(item) = l.strip_prefix("- ") {
+            para(&format!("• {item}"), 22, false)
+        } else {
+            para(l, 22, false)
+        };
+    }
+    body += &table(&rows);
     let doc = format!(r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#);
     let types = [("word/document.xml".to_string(), "wordprocessingml.document.main".to_string())];
     pack(vec![("word/document.xml".into(), doc)], &types, "word/document.xml")
@@ -81,36 +129,48 @@ fn xlsx(a: &Value) -> Result<Vec<u8>, String> {
     for (i, sh) in sheets.iter().enumerate() {
         let n = i + 1;
         let mut data = String::new();
+        let mut widths: Vec<usize> = Vec::new();
         for (r, row) in sh["rows"].as_array().into_iter().flatten().enumerate() {
             data += &format!(r#"<row r="{}">"#, r + 1);
             for (c, v) in row.as_array().into_iter().flatten().enumerate() {
                 let at = format!("{}{}", col(c), r + 1);
+                if widths.len() <= c {
+                    widths.resize(c + 1, 8);
+                }
+                let len = v.as_str().filter(|s| !s.starts_with('=')).map_or(8, |s| s.chars().count() + 3);
+                widths[c] = widths[c].max(len.min(60));
+                let st = if r == 0 { r#" s="1""# } else { "" };
                 data += &match v {
-                    Value::Number(x) => format!(r#"<c r="{at}"><v>{x}</v></c>"#),
-                    Value::String(s) if s.starts_with('=') => format!(r#"<c r="{at}"><f>{}</f></c>"#, esc(&s[1..])),
-                    Value::String(s) => format!(r#"<c r="{at}" t="inlineStr"><is><t xml:space="preserve">{}</t></is></c>"#, esc(s)),
-                    Value::Bool(b) => format!(r#"<c r="{at}" t="b"><v>{}</v></c>"#, u8::from(*b)),
+                    Value::Number(x) => format!(r#"<c r="{at}"{st}><v>{x}</v></c>"#),
+                    Value::String(s) if s.starts_with('=') => format!(r#"<c r="{at}"{st}><f>{}</f></c>"#, esc(&s[1..])),
+                    Value::String(s) => format!(r#"<c r="{at}"{st} t="inlineStr"><is><t xml:space="preserve">{}</t></is></c>"#, esc(s)),
+                    Value::Bool(b) => format!(r#"<c r="{at}"{st} t="b"><v>{}</v></c>"#, u8::from(*b)),
                     _ => String::new(),
                 };
             }
             data += "</row>";
         }
+        let cols: String = widths.iter().enumerate().map(|(i, w)| format!(r#"<col min="{0}" max="{0}" width="{w}" customWidth="1"/>"#, i + 1)).collect();
+        let cols = if cols.is_empty() { cols } else { format!("<cols>{cols}</cols>") };
         let name: String = sh["name"].as_str().unwrap_or("").chars().filter(|c| !"[]:*?/\\".contains(*c)).take(31).collect();
         let name = if name.is_empty() { format!("Sheet{n}") } else { name };
         list += &format!(r#"<sheet name="{}" sheetId="{n}" r:id="rId{n}"/>"#, esc(&name));
         let path = format!("xl/worksheets/sheet{n}.xml");
-        parts.push((path.clone(), format!(r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{data}</sheetData></worksheet>"#)));
+        parts.push((path.clone(), format!(r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">{cols}<sheetData>{data}</sheetData></worksheet>"#)));
         types.push((path, "spreadsheetml.worksheet".into()));
         links.push(("worksheet", format!("worksheets/sheet{n}.xml")));
     }
+    parts.push(("xl/styles.xml".into(), r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF2E6B6A"/></patternFill></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf xfId="0"/><xf xfId="0" fontId="1" fillId="2" applyFont="1" applyFill="1"/></cellXfs></styleSheet>"#.to_string()));
+    types.push(("xl/styles.xml".into(), "spreadsheetml.styles".into()));
+    links.push(("styles", "styles.xml".to_string()));
     parts.push(("xl/workbook.xml".into(), format!(r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="{NS_R}"><sheets>{list}</sheets></workbook>"#)));
     parts.push(("xl/_rels/workbook.xml.rels".into(), rels(&links)));
     types.push(("xl/workbook.xml".into(), "spreadsheetml.sheet.main".into()));
     pack(parts, &types, "xl/workbook.xml")
 }
 
-fn textbox(id: u32, y: u32, height: u32, size: u32, lines: &[String]) -> String {
-    let ps: String = lines.iter().map(|l| format!(r#"<a:p><a:r><a:rPr lang="id-ID" sz="{size}"/><a:t>{}</a:t></a:r></a:p>"#, esc(l))).collect();
+fn textbox(id: u32, y: u32, height: u32, size: u32, color: &str, lines: &[String]) -> String {
+    let ps: String = lines.iter().map(|l| format!(r#"<a:p><a:r><a:rPr lang="id-ID" sz="{size}"><a:solidFill><a:srgbClr val="{color}"/></a:solidFill></a:rPr><a:t>{}</a:t></a:r></a:p>"#, esc(l))).collect();
     let ps = if ps.is_empty() { "<a:p/>".to_string() } else { ps };
     format!(r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="Teks {id}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="600000" y="{y}"/><a:ext cx="10992000" cy="{height}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr wrap="square"><a:normAutofit/></a:bodyPr>{ps}</p:txBody></p:sp>"#)
 }
@@ -135,12 +195,14 @@ fn theme() -> String {
 fn pptx(a: &Value) -> Result<Vec<u8>, String> {
     let slides = a["slides"].as_array().filter(|s| !s.is_empty()).ok_or("slides kosong.")?;
     let (mut parts, mut types, mut ids) = (Parts::new(), Parts::new(), String::new());
+    let accent = a["color"].as_str().map(|c| c.trim_start_matches('#')).filter(|c| c.len() == 6 && c.chars().all(|x| x.is_ascii_hexdigit())).unwrap_or("2E6B6A");
+    let bar = format!(r#"<p:sp><p:nvSpPr><p:cNvPr id="4" name="Pita"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="12192000" cy="1500000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="{accent}"/></a:solidFill></p:spPr></p:sp>"#);
     let mut links = vec![("slideMaster", "slideMasters/slideMaster1.xml".to_string())];
     for (i, s) in slides.iter().enumerate() {
         let n = i + 1;
         let title = vec![s["title"].as_str().unwrap_or("").to_string()];
         let bullets: Vec<String> = s["bullets"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|b| format!("• {b}")).collect();
-        let shapes = textbox(2, 400_000, 1_100_000, 3600, &title) + &textbox(3, 1_700_000, 4_600_000, 2000, &bullets);
+        let shapes = bar.clone() + &textbox(2, 300_000, 900_000, 3600, "FFFFFF", &title) + &textbox(3, 1_800_000, 4_600_000, 2000, "222222", &bullets);
         let path = format!("ppt/slides/slide{n}.xml");
         parts.push((path.clone(), format!("<p:sld {NS_P}>{}</p:sld>", tree(&shapes))));
         parts.push((format!("ppt/slides/_rels/slide{n}.xml.rels"), rels(&[("slideLayout", "../slideLayouts/slideLayout1.xml".into())])));
