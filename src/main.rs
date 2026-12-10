@@ -35,6 +35,7 @@ mod hf;
 mod home;
 mod jobs;
 mod ollama;
+mod pets;
 mod pyportable;
 mod server;
 mod storage;

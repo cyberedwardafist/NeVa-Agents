@@ -44,7 +44,7 @@ const SECRETS: [&[&str]; 5] = [
 
 #[derive(RustEmbed)]
 #[folder = "web/"]
-struct Web;
+pub(crate) struct Web;
 
 pub struct Inner {
     pub store: Store,
@@ -1860,6 +1860,7 @@ pub async fn start() -> io::Result<Running> {
         // --- bagian 4 ---
         .merge(crate::storage_move::routes())
         .merge(crate::ollama::routes())
+        .merge(crate::pets::routes())
         .merge(crate::graphify::routes())
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(320 * 1024 * 1024))

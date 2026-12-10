@@ -1,9 +1,25 @@
 # Changelog
 
+## 2.3.0
+- **Baru: Kelola pet.** Di laci Tema latar & Pet, tab **Pet** kini punya tombol **Kelola pet** di bagian bawah. Tombol itu membuka halaman Kelola pet (menggantikan isi tab, tombol "Pet" di kiri atas untuk kembali) dengan dua tab:
+  - **Tambah**: pasang pet dari **berkas zip** (pilih atau seret) atau dari **Petdex** (`cubone-3d` atau `npx petdex@latest install cubone-3d`). Hasilnya diperiksa dulu: pratinjau beranimasi, nama bisa diubah, dan **log pemasangan** langsung tampil. Pet baru masuk ke daftar hanya setelah klik **Tambahkan**, lalu siap dipakai (ada tombol "Keluarkan sekarang"). Id yang sudah ada menawarkan "Timpa pet lama".
+  - **Kelola**: semua pet (bawaan + kustom) dengan saklar **aktif/nonaktif** (nonaktif = tidak muncul di layar maupun di pilihan) dan tombol **hapus** untuk pet kustom (dua kali klik). Pet bawaan hanya bisa dinonaktifkan.
+- Format pet = atlas Codex: `pet.json` + `spritesheet.webp|png` tepat 1536x1872. Zip tidak pernah diekstrak ke path buatan zip (hanya dua berkas itu dibaca ke memori, dengan batas ukuran). Perintah Petdex dijalankan dengan `HOME` dialihkan ke folder sementara, dan hanya bentuk `npx petdex@latest install <nama>` yang diterima (nama dibatasi huruf kecil, angka, `-`, `_`).
+- Penyimpanan: `<folder data>/pets/<id>/` (+ `state.json` untuk daftar nonaktif). API baru: `/api/pets*` (`src/pets.rs`, dengan tes).
+- Berubah/baru: `src/pets.rs`, `src/main.rs`, `src/server.rs`, `web/js/petmgr.js`, `web/js/pets.js`, `web/css/pets.css`, `Cargo.toml`, `Cargo.lock`.
+- Catatan jujur: bagian Rust diuji di crate terpisah (tes unit + server uji dengan zip cubone-3d asli dan `npx` tiruan), belum dikompilasi/dijalankan di Windows asli; jalur `npx petdex` sungguhan (unduhan jaringan) belum diuji.
+
+## 2.2.12
+- **Perbaikan: Standby masih jadi jendela besar putih dan pulau tidak di tengah.** `tao` mengubah ukuran jendela lewat `SetWindowPos` asinkron (`SWP_ASYNCWINDOWPOS`) yang bisa tertimpa perubahan bingkai/maximize yang diantrekan, sehingga jendela tetap 1280x840 sementara posisinya sudah dihitung untuk lebar pulau (pil tampak bergeser ke kanan di dalam jendela putih). Kini `island_place()` di `src/window.rs` juga memaksa posisi + ukuran sekaligus dan sinkron lewat Win32 (`ShowWindow(SW_RESTORE)` + `SetWindowPos`), dipanggil setiap kali pulau dipasang/diubah ukurannya.
+- Ditambah: dependensi `windows-sys` 0.52 (khusus Windows) di `Cargo.toml`.
+- Berubah: `src/window.rs`, `Cargo.toml`, `Cargo.lock`.
+- Catatan jujur: belum dikompilasi/dijalankan di Windows asli. Jalankan tanpa `--locked` agar `Cargo.lock` memperbarui `windows-sys`.
+
 ## 2.2.11
 - **Perbaikan: pratinjau HTML (tampilan Hasil) melengkung dan terpotong di sudut.** Penyebabnya bentrok nama class: panel memberi `.fp-body` class `live`, sementara `web/css/models.css` punya rule global `.live` (pil status model) dengan `border-radius:99px`, padding, dan `inline-flex`. Pil status model kini memakai class `.mdl-live`, jadi panel berkas, overlay mode Live, tombol mic, dan terminal update tidak lagi ikut kena gaya pil.
 - **Perbaikan: Standby jadi jendela besar putih, bukan cuma pulau.** Bila jendela sedang maksimal saat masuk Standby, tao menjalankan `set_maximized(false)`/`set_decorations(false)` secara tertunda, sehingga "un-maximize" jalan setelah jendela dikecilkan dan mengembalikannya ke ukuran normal. Kini `src/window.rs` memasang ulang ukuran + posisi pulau beberapa kali sesudah masuk Standby (40/150/400/900 ms), mengingat ukuran pulau terakhir dari halaman, dan memaksa latar WebView2 transparan (`set_background_color`) supaya di luar pulau tembus ke desktop.
-- Berubah: `web/css/models.css`, `web/js/models.js`, `src/window.rs`, `Cargo.toml`, `Cargo.lock`.
+- **Seret pet lebih stabil, juga saat ada lebih dari satu pet.** Pet tidak lagi tertinggal dari kursor atau tersangkut di pet lain: elemen dinaikkan ke depan sebelum pointer ditangkap (dulu dipindah di DOM saat seret sudah jalan, sehingga capture lepas), pet langsung berhenti dan keluar dari interaksi begitu ditekan (titik awal seret = posisi saat diangkat, tidak meloncat balik), posisi digambar sekali per frame, `lostpointercapture` ikut mengakhiri seret, dan bayangan dimatikan selama diseret supaya lebih ringan.
+- Berubah: `web/css/models.css`, `web/js/models.js`, `web/js/pets.js`, `web/css/pets.css`, `src/window.rs`, `Cargo.toml`, `Cargo.lock`.
 
 ## 2.2.10
 - **Panel berkas kini punya tab** (seperti panel Claude): setiap berkas yang dibuka dari chat masuk ke tab sendiri, bisa berpindah dan menutup tab satu per satu (maks 8 tab; yang tertua otomatis dilepas). Membuka berkas yang tabnya sudah ada memuat ulang isinya dari disk. Tombol **+** membuka folder kerja percakapan di tab baru, dan **Ctrl/Cmd + klik** pada berkas di daftar folder/zip membukanya di tab baru. Tombol Perbesar dan Tutup panel kini ada di baris tab.

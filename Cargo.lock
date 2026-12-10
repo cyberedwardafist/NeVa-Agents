@@ -1696,7 +1696,7 @@ dependencies = [
 
 [[package]]
 name = "neva-agents"
-version = "2.2.11"
+version = "2.3.0"
 dependencies = [
  "axum",
  "chrono",
@@ -1717,6 +1717,7 @@ dependencies = [
  "tar",
  "tokio",
  "tokio-stream",
+ "windows-sys 0.52.0",
  "winres",
  "wry",
  "zip",

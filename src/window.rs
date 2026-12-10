@@ -68,11 +68,32 @@ fn island_place(window: &Window, w: f64, h: f64) {
     if let Some(m) = window.current_monitor().or_else(|| window.primary_monitor()) {
         let sf = m.scale_factor();
         let (mp, ms) = (m.position(), m.size());
+        let (pw, ph) = ((w * sf).round() as i32, (h * sf).round() as i32);
         let x = mp.x as f64 + (ms.width as f64 - w * sf) / 2.0;
         let y = mp.y as f64 + ISLAND_TOP * sf;
         window.set_outer_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+        // tao mengubah ukuran lewat SetWindowPos *asinkron* (SWP_ASYNCWINDOWPOS) dan bisa tertimpa perubahan
+        // bingkai/maximize yang diantrekan. Akibatnya jendela tetap 1280x840 (putih) dengan pil di tengahnya.
+        // Paksa ukuran + posisi sekaligus, sinkron, lewat Win32.
+        force_rect(window, x.round() as i32, y.round() as i32, pw, ph);
     }
 }
+
+/// Windows: set posisi + ukuran jendela sekaligus dan sinkron (tanpa bingkai, jadi ukuran luar = ukuran klien).
+#[cfg(windows)]
+fn force_rect(w: &Window, x: i32, y: i32, wd: i32, ht: i32) {
+    use tao::platform::windows::WindowExtWindows;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, ShowWindow, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER,
+    };
+    let hwnd = w.hwnd() as _;
+    unsafe {
+        ShowWindow(hwnd, SW_RESTORE);
+        SetWindowPos(hwnd, std::ptr::null_mut(), x, y, wd, ht, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+#[cfg(not(windows))]
+fn force_rect(_w: &Window, _x: i32, _y: i32, _wd: i32, _ht: i32) {}
 
 /// Folder data WebView2 (cache, cookie, sesi). Ikut lokasi pilihan pengguna, bukan AppData di drive C.
 /// Diatur lewat variabel lingkungan resmi WebView2 supaya tidak bergantung pada API wry yang berubah-ubah.

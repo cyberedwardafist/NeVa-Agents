@@ -1,10 +1,13 @@
 // Pet: teman kecil bergaya pixel-art yang melayang di layar. Bisa dikeluarkan lebih dari satu (maks 6) dan mereka saling berinteraksi:
 // menyapa, berkunjung, bermain bersama, dan kejar-kejaran. Semuanya juga bereaksi pada status NeVa (bekerja / menunggu izin / gagal / selesai).
 // Format aset = atlas "Codex pet": 1536x1872 px, 8 kolom x 9 baris, bingkai 192x208 (web/assets/pets/<id>/spritesheet.webp).
-// Daftar pet ada di web/assets/pets/pets.json; menambah pet = taruh folder baru + satu entri di berkas itu.
+// Pet bawaan ada di web/assets/pets/pets.json. Pet buatan pengguna (zip / petdex) disimpan di <folder data>/pets dan
+// dilayani lewat /api/pets; dikelola dari tombol "Kelola pet" (js/petmgr.js). Pet nonaktif disembunyikan dari layar dan pilihan.
 // Baris atlas: 0 diam, 1 lari kanan, 2 lari kiri, 3 melambai, 4 melompat, 5 gagal, 6 menunggu, 7 bekerja, 8 meninjau.
 import { h, icon } from './util.js';
 import { chatBus } from './chat.js';
+import { api } from './api.js';
+import { buildManager } from './petmgr.js';
 
 const KEY = 'neva.pet.v2';
 const KEY_OLD = 'neva.pet'; // versi 2.2.6: satu pet
@@ -40,7 +43,11 @@ let cfg = { on: true, size: 'm', wander: true, interact: true, list: [] };
 })();
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch { /* abaikan */ } };
 
-export let PETS = [];
+export let PETS = [];          // semua pet: bawaan + buatan pengguna
+let BUILTIN = [];              // dari pets.json
+let disabled = new Set();      // id pet yang dinonaktifkan pengguna
+export const isPetDisabled = (id) => disabled.has(id);
+const usable = () => PETS.filter((p) => !disabled.has(p.id));
 const sizeK = () => (PET_SIZES.find((s) => s[0] === cfg.size) || PET_SIZES[1])[2];
 const dims = () => { const k = sizeK(); return { w: Math.round(FW * k), hgt: Math.round(FH * k), k }; };
 const petById = (id) => PETS.find((p) => p.id === id);
@@ -52,7 +59,7 @@ let baseTimer = 0;
 class Pet {
   constructor(rec) {
     this.rec = rec;
-    this.base = 'idle'; this.temp = null; this.walk = null; this.drag = false; this.lock = false;
+    this.base = 'idle'; this.temp = null; this.walk = null; this.drag = false; this.held = false; this.lock = false;
     this.frame = 0; this.acc = 0; this.key = ''; this.x = 0; this.y = 0; this.dir = 'right';
     this.sayText = ''; this.sayUntil = 0; this.sayTimer = 0;
     this.wanderAt = performance.now() + rand(4000, 9000);
@@ -86,7 +93,7 @@ class Pet {
     this.el.classList.toggle('low', this.y < 90); // gelembung pindah ke bawah bila di tepi atas
     if (remember) { this.rec.fx = innerWidth - w > 0 ? this.x / (innerWidth - w) : 1; this.rec.fy = innerHeight - hgt > 0 ? this.y / (innerHeight - hgt) : 1; }
   }
-  free() { return cfg.on && chatBase === 'idle' && this.base === 'idle' && !this.temp && !this.walk && !this.drag && !this.lock; }
+  free() { return cfg.on && chatBase === 'idle' && this.base === 'idle' && !this.temp && !this.walk && !this.drag && !this.held && !this.lock; }
   state() { return this.drag ? 'jump' : this.temp ? this.temp.s : this.walk ? this.dir : this.base; }
 
   say(text, ms = 1800) {
@@ -115,7 +122,7 @@ class Pet {
 
   update(dt, now) {
     if (this.temp && now > this.temp.until) { this.temp = null; this.wanderAt = now + rand(6000, 14000); }
-    if (this.walk && (this.base !== 'idle' || this.drag)) this.walk = null;
+    if (this.walk && (this.base !== 'idle' || this.drag || this.held)) this.walk = null;
     if (this.walk) {
       const w = this.walk, dx = w.tx - this.x, dy = w.ty - this.y, dist = Math.hypot(dx, dy), step = w.speed * (sizeK() / 0.55) ** 0.5 * dt;
       if (Math.abs(dx) > 2) this.dir = dx > 0 ? 'right' : 'left';
@@ -135,28 +142,46 @@ class Pet {
   }
 
   bind() {
-    let down = null;
+    // Seret yang stabil:
+    //  - pet langsung berhenti dan "dipegang" sejak pointerdown (tidak lagi jalan/diajak interaksi sebelum ambang 5 px),
+    //    jadi titik awal seret = posisi saat diangkat, tidak meloncat balik;
+    //  - elemen dinaikkan ke paling depan SEBELUM setPointerCapture (memindah node di DOM saat seret melepas capture,
+    //    itu yang membuat pet tertinggal / tersangkut di pet lain);
+    //  - posisi digambar sekali per frame (rAF) dari posisi pointer terakhir, bukan per event.
+    let down = null, raf = 0;
     const sp = this.sprite;
+    const paint = () => { raf = 0; if (down?.moved) this.put(down.ox + down.cx - down.px, down.oy + down.cy - down.py, false); };
     sp.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
-      down = { px: e.clientX, py: e.clientY, ox: this.x, oy: this.y, moved: false };
-      sp.setPointerCapture(e.pointerId);
+      if (e.button !== 0 || !e.isPrimary || down) return;
+      e.preventDefault();
+      if (this.el.nextElementSibling) document.body.append(this.el); // ke depan dulu, baru tangkap pointer
+      this.held = true; this.walk = null; abortInter(this);
+      down = { id: e.pointerId, px: e.clientX, py: e.clientY, cx: e.clientX, cy: e.clientY, ox: this.x, oy: this.y, moved: false };
+      try { sp.setPointerCapture(e.pointerId); } catch { /* abaikan */ }
     });
     sp.addEventListener('pointermove', (e) => {
-      if (!down) return;
-      const dx = e.clientX - down.px, dy = e.clientY - down.py;
-      if (!down.moved && Math.hypot(dx, dy) > 5) { down.moved = true; this.drag = true; this.walk = null; abortInter(this); this.el.classList.add('drag'); document.body.append(this.el); }
-      if (down.moved) this.put(down.ox + dx, down.oy + dy, false);
+      if (!down || e.pointerId !== down.id) return;
+      down.cx = e.clientX; down.cy = e.clientY;
+      if (!down.moved && Math.hypot(down.cx - down.px, down.cy - down.py) > 5) {
+        down.moved = true; this.drag = true; this.temp = null; this.el.classList.add('drag');
+        // mulai dari posisi pointer sekarang supaya tidak meloncat sejauh ambang
+        down.ox = this.x; down.oy = this.y; down.px = down.cx; down.py = down.cy;
+      }
+      if (down.moved && !raf) raf = requestAnimationFrame(paint);
     });
-    const end = () => {
-      if (!down) return;
-      const moved = down.moved; down = null; this.drag = false; this.el.classList.remove('drag');
+    const end = (e) => {
+      if (!down || (e && e.pointerId !== down.id)) return;
+      cancelAnimationFrame(raf); raf = 0;
+      if (down.moved) paint(); // posisi terakhir pointer
+      const moved = down.moved; down = null; this.drag = false; this.held = false; this.el.classList.remove('drag');
       if (moved) { this.put(this.x, this.y); save(); this.wanderAt = performance.now() + 8000; neighbourGreet(this); }
       else if (this.base === 'idle') this.act('wave', 1, pick(['Halo!', 'Hai!', 'Hmm?']));
       else this.act('jump');
     };
     sp.addEventListener('pointerup', end);
     sp.addEventListener('pointercancel', end);
+    sp.addEventListener('lostpointercapture', end);
+    sp.addEventListener('dragstart', (e) => e.preventDefault());
     sp.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); this.act('wave', 1, 'Halo!'); } });
   }
   destroy() { clearTimeout(this.sayTimer); abortInter(this); this.el.remove(); }
@@ -199,7 +224,7 @@ function startInter(type, a, b) {
 function stepInter(now) {
   if (!inter) return;
   const { a, b } = inter;
-  if (chatBase !== 'idle' || !pets.has(a.rec.uid) || !pets.has(b.rec.uid) || a.drag || b.drag) return finishInter(now);
+  if (chatBase !== 'idle' || !pets.has(a.rec.uid) || !pets.has(b.rec.uid) || a.drag || b.drag || a.held || b.held) return finishInter(now);
   if (inter.type === 'chase' && inter.phase === 'run') {
     const dist = Math.hypot(a.x - b.x, a.y - b.y), { w, hgt } = dims();
     if (dist < w * 0.6) { a.stop(); b.stop(); a.act('jump', 1, 'Kena!'); b.act('jump', 1, 'Aduh!'); inter.phase = 'end'; inter.at = now + 1700; return; }
@@ -280,7 +305,7 @@ export const petConfig = () => ({ ...cfg, list: cfg.list.map((r) => ({ ...r })) 
 
 function spawn(rec) { const p = new Pet(rec); pets.set(rec.uid, p); return p; }
 function addPet(id) {
-  if (cfg.list.length >= MAX || !petById(id)) return;
+  if (cfg.list.length >= MAX || !petById(id) || disabled.has(id)) return;
   const n = cfg.list.length;
   const rec = { uid: Math.max(0, ...cfg.list.map((r) => r.uid)) + 1, id, fx: clamp(0.97 - n * 0.13 - rand(0, 0.04), 0.05, 1), fy: clamp(0.96 - rand(0, 0.14), 0, 1) };
   cfg.list.push(rec);
@@ -306,12 +331,40 @@ export function setPet(patch) {
   notify();
 }
 
+// ---------------------------------------------------------------- perpustakaan (bawaan + kustom)
+const libSubs = new Set();
+const onLib = (f) => { libSubs.add(f); return () => libSubs.delete(f); };
+/** Baca ulang daftar pet kustom + status nonaktif dari server, lalu sinkronkan pet yang tampil di layar. */
+export async function reloadLibrary() {
+  let custom = [];
+  try { const r = await api('GET', '/api/pets'); custom = r.pets || []; disabled = new Set(r.disabled || []); } catch { /* server lama / belum ada: pakai bawaan saja */ }
+  const ids = new Set(BUILTIN.map((p) => p.id));
+  PETS = [...BUILTIN, ...custom.filter((p) => !ids.has(p.id))];
+  // pet yang dihapus / dinonaktifkan keluar dari layar
+  for (const r of [...cfg.list]) if (!petById(r.id) || disabled.has(r.id)) { cfg.list = cfg.list.filter((x) => x !== r); pets.get(r.uid)?.destroy(); pets.delete(r.uid); }
+  // pet yang sheet-nya berubah (ditimpa) dimuat ulang
+  pets.forEach((p) => p.skin());
+  save(); libSubs.forEach((f) => f()); notify();
+}
+/** Aktifkan / nonaktifkan satu pet. Menonaktifkan = pet hilang dari layar dan dari pilihan. */
+export async function setPetEnabled(id, enabled) {
+  await api('POST', '/api/pets/toggle', { id, enabled });
+  await reloadLibrary();
+}
+/** Keluarkan pet bila belum ada di layar (dipakai setelah pet baru ditambahkan). */
+function activatePet(id) {
+  if (!cfg.list.some((r) => r.id === id)) togglePet(id);
+}
+
 export async function mountPet() {
-  try { PETS = await (await fetch('/assets/pets/pets.json')).json(); } catch { PETS = []; }
+  try { BUILTIN = await (await fetch('/assets/pets/pets.json')).json(); } catch { BUILTIN = []; }
+  PETS = [...BUILTIN];
+  try { const r = await api('GET', '/api/pets'); disabled = new Set(r.disabled || []); const ids = new Set(BUILTIN.map((p) => p.id)); PETS = [...BUILTIN, ...(r.pets || []).filter((p) => !ids.has(p.id))]; } catch { /* abaikan */ }
   if (!PETS.length) return;
-  cfg.list = cfg.list.filter((r) => petById(r.id)).slice(0, MAX);
+  cfg.list = cfg.list.filter((r) => petById(r.id) && !disabled.has(r.id)).slice(0, MAX);
   cfg.list.forEach(spawn);
   requestAnimationFrame(loop);
+  libSubs.forEach((f) => f());
   notify();
 }
 
@@ -323,17 +376,27 @@ export function petPane() {
   const chkOn = chk('on'), chkWander = chk('wander'), chkInter = chk('interact');
   const sizes = h('div', { class: 'pt-seg', role: 'group', 'aria-label': 'Ukuran pet' },
     PET_SIZES.map(([id, label]) => h('button', { type: 'button', 'data-id': id, 'aria-pressed': 'false', onclick: () => setPet({ size: id }) }, label)));
-  const pane = h('div', { class: 'sc-pane', id: 'sc-pane-pet', role: 'tabpanel' },
+  const main = h('div', { class: 'pt-main' },
     h('p', { class: 'sc-sub' }, 'Keluarkan satu atau lebih teman kecil (maks ', String(MAX), '). Mereka bekerja saat NeVa bekerja, saling menyapa, bermain, dan kejar-kejaran. ', count),
     list,
     h('div', { class: 'pt-opts' },
       h('label', { class: 'pt-row' }, h('span', {}, 'Tampilkan pet'), chkOn),
       h('label', { class: 'pt-row' }, h('span', {}, 'Berkeliaran sendiri'), chkWander),
       h('label', { class: 'pt-row' }, h('span', {}, 'Saling berinteraksi'), chkInter),
-      h('div', { class: 'pt-row' }, h('span', {}, 'Ukuran'), sizes)));
+      h('div', { class: 'pt-row' }, h('span', {}, 'Ukuran'), sizes)),
+    h('div', { class: 'pt-foot' },
+      h('button', { class: 'pt-manage', type: 'button', onclick: () => openMgr('add') }, icon('upload'), h('span', {}, 'Kelola pet'), icon('chev'))));
+  // Halaman Kelola pet menggantikan isi tab (bukan jendela baru); tombol "Pet" di kepalanya kembali ke sini.
+  const mgr = buildManager({
+    back: () => { mgr.hidden = true; main.hidden = false; },
+    all: () => PETS, isDisabled: isPetDisabled, setEnabled: setPetEnabled, reload: reloadLibrary, onLib, activate: activatePet,
+  });
+  mgr.hidden = true;
+  const openMgr = (t) => { main.hidden = true; mgr.hidden = false; mgr.open(t); };
+  const pane = h('div', { class: 'sc-pane', id: 'sc-pane-pet', role: 'tabpanel' }, main, mgr);
 
   const draw = () => {
-    list.replaceChildren(...PETS.map((p) => {
+    list.replaceChildren(...usable().map((p) => {
       const k = 0.5, w = FW * k, hh = FH * k;
       const thumb = h('div', { class: 'pt-thumb' }, h('i', { style: `width:${w}px;height:${hh}px;background-image:url("${p.sheet}");background-size:${COLS * w}px ${ROWS * hh}px;--end:${-6 * w}px` }));
       return h('button', { class: 'sc-card pt-card', type: 'button', 'data-id': p.id, 'aria-pressed': 'false', title: p.description, onclick: () => togglePet(p.id) },
@@ -349,6 +412,7 @@ export function petPane() {
     count.textContent = `Aktif: ${c.list.length}/${MAX}`;
   };
   onPetChange((c) => { if (!list.children.length && PETS.length) draw(); else sync(c); });
+  onLib(draw); // daftar berubah (pet ditambah / dihapus / dinonaktifkan)
   if (PETS.length) draw();
   return pane;
 }

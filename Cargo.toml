@@ -1,6 +1,6 @@
 [package]
 name = "neva-agents"
-version = "2.2.11"
+version = "2.3.0"
 edition = "2021"
 rust-version = "1.79"
 description = "NeVa Agents - asisten agen lokal (Rust, jendela WebView2)."
@@ -35,6 +35,9 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 flate2 = "1"
 tar = "0.4"
 # Bagian 1-3 tidak menambah dependensi (tes memakai axum/tokio/reqwest yang sudah ada).
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winres = "0.1"

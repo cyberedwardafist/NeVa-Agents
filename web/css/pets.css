@@ -27,12 +27,99 @@ div.pt-row{cursor:default}
 .pt-seg button[aria-pressed=true]{background:var(--accent-soft);color:var(--text);box-shadow:inset 0 0 0 1px var(--accent)}
 .pt-seg button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 
+/* ---- tombol "Kelola pet" + halaman Kelola pet (js/petmgr.js) ---- */
+.pt-main,.pm{display:flex;flex-direction:column;min-height:0;flex:1 1 auto}
+.pt-main[hidden],.pm[hidden],.pm-view[hidden],.pm-src[hidden]{display:none}
+.pt-foot{border-top:1px solid var(--edge);padding:8px 12px 12px}
+.pt-manage{display:flex;align-items:center;gap:9px;width:100%;padding:9px 12px;border:1px solid var(--edge);border-radius:12px;background:var(--surface);color:var(--text);font:600 13px var(--sans);cursor:pointer;text-align:left}
+.pt-manage span{flex:1}
+.pt-manage svg{width:16px;height:16px;color:var(--muted)}
+.pt-manage:hover{border-color:var(--line2)}
+.pt-manage:focus-visible,.pm-back:focus-visible,.pm-btn:focus-visible,.pm-drop:focus-visible,.pm-del:focus-visible,.pm-link:focus-visible,.pm-input:focus-visible,.pm-sw input:focus-visible+span,.pm-log:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+.pm{overflow:hidden}
+.pm-head{display:flex;align-items:center;gap:8px;padding:2px 14px 8px 8px;font-size:14px}
+.pm-back{display:inline-flex;align-items:center;gap:2px;padding:5px 9px 5px 5px;border:0;border-radius:9px;background:none;color:var(--muted);font:600 13px var(--sans);cursor:pointer}
+.pm-back:hover{color:var(--text);background:var(--surface2)}
+.pm-back svg{width:16px;height:16px}
+.pm-tabs{margin:0 12px 8px}
+.pm-tabs .sc-tab{flex:1;padding:5px 10px}
+.pm-body{flex:1 1 auto;min-height:0;overflow:auto}
+.pm-view{display:flex;flex-direction:column;gap:10px;padding:2px 12px 14px}
+.pm-seg{align-self:stretch}
+.pm-seg button{flex:1}
+.pm-drop{display:flex;flex-direction:column;align-items:center;gap:3px;width:100%;padding:18px 12px;border:1.5px dashed var(--line2);border-radius:14px;background:var(--surface2);color:var(--text);font:500 12.5px var(--sans);cursor:pointer;text-align:center}
+.pm-drop svg{width:22px;height:22px;color:var(--accent);margin-bottom:2px}
+.pm-drop b{font-size:13.5px}
+.pm-drop span,.pm-drop small{color:var(--muted)}
+.pm-drop small{font-size:11.5px;margin-top:3px}
+.pm-drop:hover,.pm-drop.over{border-color:var(--accent);background:var(--accent-soft)}
+.pm-src{display:flex;flex-direction:column;gap:7px}
+.pm-lbl{font-size:12px;font-weight:600;color:var(--muted)}
+.pm-row{display:flex;gap:6px}
+.pm-input{flex:1;min-width:0;padding:8px 10px;border:1px solid var(--edge);border-radius:10px;background:var(--surface);color:var(--text);font:500 13px var(--sans)}
+.pm-cmd{display:block;padding:6px 9px;border-radius:8px;background:var(--surface2);border:1px solid var(--edge);font:11.5px ui-monospace,Consolas,monospace;color:var(--muted);overflow-x:auto;white-space:nowrap}
+.pm-hint{font-size:11.5px;line-height:1.45;color:var(--muted)}
+.pm-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:7px 13px;border:1px solid var(--edge);border-radius:10px;background:var(--surface);color:var(--text);font:600 12.5px var(--sans);cursor:pointer;white-space:nowrap}
+.pm-btn:hover{border-color:var(--line2)}
+.pm-btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.pm-btn:disabled{opacity:.55;cursor:default}
+.pm-btn svg{width:14px;height:14px;stroke-width:2.4}
+.pm-link{border:0;background:none;padding:0;color:var(--accent);font:600 12px var(--sans);text-decoration:underline;cursor:pointer}
+
+.pm-res:empty{display:none}
+.pm-card{display:flex;flex-direction:column;gap:10px;padding:11px;border:1px solid var(--edge);border-radius:14px;background:var(--surface)}
+.pm-card.ok{border-color:var(--ok)}
+.pm-state{display:flex;align-items:center;gap:8px;font:600 12.5px var(--sans)}
+.pm-state svg{width:16px;height:16px;flex:none}
+.pm-state.err{color:var(--danger)}
+.pm-state.ok{color:var(--ok)}
+.pm-spin{width:14px;height:14px;border-radius:50%;border:2px solid var(--line2);border-top-color:var(--accent);animation:pm-rot .8s linear infinite;flex:none}
+@keyframes pm-rot{to{transform:rotate(360deg)}}
+.pm-log{margin:0;max-height:150px;overflow:auto;padding:8px 10px;border-radius:9px;background:var(--bg2);border:1px solid var(--edge);font:11.5px/1.5 ui-monospace,Consolas,monospace;color:var(--muted);white-space:pre-wrap;word-break:break-word}
+.pm-logwrap summary{cursor:pointer;font:600 12px var(--sans);color:var(--muted);margin-bottom:6px}
+.pm-prev{display:flex;gap:10px;align-items:stretch}
+.pm-prev-art{flex:none;width:112px;display:grid;place-items:end center;border-radius:12px;background:radial-gradient(70% 60% at 50% 100%,var(--accent-soft),transparent 75%),var(--bg2);padding-bottom:4px;overflow:hidden}
+.pm-prev-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:5px}
+.pm-prev-meta small{color:var(--muted);font-size:11px;word-break:break-all}
+.pm-desc{margin:0;font-size:11.5px;line-height:1.4;color:var(--muted);display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+.pm-actions{display:flex;gap:6px;flex-wrap:wrap}
+.pm-note{padding:7px 9px;border-radius:9px;font-size:12px;line-height:1.4}
+.pm-note[hidden]{display:none}
+.pm-note.err{background:var(--danger-soft);color:var(--danger)}
+.pm-note.warn{background:var(--warn-soft);color:var(--warn)}
+
+.pm-thumb{display:grid;place-items:end center;overflow:hidden}
+.pm-thumb i{display:block;background-repeat:no-repeat;animation:pt-idle 1.2s steps(6) infinite}
+.pm-sum{margin:0;font-size:12px;line-height:1.45;color:var(--muted)}
+.pm-list{display:flex;flex-direction:column;gap:6px}
+.pm-item{display:flex;align-items:center;gap:10px;padding:6px 8px 6px 6px;border:1px solid var(--edge);border-radius:12px;background:var(--surface)}
+.pm-item .pm-thumb{flex:none;width:58px;height:62px;border-radius:9px;background:var(--bg2)}
+.pm-item.off .pm-thumb{opacity:.45;filter:grayscale(1)}
+.pm-item.off .pm-name{opacity:.6}
+.pm-name{flex:1;min-width:0}
+.pm-name b{display:block;font-size:13px;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pm-name small{font-size:11px;color:var(--muted)}
+.pm-del{display:inline-flex;align-items:center;justify-content:center;min-width:30px;height:30px;padding:0 6px;border:1px solid transparent;border-radius:9px;background:none;color:var(--muted);font:600 11.5px var(--sans);cursor:pointer}
+.pm-del svg{width:16px;height:16px}
+.pm-del:hover{color:var(--danger);background:var(--danger-soft)}
+.pm-del.arm{color:var(--danger);background:var(--danger-soft);border-color:var(--danger)}
+.pm-sw{position:relative;display:inline-block;width:36px;height:21px;flex:none;cursor:pointer}
+.pm-sw input{position:absolute;inset:0;opacity:0;margin:0;cursor:pointer}
+.pm-sw span{position:absolute;inset:0;border-radius:999px;background:var(--line2);transition:background .15s}
+.pm-sw span::after{content:"";position:absolute;left:2px;top:2px;width:17px;height:17px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.3);transition:transform .15s}
+.pm-sw input:checked+span{background:var(--accent)}
+.pm-sw input:checked+span::after{transform:translateX(15px)}
+.pm-sw input:disabled{cursor:default}
+@media (prefers-reduced-motion:reduce){.pm-thumb i{animation:none}.pm-spin{animation:none}.pm-sw span,.pm-sw span::after{transition:none}}
+
 /* ---- pet di layar ---- */
 .pet{position:fixed;left:0;top:0;z-index:56;pointer-events:none;will-change:transform}
 .pet[hidden]{display:none}
 .pet-sprite{position:relative;pointer-events:auto;cursor:grab;background-repeat:no-repeat;touch-action:none;user-select:none;-webkit-user-select:none;outline:none;filter:drop-shadow(0 4px 6px rgba(0,0,0,.28))}
 .pet-sprite:focus-visible{outline:2px dashed var(--accent);outline-offset:2px;border-radius:10px}
-.pet.drag .pet-sprite{cursor:grabbing}
+.pet.drag{z-index:57}
+.pet.drag .pet-sprite{cursor:grabbing;filter:none} /* tanpa bayangan saat diseret: lebih ringan digambar ulang */
 .pet-bubble{position:absolute;left:50%;bottom:calc(100% - 4px);transform:translateX(-50%);max-width:200px;padding:5px 10px;border-radius:12px;background:var(--glass2);color:var(--text);border:1px solid var(--edge);box-shadow:var(--shadow);font:500 12px/1.3 var(--sans);white-space:nowrap;pointer-events:none;animation:pt-pop .18s ease-out}
 .pet-bubble::after{content:"";position:absolute;left:50%;top:100%;width:8px;height:8px;margin:-4px 0 0 -4px;transform:rotate(45deg);background:var(--glass2);border-right:1px solid var(--edge);border-bottom:1px solid var(--edge)}
 .pet-bubble[hidden]{display:none}
