@@ -173,3 +173,11 @@ details.adv[open]>summary{margin-bottom:12px}
 
 .eng-row .led{width:9px;height:9px;border-radius:50%;background:var(--faint)}
 .eng-row .led.on{background:var(--ok)}
+
+/* lockup merek (sidebar & setup): wordmark NeVa + AGENTS, senada dengan layar pembuka */
+.lockup{display:inline-flex;flex-direction:column;align-items:flex-start;gap:5px;line-height:1}
+.lockup svg{display:block;height:19px;width:auto;overflow:visible}
+.lockup .lk-sub{font:500 7.5px/1 var(--sans);letter-spacing:.86em;margin-right:-.86em;color:var(--muted);text-transform:uppercase;padding-left:1px}
+.lockup.lg svg{height:26px}.lockup.lg .lk-sub{font-size:10px}
+.brand .lockup{padding:2px 0 0 2px}
+.setup-brand .lockup{padding:0}

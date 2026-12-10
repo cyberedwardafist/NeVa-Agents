@@ -1,5 +1,5 @@
 // Layar pembuka pertama: pilih tempat NeVa menyimpan semua datanya (bisa dipisah per jenis data).
-import { h, icon, markSvg, bytes, toast } from './util.js';
+import { h, icon, markSvg, brandLockup, bytes, toast } from './util.js';
 import { get, post } from './api.js';
 import { pickPath } from './models.js';
 
@@ -41,7 +41,7 @@ export function runSetup(state) {
     }
 
     const card = h('div', { class: 'setup-scrim' }, h('div', { class: 'setup-card' },
-      h('div', { class: 'setup-brand' }, markSvg(), h('span', {}, 'neva'), h('small', {}, 'agents')),
+      h('div', { class: 'setup-brand' }, brandLockup('lg')),
       h('h2', {}, 'Di mana NeVa menyimpan datanya?'),
       h('p', { class: 'lead' }, 'Model AI, percakapan, vault Obsidian, cache, dan berkas sementara semuanya disimpan di folder yang kamu pilih, bukan otomatis di drive C. Pilihan ini bisa diubah nanti di Pengaturan → Memori & penyimpanan.'),
       drives.length ? h('div', { class: 'field' }, h('label', {}, 'Pilih drive'), h('div', { class: 'variants' }, drives.map(driveCard))) : null,

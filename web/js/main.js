@@ -1,4 +1,4 @@
-import { h, icon, markSvg, toast, groupLabel, debounce, bytes, eta } from './util.js';
+import { h, icon, markSvg, brandLockup, toast, groupLabel, debounce, bytes, eta } from './util.js';
 import { get, post, del } from './api.js';
 import { S, on, emit, activeModel } from './store.js';
 import { mountChat, teardown as teardownChat } from './chat.js';
@@ -124,7 +124,7 @@ function drawSidebar(onlyFoot) {
   listEl = h('div', { class: 'chatlist' });
   side.replaceChildren(
     h('div', { class: 'sb-top' },
-      h('div', { class: 'brand' }, markSvg(), 'neva', h('small', {}, 'agents'), h('button', { class: 'ic-btn sb-toggle', title: 'Tutup sidebar (Ctrl B)', 'aria-label': 'Tutup sidebar', 'aria-expanded': 'true', onclick: toggleSidebar }, icon('panel'))),
+      h('div', { class: 'brand' }, brandLockup(), h('button', { class: 'ic-btn sb-toggle', title: 'Tutup sidebar (Ctrl B)', 'aria-label': 'Tutup sidebar', 'aria-expanded': 'true', onclick: toggleSidebar }, icon('panel'))),
       h('button', { class: 'newchat', onclick: () => { if (location.hash === '#/baru') route(); else location.hash = '#/baru'; } }, icon('plus'), 'Percakapan baru'),
       h('div', { class: 'sb-search' }, icon('search'), q, h('kbd', {}, 'Ctrl K'))),
     h('div', { class: 'sb-scroll' },

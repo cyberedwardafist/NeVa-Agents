@@ -51,13 +51,48 @@ def make_tqdm(label):
             return r
     return P
 
+def _no_symlinks():
+    """Windows: tautan simbolik di cache HF sering rusak (tanpa mode pengembang, atau setelah folder dipindah) dan berujung
+    OSError Errno 22 saat berkas dibuka. Paksa salin berkas biasa. Aman dan hanya memakan sedikit ruang ekstra."""
+    if os.name != 'nt': return
+    try:
+        from huggingface_hub import file_download as fd
+        fd.are_symlinks_supported = lambda *a, **k: False
+    except Exception:
+        pass
+_no_symlinks()
+
+def _readable(path):
+    try:
+        with open(path, 'rb') as f: f.read(1)
+        return True
+    except OSError:
+        return False
+
+def _purge(repo, path, cache):
+    """Buang berkas cache yang rusak (dan kalau perlu seluruh folder repo-nya) supaya diunduh ulang bersih."""
+    try: os.remove(path)
+    except OSError: pass
+    if os.path.lexists(path):
+        import shutil
+        root = os.path.join(cache or os.environ.get('HF_HOME', ''), 'models--' + repo.replace('/', '--'))
+        shutil.rmtree(root, ignore_errors=True)
+
 def cached(repo, name, cache=None, **kw):
-    """Pakai berkas di cache bila sudah ada (jalan tanpa internet), kalau belum baru unduh."""
+    """Pakai berkas di cache bila sudah ada dan bisa dibuka (jalan tanpa internet), kalau belum baru unduh."""
     from huggingface_hub import hf_hub_download
     try:
-        return hf_hub_download(repo, name, cache_dir=cache, local_files_only=True)
+        path = hf_hub_download(repo, name, cache_dir=cache, local_files_only=True)
+        if _readable(path): return path
+        emit(phase='unduh', name=f'{repo} (memperbaiki cache rusak)', done=0, total=0)
+        _purge(repo, path, cache)
     except Exception:
-        return hf_hub_download(repo, name, cache_dir=cache, **kw)
+        pass
+    path = hf_hub_download(repo, name, cache_dir=cache, **kw)
+    if not _readable(path):
+        _purge(repo, path, cache)
+        path = hf_hub_download(repo, name, cache_dir=cache, force_download=True, **kw)
+    return path
 
 def fetch_tts(preset, cache=None):
     p = TTS_PRESETS[preset]
@@ -76,6 +111,7 @@ def explain(e):
     if n in ('ConnectionError', 'ConnectError', 'ConnectTimeout', 'ReadTimeout', 'LocalEntryNotFoundError'):
         return 'Tidak bisa terhubung ke Hugging Face. Periksa koneksi internet lalu coba lagi.'
     if getattr(e, 'errno', None) == 28: return 'Disk penuh. Kosongkan ruang di drive folder NeVa.'
+    if getattr(e, 'errno', None) == 22 or 'Errno 22' in m: return 'Berkas model di cache rusak (tautan Windows tidak valid). Tekan Periksa model untuk mengunduh ulang. ' + m
     return f'{n}: {m}'
 
 def fetch_stt(name, cache=None):
