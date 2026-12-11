@@ -1832,6 +1832,7 @@ pub async fn start() -> io::Result<Running> {
         .route("/api/box/backups", get(crate::box_api::backups))
         .route("/api/box/backup", post(crate::box_api::backup))
         .route("/api/box/restore", post(crate::box_api::restore))
+        .route("/api/box/adopt", post(crate::box_api::adopt))
         .route("/api/box/log", get(crate::box_api::log))
         .route("/api/repos", get(crate::box_api::repos_list).post(crate::box_api::repos_add))
         .route("/api/repos/discard", post(crate::box_api::repos_discard))

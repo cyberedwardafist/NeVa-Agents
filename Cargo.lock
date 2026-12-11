@@ -1696,7 +1696,7 @@ dependencies = [
 
 [[package]]
 name = "neva-agents"
-version = "2.3.6"
+version = "2.3.7"
 dependencies = [
  "axum",
  "chrono",

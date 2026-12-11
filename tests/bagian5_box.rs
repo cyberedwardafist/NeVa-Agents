@@ -20,6 +20,7 @@ struct App {
     base: String,
     token: String,
     client: reqwest::Client,
+    state: PathBuf,
 }
 
 impl Drop for App {
@@ -41,7 +42,7 @@ fn tmp(tag: &str) -> PathBuf {
     d
 }
 
-const SHIM: &str = "#!/usr/bin/env bash\nS=\"$NEVA_SHIM_STATE\"\ncase \"$1\" in\n --status) exit 0;;\n -l) [ -f \"$S/neva-box\" ] && echo neva-box; exit 0;;\n --import) touch \"$S/$2\"; exit 0;;\n --terminate) exit 0;;\n --unregister) rm -f \"$S/$2\"; exit 0;;\n -d) shift 2; cd=/; while [ \"$1\" != \"--\" ]; do case \"$1\" in -u) shift 2;; --cd) cd=\"$2\"; shift 2;; *) shift;; esac; done; shift; cd \"$cd\" 2>/dev/null || { echo 'cd gagal' >&2; exit 1; }; exec \"$@\";;\nesac\nexit 1\n";
+const SHIM: &str = "#!/usr/bin/env bash\nS=\"$NEVA_SHIM_STATE\"\ncase \"$1\" in\n --status) exit 0;;\n -l) [ -f \"$S/neva-box\" ] && echo neva-box; exit 0;;\n --import) [ -f \"$4\" ] || { echo 'rootfs tidak ada' >&2; exit 1; }; touch \"$S/$2\"; exit 0;;\n --export) [ -f \"$S/fail-export\" ] && { echo 'export gagal (uji)' >&2; exit 1; }; echo \"tar-palsu-$2\" > \"$3\"; exit 0;;\n --terminate) exit 0;;\n --unregister) rm -f \"$S/$2\"; exit 0;;\n -d) shift 2; cd=/; while [ \"$1\" != \"--exec\" ]; do [ $# -gt 0 ] || exit 1; case \"$1\" in -u) shift 2;; --cd) cd=\"$2\"; shift 2;; --) echo 'wsl: bentuk -- salah (uji)' >&2; exit 9;; *) shift;; esac; done; shift; cd \"$cd\" 2>/dev/null || { echo 'cd gagal' >&2; exit 1; }; exec \"$@\";;\nesac\nexit 1\n";
 
 fn start() -> (App, PathBuf) {
     let home = tmp("home");
@@ -68,7 +69,7 @@ fn start() -> (App, PathBuf) {
     }
     assert!(!url.is_empty(), "server tidak mulai");
     let (base, q) = url.split_once("/?t=").unwrap();
-    (App { child, _out: out, base: base.to_string(), token: q.to_string(), client: reqwest::Client::new() }, home)
+    (App { child, _out: out, base: base.to_string(), token: q.to_string(), client: reqwest::Client::new(), state }, home)
 }
 
 impl App {
@@ -193,4 +194,141 @@ async fn wait_install(app: &App) -> Value {
         }
     }
     panic!("pemasangan tidak selesai");
+}
+
+async fn pasang(app: &App, home: &Path) {
+    let rootfs = home.join("kosong.tar");
+    fs::write(&rootfs, b"").unwrap();
+    assert_eq!(app.api("POST", "/api/box/install", Some(json!({ "rootfs": s(&rootfs), "limitRam": false }))).await.0, 200);
+    let st = wait_install(app).await;
+    assert_eq!(st["ready"], json!(true), "{st}");
+}
+
+#[tokio::test]
+async fn cadangan_pulihkan_dan_hapus_dengan_cadangan() {
+    if fs::create_dir_all("/work").is_err() {
+        eprintln!("DILEWATI: tidak bisa membuat /work");
+        return;
+    }
+    let (app, home) = start();
+    pasang(&app, &home).await;
+    let bdir = home.join("box").join("backup");
+
+    // repo agar registri ikut dicadangkan
+    let repo = tmp("cad").join("repo-cad-b5");
+    fs::create_dir_all(&repo).unwrap();
+    fs::write(repo.join("main.py"), "print(1)\n").unwrap();
+    let (code, e) = app.api("POST", "/api/repos", Some(json!({ "source": s(&repo) }))).await;
+    assert_eq!(code, 200, "{e}");
+    let rid = e["id"].as_str().unwrap().to_string();
+    assert!(home.join("repos.json").is_file());
+
+    // 1. cadangan dasar: berkas .tar + salinan registri repo
+    let (code, b1) = app.api("POST", "/api/box/backup", None).await;
+    assert_eq!(code, 200, "{b1}");
+    let n1 = b1["name"].as_str().unwrap().to_string();
+    assert!(n1.starts_with("neva-box-") && n1.ends_with(".tar"), "{n1}");
+    assert!(bdir.join(&n1).is_file());
+    assert!(bdir.join(format!("{n1}.repos.json")).is_file());
+    assert!(fs::read_dir(&bdir).unwrap().flatten().all(|f| !f.file_name().to_string_lossy().ends_with(".part")));
+    let (_, l) = app.api("GET", "/api/box/backups", None).await;
+    assert_eq!(l["backups"].as_array().unwrap().len(), 1);
+    let (_, st) = app.api("GET", "/api/box", None).await;
+    assert_eq!(st["backups"].as_array().unwrap().len(), 1, "{st}");
+
+    // 2. hanya 3 cadangan terbaru disimpan (berkas pendamping ikut dibuang)
+    for _ in 0..3 {
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert_eq!(app.api("POST", "/api/box/backup", None).await.0, 200);
+    }
+    let (_, l) = app.api("GET", "/api/box/backups", None).await;
+    assert_eq!(l["backups"].as_array().unwrap().len(), 3, "{l}");
+    assert!(!bdir.join(&n1).exists(), "cadangan tertua harus dibuang");
+    assert!(!bdir.join(format!("{n1}.repos.json")).exists());
+
+    // 3. nama cadangan berbahaya/tidak valid ditolak
+    for bad in ["../etc/passwd", "neva-box-x.tar/../../y", "x.tar", "", "neva-box-..\\x.tar"] {
+        assert_eq!(app.api("POST", "/api/box/restore", Some(json!({ "name": bad }))).await.0, 400, "{bad}");
+    }
+    let (code, r) = app.api("POST", "/api/box/restore", Some(json!({ "name": "neva-box-19990101-000000.tar" }))).await;
+    assert_eq!(code, 400);
+    assert!(r["error"].as_str().unwrap_or("").contains("tidak ditemukan"), "{r}");
+    let (_, st) = app.api("GET", "/api/box", None).await;
+    assert_eq!(st["ready"], json!(true), "pemulihan yang gagal validasi tidak boleh menyentuh ruang kerja");
+
+    // 4. hapus + cadangkan: bila cadangan gagal, ruang kerja TIDAK dihapus
+    let flag = app.state.join("fail-export");
+    fs::write(&flag, "").unwrap();
+    let (code, r) = app.api("POST", "/api/box/remove", Some(json!({ "backup": true }))).await;
+    assert_eq!(code, 400, "{r}");
+    assert!(r["error"].as_str().unwrap_or("").contains("TIDAK dihapus"), "{r}");
+    let (_, st) = app.api("GET", "/api/box", None).await;
+    assert_eq!(st["ready"], json!(true), "{st}");
+    assert!(app.state.join("neva-box").is_file());
+    assert!(home.join("repos.json").is_file());
+    fs::remove_file(&flag).unwrap();
+
+    // 5. hapus + cadangkan berhasil: ruang kerja hilang, cadangan tetap ada
+    let (code, r) = app.api("POST", "/api/box/remove", Some(json!({ "backup": true }))).await;
+    assert_eq!(code, 200, "{r}");
+    let newest = r["backup"]["name"].as_str().unwrap().to_string();
+    assert!(bdir.join(&newest).is_file());
+    let (_, st) = app.api("GET", "/api/box", None).await;
+    assert_eq!(st["ready"], json!(false));
+    assert!(!home.join("repos.json").exists(), "registri dihapus bersama ruang kerja");
+    assert!(bdir.join(format!("{newest}.repos.json")).is_file());
+    assert_eq!(app.api("POST", "/api/box/backup", None).await.0, 400, "tanpa ruang kerja tidak ada yang dicadangkan");
+
+    // 6. pulihkan: ruang kerja siap lagi, isolasi diperiksa ulang, registri repo kembali
+    let _ = fs::remove_file(home.join("wsl.conf"));
+    let (code, r) = app.api("POST", "/api/box/restore", Some(json!({ "name": newest }))).await;
+    assert_eq!(code, 200, "{r}");
+    let (_, st) = app.api("GET", "/api/box", None).await;
+    assert_eq!(st["ready"], json!(true), "{st}");
+    assert!(fs::read_to_string(home.join("wsl.conf")).unwrap().contains("[interop]\nenabled=false"));
+    let (_, list) = app.api("GET", "/api/repos", None).await;
+    assert!(list["repos"].as_array().unwrap().iter().any(|r| r["id"] == json!(rid)), "{list}");
+
+    // 7. pulihkan saat ruang kerja sudah ada: isi sekarang dicadangkan otomatis dulu, dan cadangan yang dipilih
+    //    tidak ikut terbuang oleh rotasi walau itu yang tertua
+    let (_, l) = app.api("GET", "/api/box/backups", None).await;
+    let oldest = l["backups"].as_array().unwrap().last().unwrap()["name"].as_str().unwrap().to_string();
+    let before = l["backups"].as_array().unwrap().len();
+    let _ = app.api("DELETE", &format!("/api/repos/{rid}"), None).await; // registri kosong; harus kembali dari cadangan
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let (code, r) = app.api("POST", "/api/box/restore", Some(json!({ "name": oldest }))).await;
+    assert_eq!(code, 200, "{r}");
+    let safety = r["safety"]["name"].as_str().expect("cadangan otomatis harus dibuat").to_string();
+    assert!(bdir.join(&safety).is_file());
+    assert!(bdir.join(&oldest).is_file(), "cadangan yang dipulihkan tidak boleh terbuang oleh rotasi");
+    let (_, l) = app.api("GET", "/api/box/backups", None).await;
+    assert_eq!(l["backups"].as_array().unwrap().len(), before + 1, "{l}");
+    let (_, list) = app.api("GET", "/api/repos", None).await;
+    assert!(list["repos"].as_array().unwrap().iter().any(|r| r["id"] == json!(rid)), "registri harus ikut cadangan: {list}");
+
+    // 8. cadangan otomatis gagal -> pemulihan dibatalkan, ruang kerja tidak disentuh
+    fs::write(&flag, "").unwrap();
+    let (code, r) = app.api("POST", "/api/box/restore", Some(json!({ "name": oldest }))).await;
+    assert_eq!(code, 400, "{r}");
+    assert!(r["error"].as_str().unwrap_or("").contains("Cadangan otomatis"), "{r}");
+    assert!(app.state.join("neva-box").is_file());
+    let (_, st) = app.api("GET", "/api/box", None).await;
+    assert_eq!(st["ready"], json!(true), "{st}");
+    fs::remove_file(&flag).unwrap();
+
+    // 9. lokasi ditampilkan; penanda hilang (lokasi penyimpanan diganti) -> orphan, bisa dipakai lagi
+    assert!(st["paths"]["distro"].as_str().unwrap().ends_with("distro"), "{st}");
+    assert!(st["paths"]["backup"].as_str().unwrap().contains("backup"));
+    assert_eq!(st["orphan"], json!(false));
+    fs::remove_file(home.join("box").join("box.ok")).unwrap();
+    let (_, st) = app.api("GET", "/api/box", None).await;
+    assert_eq!((st["ready"].clone(), st["orphan"].clone()), (json!(false), json!(true)), "{st}");
+    assert_eq!(app.api("POST", "/api/box/adopt", None).await.0, 200);
+    let (_, st) = app.api("GET", "/api/box", None).await;
+    assert_eq!((st["ready"].clone(), st["orphan"].clone()), (json!(true), json!(false)), "{st}");
+
+    // 10. bersih-bersih; tanpa distro tidak ada yang bisa dipakai
+    let _ = app.api("DELETE", &format!("/api/repos/{rid}"), None).await;
+    assert_eq!(app.api("POST", "/api/box/remove", Some(json!({}))).await.0, 200);
+    assert_eq!(app.api("POST", "/api/box/adopt", None).await.0, 400);
 }

@@ -12,6 +12,8 @@
 - **Hapus ruang kerja** menawarkan tiga pilihan: batal, hapus saja, atau cadangkan lalu hapus. Bila cadangan gagal, ruang kerja tidak dihapus. Folder `backup/` tidak ikut terhapus.
 - **Pulihkan** mengganti ruang kerja dengan isi cadangan (`wsl --unregister` lalu `--import`), lalu penguncian dan pemeriksaan isolasi diulang. Daftar repo ikut dipulihkan.
 - Endpoint: `GET /api/box/backups`, `POST /api/box/backup`, `POST /api/box/restore {name}`, `POST /api/box/remove {backup:true}`.
+- **Pulihkan** mencadangkan isi ruang kerja yang sekarang secara otomatis dulu (gagal = pemulihan dibatalkan, tidak ada yang berubah), baru menghapusnya (`--unregister`) dan mengimpor cadangan yang dipilih. Cadangan yang dipilih tidak ikut terbuang oleh rotasi 3 terbaru. Daftar repo diganti dengan salinan pendamping cadangan itu.
+- **Lokasi:** kartu ruang kerja menampilkan lokasi disk, cadangan, daftar repo, dan log. Jangan ganti lokasi penyimpanan NeVa setelah terpasang. Bila terlanjur, kartu menampilkan "Tidak dikenali" dan tombol **Pakai ruang kerja yang ada** (disk virtualnya tetap di lokasi lama).
 - Cadangan berada di disk yang sama dengan datanya, jadi bukan pengganti salinan di drive lain. Salin berkas .tar itu sendiri bila datanya penting.
 
 ## Alur repo
@@ -27,4 +29,5 @@
 - Server yang berjalan di box bisa dibuka di `http://localhost:<port>` (forwarding bawaan WSL2).
 - `~/.wslconfig` berlaku untuk semua distro; NeVa hanya menulisnya bila belum ada.
 - Belum dijalankan di Windows asli: perintah `wsl --install -d <basis> --no-launch --web-download`, `--export`, `--import`. Bila basis gagal, pakai berkas rootfs sendiri (kolom "rootfs" di kartu pemasangan).
+- Tes cadangan/pulihkan ada di `tests/bagian5_box.rs` (skrip pengganti `wsl.exe` mendukung `--export`/`--import`; berkas `fail-export` di folder state mensimulasikan cadangan gagal).
 - Uji di Linux: `NEVA_WSL=<skrip pengganti wsl.exe>` (lihat `tests/bagian5_box.rs`); `NEVA_BOX_SKIP_APT` dan `NEVA_BOX_CONF` hanya untuk uji.

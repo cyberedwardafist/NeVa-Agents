@@ -32,7 +32,8 @@ fn need_ready(st: &AppState) -> Result<PathBuf, ApiError> {
 
 pub async fn status(State(st): State<AppState>) -> Res {
     let r = st.store.root();
-    let mut v = wslbox::status(r.as_deref()).await;
+    let logs = st.store.dir("logs");
+    let mut v = wslbox::status(r.as_deref(), logs.as_deref()).await;
     v["settings"] = st.store.load_settings()["box"].clone();
     Ok(Json(v))
 }
@@ -88,8 +89,8 @@ pub async fn backup(State(st): State<AppState>) -> Res {
 pub async fn restore(State(st): State<AppState>, body: Bytes) -> Res {
     let r = root(&st)?;
     let b = parse(&body);
-    wslbox::restore(&wslbox::box_dir(&r), b["name"].as_str().unwrap_or("")).await.map_err(ApiError::bad)?;
-    Ok(Json(json!({ "ok": true })))
+    let safety = wslbox::restore(&wslbox::box_dir(&r), b["name"].as_str().unwrap_or("")).await.map_err(ApiError::bad)?;
+    Ok(Json(json!({ "ok": true, "safety": safety })))
 }
 
 pub async fn log(State(st): State<AppState>) -> Res {
@@ -148,4 +149,17 @@ pub async fn repos_strip(State(st): State<AppState>, AxPath(id): AxPath<String>)
 pub async fn repos_rescan(State(st): State<AppState>, AxPath(id): AxPath<String>) -> Res {
     let r = need_ready(&st)?;
     Ok(Json(repos::rescan(&r, &id).await.map_err(ApiError::bad)?))
+}
+
+pub async fn adopt(State(st): State<AppState>) -> Res {
+    let r = root(&st)?;
+    if !wslbox::installed().await {
+        return Err(ApiError::bad("Tidak ada ruang kerja neva-box di WSL untuk dipakai."));
+    }
+    if !wslbox::tools_ok().await {
+        // distro ada tetapi alat dasar belum lengkap (pemasangan terputus): lanjutkan pemasangan di latar
+        return install(State(st), Bytes::new()).await.map(|_| Json(json!({ "ok": true, "installing": true })));
+    }
+    wslbox::adopt(&wslbox::box_dir(&r)).await.map_err(ApiError::bad)?;
+    Ok(Json(json!({ "ok": true })))
 }

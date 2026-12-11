@@ -9,3 +9,4 @@
 .tag.on { background: rgba(70,160,110,.18); color: #6fc79b; }
 
 .baklist { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.boxpaths { font-size: 13px; } .boxpaths summary { cursor: pointer; font-weight: 600; margin-bottom: 6px; } .boxpaths code { word-break: break-all; }

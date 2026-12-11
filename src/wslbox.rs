@@ -50,6 +50,35 @@ fn wsl() -> Command {
     c
 }
 
+fn b64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut o = String::with_capacity(data.len() / 3 * 4 + 4);
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        o.push(T[(n >> 18) as usize & 63] as char);
+        o.push(T[(n >> 12) as usize & 63] as char);
+        o.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        o.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    o
+}
+
+/// Perintah lebih panjang dari ini dikirim lewat stdin (batas panjang baris perintah Windows ~32 KB).
+const ARG_MAX_CMD: usize = 3000;
+
+/// Argumen untuk menjalankan `command` (skrip bash) di dalam distro TANPA melewati shell milik wsl.exe.
+///
+/// Tanpa `--exec`, wsl.exe menyerahkan baris perintah ke shell bawaan distro, yang memperluas `$VAR`, `$(...)`, tanda kutip
+/// dan `\` SEBELUM bash kita melihatnya (mis. `echo isolasi=$bad` menjadi `isolasi=`). Karena itu skrip dikirim sebagai
+/// teks base64 tanpa spasi/kutip (`bash${IFS}<(echo${IFS}<b64>|base64${IFS}-d)`, sehingga stdin tetap milik skrip dan baris baru tidak rusak) dan didekode di dalam distro. Skrip panjang
+/// dikirim lewat stdin (`bash -l`). Mengembalikan (argumen setelah `--exec`, data stdin).
+fn shell_args(command: &str, stdin_data: Option<Vec<u8>>) -> (Vec<String>, Option<Vec<u8>>) {
+    if stdin_data.is_none() && command.len() > ARG_MAX_CMD {
+        return (vec!["bash".into(), "-l".into()], Some(command.as_bytes().to_vec()));
+    }
+    (vec!["bash".into(), "-lc".into(), format!("bash${{IFS}}<(echo${{IFS}}{}|base64${{IFS}}-d)", b64(command.as_bytes()))], stdin_data)
+}
+
 pub fn supported() -> bool {
     cfg!(windows) || std::env::var("NEVA_WSL").is_ok()
 }
@@ -114,8 +143,9 @@ fn tail(t: &str, n: usize) -> String {
 /// Jalankan perintah bash di dalam neva-box (sebagai root; aman karena seluruhnya terkurung di VM).
 pub async fn exec(command: &str, cwd: &str, timeout_s: u64, stdin_data: Option<Vec<u8>>, mut abort: Option<&mut watch::Receiver<bool>>, live: Option<Live>) -> Result<ExecOut, String> {
     let secs = timeout_s.to_string();
+    let (sargs, stdin_data) = shell_args(command, stdin_data);
     let mut c = wsl();
-    c.args(["-d", DISTRO, "-u", "root", "--cd", cwd, "--", "timeout", "-k", "3", secs.as_str(), "bash", "-lc", command]);
+    c.args(["-d", DISTRO, "-u", "root", "--cd", cwd, "--exec", "timeout", "-k", "3", secs.as_str()]).args(&sargs);
     c.stdin(if stdin_data.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().map_err(|e| format!("wsl.exe tidak bisa dijalankan: {e}"))?;
     if let (Some(data), Some(mut si)) = (stdin_data, child.stdin.take()) {
@@ -207,7 +237,7 @@ async fn keepalive() {
         return;
     }
     let mut c = wsl();
-    c.args(["-d", DISTRO, "-u", "root", "--", "sleep", "infinity"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    c.args(["-d", DISTRO, "-u", "root", "--exec", "sleep", "infinity"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     if let Ok(child) = c.spawn() {
         *m.lock().unwrap() = Some(child);
     }
@@ -290,12 +320,23 @@ pub fn list_backups(dir: &Path) -> Vec<Value> {
 /// VM dimatikan dulu supaya berkas konsisten; proses latar di dalam box ikut berhenti.
 pub async fn backup(dir: &Path) -> Result<Value, String> {
     let _g = BusyGuard::take()?;
+    backup_inner(dir, None).await
+}
+
+/// Isi cadangan. `protect` = cadangan yang tidak boleh ikut dibuang saat rotasi (mis. yang sedang dipulihkan).
+async fn backup_inner(dir: &Path, protect: Option<&str>) -> Result<Value, String> {
     if !installed().await {
         return Err("Ruang kerja belum terpasang, tidak ada yang dicadangkan.".into());
     }
     let bdir = backup_dir(dir);
     std::fs::create_dir_all(&bdir).map_err(|e| format!("Tidak bisa membuat folder cadangan {}: {e}", bdir.display()))?;
-    let name = format!("neva-box-{}.tar", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let mut name = format!("neva-box-{stamp}.tar");
+    let mut k = 2;
+    while bdir.join(&name).exists() {
+        name = format!("neva-box-{stamp}-{k}.tar");
+        k += 1;
+    }
     let fin = bdir.join(&name);
     let part = bdir.join(format!("{name}.part"));
     let _ = std::fs::remove_file(&part);
@@ -315,6 +356,9 @@ pub async fn backup(dir: &Path) -> Result<Value, String> {
     }
     for old in list_backups(dir).into_iter().skip(KEEP_BACKUPS) {
         if let Some(n) = old["name"].as_str() {
+            if Some(n) == protect {
+                continue;
+            }
             let _ = std::fs::remove_file(bdir.join(n));
             let _ = std::fs::remove_file(bdir.join(format!("{n}.repos.json")));
         }
@@ -325,7 +369,7 @@ pub async fn backup(dir: &Path) -> Result<Value, String> {
 
 /// Pulihkan neva-box dari cadangan. Ruang kerja yang ada (bila ada) diganti seluruhnya.
 /// Setelah diimpor, penguncian dan pemeriksaan isolasi diulang, jadi cadangan tidak bisa membawa pengaturan longgar.
-pub async fn restore(dir: &Path, name: &str) -> Result<(), String> {
+pub async fn restore(dir: &Path, name: &str) -> Result<Value, String> {
     let _g = BusyGuard::take()?;
     if !supported() {
         return Err("Ruang kerja memakai WSL2, jadi hanya tersedia di Windows.".into());
@@ -337,6 +381,11 @@ pub async fn restore(dir: &Path, name: &str) -> Result<(), String> {
     let src = bdir.join(name);
     if !src.is_file() {
         return Err("Berkas cadangan tidak ditemukan.".into());
+    }
+    // Isi ruang kerja yang sekarang dicadangkan otomatis dulu. Bila gagal, pemulihan dibatalkan dan tidak ada yang berubah.
+    let mut safety = Value::Null;
+    if installed().await {
+        safety = backup_inner(dir, Some(name)).await.map_err(|e| format!("Cadangan otomatis isi sekarang gagal, pemulihan dibatalkan (tidak ada yang berubah): {e}"))?;
     }
     let _ = stop().await;
     if installed().await {
@@ -356,10 +405,32 @@ pub async fn restore(dir: &Path, name: &str) -> Result<(), String> {
     if let Some(root) = dir.parent() {
         let rj = root.join("repos.json");
         let side = bdir.join(format!("{name}.repos.json"));
-        if !rj.is_file() && side.is_file() {
+        // daftar repo harus cocok dengan isi ruang kerja yang dipulihkan; versi sebelumnya sudah ikut tercadang
+        if side.is_file() {
             let _ = std::fs::copy(&side, &rj);
         }
     }
+    std::fs::write(marker(dir), format!("{}\n", crate::store::now_ms())).map_err(|e| e.to_string())?;
+    Ok(safety)
+}
+
+/// Ruang kerja `neva-box` ada di WSL tetapi NeVa tidak mengenalinya di lokasi penyimpanan ini (biasanya lokasi diganti
+/// setelah pemasangan). Kunci dan periksa isolasinya lagi, lalu tandai siap.
+/// Alat dasar (git, python, node, nmap, ...) sudah ada di dalam box? Mode uji (`NEVA_BOX_SKIP_APT`) dianggap lengkap.
+pub async fn tools_ok() -> bool {
+    if std::env::var("NEVA_BOX_SKIP_APT").is_ok() {
+        return true;
+    }
+    sh("command -v git python3 node npm nmap curl >/dev/null && echo ok", 30).await.map(|t| t.trim() == "ok").unwrap_or(false)
+}
+
+pub async fn adopt(dir: &Path) -> Result<(), String> {
+    if !installed().await {
+        return Err("Tidak ada ruang kerja neva-box di WSL untuk dipakai.".into());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    lock_and_verify().await?;
+    sh("mkdir -p /work/repos /work/_incoming /work/_logs", 30).await?;
     std::fs::write(marker(dir), format!("{}\n", crate::store::now_ms())).map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -457,11 +528,22 @@ async fn lock_and_verify() -> Result<(), String> {
     let conf_path = std::env::var("NEVA_BOX_CONF").unwrap_or_else(|_| "/etc/wsl.conf".into()); // NEVA_BOX_CONF hanya untuk uji
     sh(&format!("printf %s {} > {}", q(WSL_CONF), q(&conf_path)), 60).await?;
     let _ = host(&["--terminate", DISTRO], 30).await;
+    note("Memeriksa penerusan perintah ke WSL");
+    let probe = sh("x=ok; echo \"v=$x\" 'q' | cat; echo $((1+2))", 30).await?;
+    if probe.split_whitespace().collect::<Vec<_>>() != ["v=ok", "q", "3"] {
+        return Err(format!("WSL meneruskan perintah dengan tidak benar (keluaran uji: {:?}). Jalankan `wsl --update` di PowerShell lalu pasang lagi.", probe.trim()));
+    }
     note("Memeriksa isolasi");
     let check = "bad=0; if [ -d /mnt/c ] && [ -n \"$(ls -A /mnt/c 2>/dev/null)\" ]; then bad=1; fi; if echo \"$PATH\" | grep -q '/mnt/'; then bad=2; fi; if command -v cmd.exe >/dev/null 2>&1; then bad=3; fi; echo isolasi=$bad";
     let out = sh(check, 60).await?;
     if !out.contains("isolasi=0") {
-        return Err(format!("Pemeriksaan isolasi gagal ({}). Ruang kerja tidak dipakai demi keamanan. Hapus neva-box dan pasang ulang.", out.trim()));
+        let why = match out.trim() {
+            "isolasi=1" => "drive Windows masih terlihat di /mnt/c",
+            "isolasi=2" => "PATH masih memuat jalur Windows",
+            "isolasi=3" => "program Windows (cmd.exe) masih bisa dipanggil",
+            _ => "keluaran pemeriksaan tidak dikenali",
+        };
+        return Err(format!("Pemeriksaan isolasi gagal ({}; keluaran: {:?}). Ruang kerja tidak dipakai demi keamanan. Hapus neva-box dan pasang ulang.", why, out.trim()));
     }
     detail("isolasi: drive Windows tidak terlihat, interop mati, PATH bersih");
     Ok(())
@@ -503,7 +585,7 @@ async fn install(o: &InstallOpts) -> Result<(), String> {
             if c != 0 {
                 return Err(format!("wsl --install gagal: {t}"));
             }
-            let _ = host(&["-d", &o.base, "-u", "root", "--", "true"], 300).await;
+            let _ = host(&["-d", &o.base, "-u", "root", "--exec", "true"], 300).await;
             note("Mengekspor basis");
             let (c, t) = host(&["--export", &o.base, &tar_s], 1800).await?;
             detail(&t);
@@ -533,6 +615,8 @@ async fn install(o: &InstallOpts) -> Result<(), String> {
 
     if std::env::var("NEVA_BOX_SKIP_APT").is_ok() {
         note("Pemasangan alat dilewati (mode uji)");
+    } else if tools_ok().await {
+        note("Alat dasar sudah lengkap");
     } else {
     note("Memasang alat dasar (git, python, node, nmap, ...)");
     let apt = format!("export DEBIAN_FRONTEND=noninteractive; if command -v apt-get >/dev/null; then apt-get update -qq && apt-get install -y -qq --no-install-recommends {BASE_PACKAGES}; else echo 'apt-get tidak ada'; exit 3; fi 2>&1 | tail -n 15");
@@ -648,7 +732,8 @@ pub async fn export_path(box_path: &str, dest: &Path) -> Result<usize, String> {
         p = q(box_path)
     );
     let mut c = wsl();
-    c.args(["-d", DISTRO, "-u", "root", "--", "bash", "-lc", &script]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let (sargs, _) = shell_args(&script, Some(Vec::new()));
+    c.args(["-d", DISTRO, "-u", "root", "--exec"]).args(&sargs).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let child = c.spawn().map_err(|e| format!("wsl.exe tidak bisa dijalankan: {e}"))?;
     let out = tokio::time::timeout(Duration::from_secs(1800), child.wait_with_output()).await.map_err(|_| "Batas waktu salin habis".to_string())?.map_err(|e| e.to_string())?;
     if !out.status.success() {
@@ -823,12 +908,18 @@ pub async fn run(root: Option<&Path>, workspace: Option<&Path>, name: &str, a: &
 }
 
 /// Peta kecil dipakai UI/pengujian: status ringkas.
-pub async fn status(root: Option<&Path>) -> Value {
+pub async fn status(root: Option<&Path>, logs: Option<&Path>) -> Value {
     let mut m: HashMap<&str, Value> = HashMap::new();
     m.insert("supported", json!(supported()));
     let ins = if supported() { installed().await } else { false };
     m.insert("installed", json!(ins));
     m.insert("ready", json!(ready(root) && ins));
+    // distro ada di WSL tetapi penanda di lokasi penyimpanan sekarang tidak ada (mis. lokasi penyimpanan diganti)
+    m.insert("orphan", json!(ins && !ready(root) && { let g = ist().lock().unwrap(); !g.running && g.error.is_none() }));
+    if let Some(r) = root {
+        let b = box_dir(r);
+        m.insert("paths", json!({ "box": s(&b), "distro": s(&b.join("distro")), "backup": s(&backup_dir(&b)), "registry": s(&r.join("repos.json")), "log": logs.map(|l| s(&l.join("box-aksi.log"))) }));
+    }
     m.insert("install", install_state());
     m.insert("backups", json!(root.map(|r| list_backups(&box_dir(r))).unwrap_or_default()));
     json!(m)
@@ -846,9 +937,23 @@ mod tests {
         assert_eq!(decode(b"halo"), "halo");
     }
 
+    #[test]
+    fn base64_standar() {
+        assert_eq!(b64(b""), "");
+        assert_eq!(b64(b"f"), "Zg==");
+        assert_eq!(b64(b"fo"), "Zm8=");
+        assert_eq!(b64(b"foo"), "Zm9v");
+        assert_eq!(b64(b"foobar"), "Zm9vYmFy");
+        let (a, d) = shell_args("echo $HOME 'x' \"y\"", None);
+        assert!(d.is_none() && !a[2].contains(' ') && !a[2].contains('\'') && !a[2].contains('"'));
+        let (a, d) = shell_args(&"x".repeat(ARG_MAX_CMD + 1), None);
+        assert_eq!(a, ["bash", "-l"]);
+        assert!(d.is_some());
+    }
+
     fn shim(dir: &Path) -> PathBuf {
         let f = dir.join("wsl-palsu.sh");
-        std::fs::write(&f, "#!/usr/bin/env bash\nS=\"$NEVA_SHIM_STATE\"\ncase \"$1\" in\n --status) exit 0;;\n -l) [ -f \"$S/neva-box\" ] && echo neva-box; exit 0;;\n --import) touch \"$S/$2\"; exit 0;;\n --terminate) exit 0;;\n --unregister) rm -f \"$S/$2\"; exit 0;;\n -d) shift 2; cd=/; while [ \"$1\" != \"--\" ]; do case \"$1\" in -u) shift 2;; --cd) cd=\"$2\"; shift 2;; *) shift;; esac; done; shift; cd \"$cd\" 2>/dev/null || { echo 'cd gagal' >&2; exit 1; }; exec \"$@\";;\nesac\nexit 1\n").unwrap();
+        std::fs::write(&f, "#!/usr/bin/env bash\nS=\"$NEVA_SHIM_STATE\"\ncase \"$1\" in\n --status) exit 0;;\n -l) [ -f \"$S/neva-box\" ] && echo neva-box; exit 0;;\n --import) touch \"$S/$2\"; exit 0;;\n --terminate) exit 0;;\n --unregister) rm -f \"$S/$2\"; exit 0;;\n -d) shift 2; cd=/; while [ \"$1\" != \"--exec\" ]; do [ $# -gt 0 ] || exit 1; case \"$1\" in -u) shift 2;; --cd) cd=\"$2\"; shift 2;; --) echo 'wsl: bentuk -- salah (uji)' >&2; exit 9;; *) shift;; esac; done; shift; cd \"$cd\" 2>/dev/null || { echo 'cd gagal' >&2; exit 1; }; exec \"$@\";;\nesac\nexit 1\n").unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -882,6 +987,13 @@ mod tests {
         let o = exec("pwd; echo galat >&2; exit 3", &s(&box_dir), 20, None, None, None).await.unwrap();
         assert_eq!(o.code, Some(3));
         assert!(o.text.contains(&s(&box_dir)) && o.text.contains("galat"));
+        // regresi: $, kutip, pipa, substitusi harus sampai utuh ke bash (bug "isolasi=" kosong di WSL asli)
+        let o = exec("x=ok; echo \"v=$x\" 'q' | cat; echo $((1+2)); echo `echo bt`", "/", 20, None, None, None).await.unwrap();
+        assert_eq!(o.text.split_whitespace().collect::<Vec<_>>(), ["v=ok", "q", "3", "bt"], "{}", o.text);
+        // skrip panjang lewat stdin
+        let besar = format!("{}echo besar-ok", "# isi\n".repeat(1000));
+        let o = exec(&besar, "/", 20, None, None, None).await.unwrap();
+        assert!(o.text.contains("besar-ok"), "{}", o.text);
         let t = exec("sleep 5", "/", 1, None, None, None).await.unwrap();
         assert!(t.timed_out, "{:?}", t.code);
         // ekspor: berkas + folder; tautan simbolik di dalam box tidak ikut

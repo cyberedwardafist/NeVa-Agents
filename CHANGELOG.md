@@ -1,5 +1,34 @@
 # Changelog
 
+## 2.3.7
+Rilis ini menggabungkan pekerjaan ruang kerja (box/repo) ke 2.3.6 dan memuat tiga bagian di bawah.
+
+### Perbaikan isolasi WSL
+- **Perbaikan: "Pemeriksaan isolasi gagal (isolasi=)" di WSL asli.** Penyebab: perintah dikirim ke distro dengan `wsl.exe ... -- <perintah>`, yang menyerahkan baris perintah ke shell bawaan distro. Shell itu memperluas `$bad`, `$PATH`, `$(...)`, tanda kutip dan `\` lebih dulu, sehingga `echo isolasi=$bad` menjadi `isolasi=`. Ini juga merusak setiap perintah agen (`box_exec`), ekspor, dan pemasangan alat yang memakai `$`/kutip. Kini semua panggilan memakai `--exec` (tanpa shell perantara) dan skrip dikirim sebagai base64 tanpa spasi/kutip (`bash <(echo B64|base64 -d)`; stdin tetap milik skrip, baris baru utuh). Skrip > 3000 karakter dikirim lewat stdin (batas baris perintah Windows).
+- **Uji penerusan perintah** sebelum pemeriksaan isolasi: bila WSL tetap merusak perintah, pesan error jelas dan menyarankan `wsl --update`. Pesan gagal isolasi kini menyebut penyebab (drive Windows terlihat / PATH Windows / cmd.exe) dan keluaran mentahnya.
+- **Pasang ulang melanjutkan dengan benar.** Bila distro sudah ada tetapi pemasangan terputus, alat dasar (git, python, node, nmap, ...) dicek dan dipasang bila belum ada, baik lewat "Pasang ruang kerja" maupun "Pakai ruang kerja yang ada". Kartu "Tidak dikenali" tidak muncul menimpa pesan error pemasangan.
+- Tes: `wsl.exe` tiruan kini menolak bentuk `--` lama (meniru bug itu) dan mendukung `--exec`; tes baru untuk `$`, kutip, pipa, substitusi, skrip panjang, dan base64.
+- Catatan jujur: teruji di Linux dengan `wsl.exe` tiruan yang kini meniru bug-nya; belum di Windows asli.
+
+### Cadangan, pulihkan otomatis, lokasi berkas
+- **Pulihkan kini mencadangkan isi sekarang secara otomatis dulu.** Bila ruang kerja sudah ada, `restore` membuat cadangan baru sebelum menghapusnya (toast menyebut nama cadangan itu). Bila cadangan otomatis gagal, pemulihan dibatalkan dan tidak ada yang berubah. Cadangan yang sedang dipulihkan dilindungi dari rotasi "3 terbaru", sehingga memulihkan cadangan tertua tidak membuatnya terhapus oleh cadangan otomatis. Nama cadangan yang bentrok pada detik yang sama diberi akhiran `-2`, `-3`, dst.
+- **Daftar repo ikut cadangan yang dipulihkan.** `repos.json` kini selalu diganti dengan salinan pendamping cadangan itu (dulu hanya bila `repos.json` belum ada), jadi daftar repo selalu cocok dengan isi ruang kerja. Versi sebelum pemulihan sudah ikut tercadang.
+- **Lokasi berkas ditampilkan** di kartu ruang kerja ("Lokasi berkas": disk ruang kerja, cadangan, daftar repo, log aksi) dan, sebelum memasang, lokasi tujuan beserta peringatan ukuran disk. Respons `/api/box` menambah `paths` dan `orphan`.
+- **Peringatan lokasi penyimpanan berubah.** Bila distro `neva-box` ada di WSL tetapi penandanya tidak ada di lokasi penyimpanan sekarang (`orphan`), kartu menampilkan "Tidak dikenali" dengan tombol **Pakai ruang kerja yang ada** (`POST /api/box/adopt`: mengunci dan memeriksa isolasi lagi, lalu menandai siap) atau Hapus. Disk virtualnya tetap di lokasi lama; yang pindah hanya cadangan, daftar repo, dan log.
+- Tes diperluas (`tests/bagian5_box.rs`): cadangan otomatis saat pulihkan, perlindungan cadangan yang dipilih, pembatalan bila cadangan otomatis gagal, registri kembali dari cadangan, lokasi, orphan lalu adopt, adopt tanpa distro ditolak.
+- Berubah: `src/wslbox.rs`, `src/box_api.rs`, `src/server.rs`, `web/js/repo.js`, `web/css/repo.css`, `docs/BOX.md`, `tests/bagian5_box.rs`.
+- Catatan jujur: seperti sebelumnya, teruji di Linux dengan `wsl.exe` tiruan, belum di Windows asli.
+
+### Penggabungan awal dengan 2.3.6
+- **Ruang kerja neva-box dan tab Repo kini tercatat di riwayat ini.** Fitur itu sudah ada di kode sejak 2.3.x (digabung dari patch sandbox), tetapi tidak pernah punya entri; ringkasnya:
+  - Ruang kerja terisolasi di WSL2 (distro `neva-box`, tanpa Docker): drive Windows tidak terlihat (`automount` mati), program Windows tidak bisa dijalankan (`interop` mati), PATH bersih. Setelah dipasang atau dipulihkan NeVa memeriksa sendiri ketiganya; bila gagal, ruang kerja tidak dipakai. Distro milik pengguna tidak pernah disentuh.
+  - Tab **Repo** di Ekstensi: tambah repo dari alamat https (skema `ext::`/`file:`/`ssh:` ditolak), folder, atau zip. Repo diambil ke area transit di dalam box dan dipindai statis (`src/box_assets/vet.py`) sebelum apa pun dijalankan; temuan lewat dialog keamanan yang sama dengan skill/MCP. Bisa dibuang berkas berisiko tinggi, dipindai ulang, atau dihapus.
+  - Tool agen: `box_exec`, `repo_list`, `box_import`, `box_export` (pemindahan berkas minta persetujuan). `run_command` (shell Windows) dimatikan selama ruang kerja aktif (bisa diubah). Setiap perintah tercatat di `logs/box-aksi.log` ("Log aksi agen").
+  - Pengaturan `box` (`enabled`, `exclusive`, `confirm`, `base`, `rootfs`, `limitRam`, `ramGb`); endpoint `/api/box*` dan `/api/repos*`. Rinci di `docs/BOX.md`.
+- **Tes cadangan/pulihkan (baru).** `tests/bagian5_box.rs` kini menguji: cadangan + salinan registri repo, rotasi 3 cadangan terbaru (berkas pendamping ikut dibuang), nama cadangan berbahaya ditolak (`../`, tanpa awalan, dsb.), "hapus + cadangkan" yang gagal TIDAK menghapus ruang kerja, hapus + cadangkan yang berhasil, dan pemulihan (isolasi diperiksa ulang, registri repo kembali). `wsl.exe` diganti skrip palsu, jadi alur ini teruji di Linux tetapi belum di Windows asli.
+- Teks konfirmasi **Pulihkan** kini menyebut bahwa isi ruang kerja yang sekarang dihapus lebih dulu, dan menyarankan Cadangkan sekarang bila masih penting.
+- Catatan: nomor entri di berkas ini tidak berurutan (2.4.x berada di antara 2.3.5 dan 2.3.2). Tidak diubah; versi aplikasi mengikuti `Cargo.toml`.
+
 ## 2.3.6
 - Ruang kerja neva-box: tombol **Cadangkan sekarang**, daftar cadangan dengan **Pulihkan**, dan dialog hapus dengan pilihan "Cadangkan lalu hapus" (hapus dibatalkan bila cadangan gagal). 3 cadangan terbaru disimpan di `box/backup`.
 - Berubah (cadangan): `src/wslbox.rs`, `src/box_api.rs`, `src/server.rs`, `web/js/repo.js`, `web/css/repo.css`, `docs/BOX.md`.

@@ -43,10 +43,29 @@ function askDelete() {
   });
 }
 
+async function hapusFlow(reload) {
+  const pilih = await askDelete();
+  if (pilih === 'batal') return;
+  try {
+    if (pilih === 'cadangan') toast('Mencadangkan dulu… tunggu sampai selesai');
+    await post('/api/box/remove', { backup: pilih === 'cadangan' });
+    toast(pilih === 'cadangan' ? 'Dicadangkan lalu dihapus' : 'Ruang kerja dihapus', 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+  reload();
+}
+
+function pathsBlock(p) {
+  if (!p) return null;
+  const rows = [['Disk ruang kerja (isi Linux, repo)', p.distro], ['Cadangan', p.backup], ['Daftar repo', p.registry], ['Log aksi agen', p.log]].filter((r) => r[1]);
+  return h('details', { class: 'boxpaths' }, h('summary', {}, 'Lokasi berkas'),
+    ...rows.map(([k, v]) => h('div', { class: 'small' }, h('span', { class: 'muted' }, `${k}: `), h('code', {}, v))),
+    h('p', { class: 'small muted' }, 'Ikut lokasi penyimpanan NeVa (Pengaturan). Jangan ganti lokasi itu setelah ruang kerja terpasang: cadangkan dulu, hapus, ganti lokasi, lalu pulihkan. Isi disk ruang kerja tidak terlihat sebagai folder biasa; ambil hasil lewat agen (box_export).'));
+}
+
 async function doRestore(name, reload) {
-  if (!(await confirmBox('Pulihkan dari cadangan?', `Isi ruang kerja sekarang (jika ada) diganti dengan isi ${name}. Proses ini bisa beberapa menit.`, 'Pulihkan', false))) return;
+  if (!(await confirmBox('Pulihkan dari cadangan?', `Isi ruang kerja sekarang (jika ada) dicadangkan otomatis dulu, lalu diganti dengan isi ${name}. Bila cadangan otomatis gagal, pemulihan dibatalkan dan tidak ada yang berubah. Proses ini bisa beberapa menit.`, 'Pulihkan', false))) return;
   toast('Memulihkan ruang kerja…');
-  try { await post('/api/box/restore', { name }); toast('Ruang kerja dipulihkan', 'ok'); } catch (e) { toast(e.message, 'err'); }
+  try { const r = await post('/api/box/restore', { name }); toast(r.safety && r.safety.name ? `Ruang kerja dipulihkan. Isi sebelumnya tersimpan sebagai ${r.safety.name}` : 'Ruang kerja dipulihkan', 'ok'); } catch (e) { toast(e.message, 'err'); }
   reload();
 }
 
@@ -87,17 +106,25 @@ function boxCard(st, reload) {
           try { const r = await post('/api/box/backup'); toast(`Cadangan tersimpan (${mb(r.size)})`, 'ok'); } catch (err) { toast(err.message, 'err'); }
           reload();
         } }, icon('download'), 'Cadangkan sekarang'),
-        h('button', { class: 'btn danger', onclick: async () => {
-          const pilih = await askDelete();
-          if (pilih === 'batal') return;
-          try {
-            if (pilih === 'cadangan') toast('Mencadangkan dulu… tunggu sampai selesai');
-            await post('/api/box/remove', { backup: pilih === 'cadangan' });
-            toast(pilih === 'cadangan' ? 'Dicadangkan lalu dihapus' : 'Ruang kerja dihapus', 'ok');
-          } catch (e) { toast(e.message, 'err'); }
-          reload();
-        } }, icon('trash'), 'Hapus ruang kerja')),
-      h('div', {}, h('b', {}, 'Cadangan'), h('span', { class: 'small muted' }, ' Disimpan di folder NeVa/box/backup, 3 terbaru disimpan. Satu cadangan bisa berukuran beberapa GB.'), backupList(st.backups, reload)));
+        h('button', { class: 'btn danger', onclick: () => hapusFlow(reload) }, icon('trash'), 'Hapus ruang kerja')),
+      h('div', {}, h('b', {}, 'Cadangan'), h('span', { class: 'small muted' }, ' Disimpan di folder NeVa/box/backup, 3 terbaru disimpan. Satu cadangan bisa berukuran beberapa GB.'), backupList(st.backups, reload)),
+      pathsBlock(st.paths));
+    return card;
+  }
+  if (st.orphan) {
+    // distro neva-box ada di WSL, tetapi NeVa tidak menemukan penandanya di lokasi penyimpanan yang sekarang
+    const adopt = h('button', { class: 'btn pri' }, 'Pakai ruang kerja yang ada');
+    adopt.onclick = async () => {
+      adopt.disabled = true; toast('Memeriksa isolasi…');
+      try { await post('/api/box/adopt'); toast('Ruang kerja dipakai kembali', 'ok'); } catch (e) { toast(e.message, 'err'); }
+      reload();
+    };
+    card.append(
+      head('Ruang kerja terisolasi', 'Ditemukan di WSL, tetapi tidak dikenali di lokasi penyimpanan sekarang.', ['Tidak dikenali', 'warn']),
+      h('div', { class: 'callout' }, 'Distro neva-box masih ada di WSL, tetapi NeVa tidak menemukan penandanya di lokasi penyimpanan yang sekarang. Ini biasanya terjadi bila lokasi penyimpanan diganti setelah ruang kerja terpasang. "Pakai ruang kerja yang ada" mengunci dan memeriksa isolasinya lagi, lalu memakainya. Disk virtualnya tetap di lokasi lama; yang pindah hanya cadangan, daftar repo, dan log.'),
+      h('div', { class: 'boxacts' }, adopt, h('button', { class: 'btn danger', onclick: () => hapusFlow(reload) }, icon('trash'), 'Hapus ruang kerja')),
+      st.backups && st.backups.length ? h('div', {}, h('b', {}, 'Cadangan di lokasi ini'), backupList(st.backups, reload)) : null,
+      pathsBlock(st.paths));
     return card;
   }
   // belum terpasang (atau gagal)
@@ -115,6 +142,7 @@ function boxCard(st, reload) {
     head('Ruang kerja terisolasi', 'Satu distro Linux khusus milik NeVa (WSL2). Belum terpasang.', ['Belum terpasang', 'warn']),
     ins.error ? h('div', { class: 'callout err', style: { whiteSpace: 'pre-wrap' } }, ins.error) : null,
     ins.error && ins.log?.length ? logBox(ins.log) : null,
+    st.paths ? h('div', { class: 'callout' }, `Akan dipasang di: ${st.paths.distro}. Disk virtualnya bisa membengkak sampai puluhan GB. Kalau drive ini sempit, ganti lokasi penyimpanan NeVa ke drive yang lapang SEBELUM memasang (setelah terpasang, jangan dipindah).`) : null,
     h('div', { class: 'callout' }, 'Yang dilakukan: mengunduh distro Linux, mengimpornya sebagai "neva-box", mematikan akses drive Windows dan interop, memeriksa sendiri bahwa isolasinya berhasil, lalu memasang git, python, node, nmap, dll. di dalamnya. Komputer aslimu tidak diubah (kecuali ~/.wslconfig untuk batas RAM, hanya bila file itu belum ada). Syarat: virtualisasi aktif di BIOS dan WSL terpasang (`wsl --install --no-distribution`, sekali, lalu restart).'),
     h('div', { class: 'field' }, h('label', {}, 'Basis distro'), base, h('span', { class: 'hl' }, 'Nama distro resmi untuk `wsl --install`, mis. Ubuntu-24.04 atau Debian. Jika distro itu sudah ada di komputermu, NeVa berhenti (tidak menyentuhnya).')),
     h('div', { class: 'field' }, h('label', {}, 'Atau pakai berkas rootfs sendiri (.tar, .tar.gz, .wsl)'), rootfs, h('span', { class: 'hl' }, 'Mis. rootfs Kali Linux. Bila diisi, basis di atas diabaikan.')),
