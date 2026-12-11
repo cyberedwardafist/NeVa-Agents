@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.8
+- Perbaikan: model Ollama kini benar-benar memakai ukuran konteks dari **Model → Atur**. Sebelumnya NeVa tidak pernah mengirim `num_ctx` (chat lewat `/v1` mengabaikannya), jadi Ollama jatuh ke 4.096 token walau kartu menampilkan 32.768. Saat model dimuat, NeVa membuat varian `neva-ctx<N>-<nama>` lewat `/api/create` (bobot dipakai bersama, tidak menyalin berkas) dan memakainya; model lama dilepas dari memori supaya tidak ada dua salinan sekaligus.
+- Baru: **mode prompt ringan** (Pengaturan → Umum → Mode prompt: Otomatis / Selalu ringan / Selalu penuh). Mode ringan hanya mengirim system prompt singkat dan tool inti (berkas, pencarian, perintah, web, memori, tugas), tanpa aturan proyek, skill, MCP, konektor, dan kontrol komputer. Otomatis beralih ke ringan bila system prompt + definisi tool memakan lebih dari 35% konteks model.
+- Perbaikan: pesan "Percakapan terlalu panjang" tidak lagi menyuruh *mengecilkan* konteks. Kini menyebut angka (mis. permintaan 17.661 token vs konteks 4.096), menyarankan ukuran konteks yang cukup, dan menambahkan rincian beban tetap (system prompt, definisi tool, mode prompt).
+- Berubah: `src/agent.rs`, `src/ollama.rs`, `src/chatstream.rs`, `src/config.rs`, `src/server.rs`, `web/js/settings.js`.
+
 ## 2.3.7
 Rilis ini menggabungkan pekerjaan ruang kerja (box/repo) ke 2.3.6 dan memuat tiga bagian di bawah.
 

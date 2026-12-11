@@ -383,6 +383,32 @@ impl Ollama {
             .await;
     }
 
+    /// Pastikan ada varian `base` dengan `PARAMETER num_ctx <ctx>` dan kembalikan namanya (dibuat lewat `/api/create`).
+    async fn with_ctx(&self, url: &str, tags: &[Value], base: &str, ctx: u64) -> Result<String, String> {
+        let safe: String = base.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '-' }).collect();
+        let derived = format!("neva-ctx{ctx}-{}", safe.trim_matches('-'));
+        let exists = tags.iter().any(|t| {
+            let n = t["name"].as_str().unwrap_or("");
+            n == derived || n == format!("{derived}:latest")
+        });
+        if exists {
+            return Ok(derived);
+        }
+        let r = reqwest::Client::new()
+            .post(format!("{url}/api/create"))
+            .timeout(Duration::from_secs(180))
+            .json(&json!({ "model": derived, "from": base, "parameters": { "num_ctx": ctx }, "stream": false }))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !r.status().is_success() {
+            let code = r.status().as_u16();
+            let body: String = r.text().await.unwrap_or_default().chars().take(200).collect();
+            return Err(format!("{code} {body}").trim().to_string());
+        }
+        Ok(derived)
+    }
+
     /// Daftarkan berkas GGUF ke Ollama (`ollama create`).
     async fn create(&self, app: &AppState, name: &str, gguf: &str, on_stage: &(dyn Fn(&str) + Sync)) -> Result<(), String> {
         let eng = app.store.dir("engine");
@@ -441,9 +467,25 @@ impl Ollama {
             }
         }
         app.llama.stop().await; // pindah ke Ollama → lepas llama.cpp supaya memori/VRAM bebas
-        *self.loaded.lock().unwrap() = Some((id, name.clone()));
+        // Chat lewat /v1 mengabaikan `num_ctx`, jadi konteks yang dipilih di Model → Atur harus "ditanam" ke model
+        // Ollama lewat PARAMETER di Modelfile (varian ringan: berkas bobot dipakai bersama, tidak disalin).
+        let want_ctx = model["ctx"].as_u64().filter(|c| *c >= 512).unwrap_or(0);
+        let mut api_name = name.clone();
+        if want_ctx > 0 {
+            on_stage(&format!("Menyetel konteks {want_ctx} token…"));
+            match self.with_ctx(&url, &tags, &name, want_ctx).await {
+                Ok(n) => api_name = n,
+                Err(e) => on_stage(&format!("Konteks tidak bisa disetel otomatis ({e}); memakai bawaan Ollama.")),
+            }
+        }
+        // Model lain yang masih dimuat (konteks lama / model sebelumnya) dilepas dulu supaya RAM/VRAM tidak terpakai ganda.
+        let prev = self.loaded.lock().unwrap().as_ref().map(|(_, n)| n.clone());
+        if prev.as_deref().map(|p| p != api_name).unwrap_or(false) {
+            self.release(&settings).await;
+        }
+        *self.loaded.lock().unwrap() = Some((id, api_name.clone()));
         self.touch();
-        Ok(Target { base_url: format!("{url}/v1"), api_model: name, bearer: None })
+        Ok(Target { base_url: format!("{url}/v1"), api_model: api_name, bearer: None })
     }
 
     /// Bongkar model Ollama yang menganggur sesuai `idleUnloadMinutes` (sama seperti pemantau idle di Node).

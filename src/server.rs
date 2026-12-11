@@ -400,6 +400,11 @@ async fn put_settings(State(st): State<AppState>, body: Bytes) -> Res {
             return Err(ApiError::bad("Mode skill tidak valid."));
         }
     }
+    if let Some(m) = patch.get("promptMode") {
+        if !matches!(m.as_str(), Some("otomatis" | "ringan" | "penuh")) {
+            return Err(ApiError::bad("Mode prompt tidak valid."));
+        }
+    }
     let saved = st.store.save_settings(&patch)?;
     Ok(Json(mask_settings(&saved)))
 }

@@ -191,6 +191,48 @@ pub fn build_system_prompt(cwd: &str, home: &str, vault: &str, user_prompt: &str
     parts.join("\n\n")
 }
 
+/// Tool yang dipertahankan di mode prompt ringan (model lokal dengan konteks kecil).
+const LITE_TOOLS: &[&str] = &[
+    "read_file", "write_file", "edit_file", "list_dir", "search_files", "run_command", "box_exec",
+    "update_tasks", "present_files", "web_search", "web_fetch", "memory_save", "memory_read",
+];
+
+/// Ambang otomatis: bila system prompt + definisi tool memakan lebih dari bagian ini dari konteks, pakai mode ringan.
+const LITE_AUTO_SHARE: f64 = 0.35;
+
+/// System prompt singkat (kira-kira 300–500 token) untuk model lokal berkonteks kecil.
+pub fn build_system_prompt_lite(cwd: &str, user_prompt: &str, mode: &str, memory: &str) -> String {
+    let shell = if cfg!(windows) { "PowerShell" } else { "bash" };
+    let mut s = format!(
+        "Kamu adalah NeVa, asisten agen di komputer pengguna. Jawab lugas dan sopan dalam bahasa pengguna (bawaan: Bahasa Indonesia), format Markdown.\n\
+         Folder kerja: {cwd}. Shell: {shell}.\n\
+         Pakai tool bila membuat jawaban lebih benar; baca dulu sebelum mengubah berkas; jangan mengarang keluaran tool atau path. \
+         Konfirmasi dulu sebelum tindakan yang merusak. Setelah selesai, beri ringkasan singkat."
+    );
+    if mode != "chat" {
+        s.push_str("\nJawabanmu akan DIBACAKAN: kalimat pendek, tanpa tabel/emoji/tautan mentah; kode taruh di blok kode.");
+    }
+    let mem: String = memory.chars().take(800).collect();
+    if !mem.trim().is_empty() {
+        s.push_str(&format!("\n\nMemori pengguna:\n{}", mem.trim()));
+    }
+    if !user_prompt.trim().is_empty() {
+        let up: String = user_prompt.trim().chars().take(1500).collect();
+        s.push_str(&format!("\n\nInstruksi pengguna:\n{up}"));
+    }
+    s
+}
+
+/// Pilih definisi tool untuk mode ringan.
+fn lite_specs(defs: &[ToolDef]) -> Value {
+    let keep: Vec<ToolDef> = defs
+        .iter()
+        .filter(|d| LITE_TOOLS.contains(&d.name))
+        .map(|d| ToolDef { name: d.name, risk: d.risk, description: d.description.clone(), schema: d.schema.clone() })
+        .collect();
+    tools::specs(&keep)
+}
+
 fn tidy(t: &str) -> String {
     let mut t = t.to_string();
     while t.contains("\n\n\n") {
@@ -371,6 +413,7 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
     }
     let env = Env { cwd: PathBuf::from(&cwd), sandbox: cx.sandbox.clone(), defs, memory_dir: loc.dir("memory"), logs_dir: loc.dir("logs"), vault_dir: loc.dir("vault"), skills_dir: loc.dir("skills"), workspace_dir: loc.dir("workspace"), mcp_map };
     let specs = tools::specs(&env.defs);
+    let specs_lite = lite_specs(&env.defs);
     let mut seen: HashMap<String, u32> = HashMap::new();
     let run = cx.run.clone();
 
@@ -393,8 +436,27 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
             sys_text.push_str("\n\n");
             sys_text.push_str(&crate::sandbox::prompt_section(sb));
         }
+        // Mode prompt ringan: "ringan" = selalu, "penuh" = tidak pernah, selain itu (otomatis) bila beban tetap > 35% konteks.
+        let ctx_n = ctx_of(cx.model) as f64;
+        let full_overhead = est_tokens(&sys_text) + est_tokens(&specs.to_string());
+        let lite = match settings["promptMode"].as_str() {
+            Some("ringan") => true,
+            Some("penuh") => false,
+            _ => ctx_n > 0.0 && (full_overhead as f64) > ctx_n * LITE_AUTO_SHARE,
+        };
+        if lite {
+            sys_text = build_system_prompt_lite(&cwd, &user_prompt, cx.mode, &memory);
+            if let Some(sb) = &env.sandbox {
+                sys_text.push_str("\n\n");
+                sys_text.push_str(&crate::sandbox::prompt_section(sb));
+            }
+        }
+        let specs_now: &Value = if lite { &specs_lite } else { &specs };
+        let sys_tokens = est_tokens(&sys_text);
+        let spec_tokens = est_tokens(&specs_now.to_string());
+        let was_lite = lite;
         let sys = json!({ "role": "system", "content": sys_text });
-        let budget = ((ctx_of(cx.model) as f64 * 0.8) as usize).saturating_sub(est_tokens(&specs.to_string())).saturating_sub(600).max(1500);
+        let budget = ((ctx_n * 0.8) as usize).saturating_sub(spec_tokens).saturating_sub(600).max(1500);
         let history = to_openai(&with_pinned_skills(chat["messages"].as_array().map(|v| v.as_slice()).unwrap_or(&[]), env.skills_dir.as_deref()));
         let mut all = vec![sys];
         all.extend(history);
@@ -445,7 +507,7 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
                     usage = u;
                 }
             };
-            chatstream::chat_stream(cx.target, &messages, &specs, 0.6, &mut cx.abort, &mut on).await
+            chatstream::chat_stream(cx.target, &messages, specs_now, 0.6, &mut cx.abort, &mut on).await
         };
         for (think, t) in split.flush() {
             if think {
@@ -469,7 +531,7 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
         // catat pemakaian token (halaman Token); angka dari mesin bila ada, kalau tidak perkiraan
         if !content.is_empty() || !thinking.is_empty() || !usage.is_null() {
             if let Some(root) = cx.app.store.root() {
-                let prompt = usage["prompt_tokens"].as_u64().unwrap_or_else(|| (total(&messages) + est_tokens(&specs.to_string())) as u64);
+                let prompt = usage["prompt_tokens"].as_u64().unwrap_or_else(|| (total(&messages) + spec_tokens) as u64);
                 let done = usage["completion_tokens"].as_u64().unwrap_or(est as u64);
                 crate::usage::record(&root, cx.model, crate::models::via_of(cx.model, &settings), prompt, done);
             }
@@ -513,7 +575,13 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
 
         match failure {
             Some(None) => return Ok("aborted"),
-            Some(Some(e)) => return Err(e),
+            Some(Some(e)) => {
+                if e.contains("terlalu panjang") {
+                    let mode = if was_lite { "ringan" } else { "penuh" };
+                    return Err(format!("{e} [Rincian beban tetap: system prompt ≈{sys_tokens} token, definisi tool ≈{spec_tokens} token, mode prompt {mode}.]"));
+                }
+                return Err(e);
+            }
             None => {}
         }
         if calls.is_empty() {
@@ -749,5 +817,35 @@ async fn exec_call(cx: &mut AgentCtx<'_>, env: &Env, chat: &mut Value, mi: usize
             let st = if *cx.abort.borrow() { "denied" } else { "error" };
             set_result(&run, chat, mi, ci, &id, st, format!("Galat: {e}"), true, started);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests_ringan {
+    use super::*;
+
+    #[test]
+    fn prompt_ringan_jauh_lebih_kecil_dari_penuh() {
+        let penuh = build_system_prompt("/w", "/h", "/v", "", "chat", "", "") + &project_section("/w", &Value::Null);
+        let ringan = build_system_prompt_lite("/w", "", "chat", "");
+        assert!(est_tokens(&ringan) < 600, "{}", est_tokens(&ringan));
+        assert!(est_tokens(&ringan) * 3 < est_tokens(&penuh));
+    }
+
+    #[test]
+    fn tool_ringan_hanya_tool_inti() {
+        let defs = tools::definitions();
+        let all = tools::specs(&defs);
+        let lite = lite_specs(&defs);
+        let names: Vec<String> = lite.as_array().unwrap().iter().filter_map(|t| t["function"]["name"].as_str().map(String::from)).collect();
+        assert!(names.contains(&"read_file".to_string()) && names.contains(&"run_command".to_string()));
+        assert!(!names.contains(&"screenshot".to_string()) && !names.contains(&"graph_query".to_string()));
+        assert!(est_tokens(&lite.to_string()) < est_tokens(&all.to_string()));
+    }
+
+    #[test]
+    fn prompt_ringan_membatasi_memori_dan_instruksi() {
+        let s = build_system_prompt_lite("/w", &"x".repeat(5000), "chat", &"m".repeat(5000));
+        assert!(s.chars().count() < 3500, "{}", s.chars().count());
     }
 }

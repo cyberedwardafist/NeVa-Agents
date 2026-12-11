@@ -73,6 +73,7 @@ pub fn default_settings(workspace: Option<&Path>) -> Value {
         "language": "id",
         "permissionMode": "tanya",
         "skillMode": "otomatis",
+        "promptMode": "otomatis",
         "workspaces": ws,
         "alwaysAllow": [],
         "activeModel": null,

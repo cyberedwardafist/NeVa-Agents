@@ -207,7 +207,16 @@ pub fn describe_http_error(status: u16, text: &str, host: &str) -> String {
             format!("Terlalu banyak permintaan ke {host} (429); sudah dicoba ulang beberapa kali. Tunggu sebentar lalu coba lagi.")
         }
     } else if status == 413 || (status == 400 && ["context", "too long", "too many tokens", "maximum", "token limit", "max_tokens"].iter().any(|k| lc.contains(k))) {
-        format!("Percakapan terlalu panjang untuk model ini ({status}). Mulai percakapan baru, atau kecilkan ukuran konteks di Model → Atur.")
+        // Ollama/llama.cpp: "request (N tokens) exceeds the available context size (M tokens)"
+        let nums = Regex::new(r"(?i)request \((\d+) tokens?\) exceeds the available context size \((\d+) tokens?\)").unwrap();
+        if let Some(c) = nums.captures(&detail) {
+            let need: u64 = c[1].parse().unwrap_or(0);
+            let have: u64 = c[2].parse().unwrap_or(0);
+            let saran = ((need as f64 * 1.3) / 1024.0).ceil() as u64 * 1024;
+            format!("Percakapan terlalu panjang untuk model ini ({status}): permintaan {need} token, tetapi konteks model hanya {have} token. Naikkan ukuran konteks di Model → Atur (disarankan ≥ {saran}), atau aktifkan mode prompt ringan di Pengaturan, atau mulai percakapan baru.")
+        } else {
+            format!("Percakapan terlalu panjang untuk model ini ({status}). Mulai percakapan baru, naikkan ukuran konteks di Model → Atur, atau aktifkan mode prompt ringan di Pengaturan.")
+        }
     } else if status == 400 && (lc.contains("tool") || lc.contains("function")) {
         format!("Model ini tampaknya tidak mendukung pemanggilan alat / tool calling ({status}).")
     } else if status >= 500 {
@@ -709,6 +718,9 @@ mod tests {
     fn describe_http_error_konteks_panjang_dan_tool_tak_didukung() {
         let a = describe_http_error(400, r#"{"error":{"message":"maximum context length exceeded"}}"#, "h");
         assert!(a.contains("terlalu panjang"), "{a}");
+        let n = describe_http_error(400, r#"{"error":{"message":"request (17661 tokens) exceeds the available context size (4096 tokens), try increasing it"}}"#, "h");
+        assert!(n.contains("17661") && n.contains("4096") && n.contains("Naikkan"), "{n}");
+        assert!(!n.contains("kecilkan"), "{n}");
         let b = describe_http_error(400, r#"{"error":{"message":"tools are not supported"}}"#, "h");
         assert!(b.contains("tool calling"), "{b}");
         assert!(describe_http_error(500, "", "h").contains("sudah dicoba ulang"));

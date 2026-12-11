@@ -47,7 +47,11 @@ async function umum(box) {
   const gaya = tile(12, 'Gaya jawaban', field('Instruksi tambahan untuk NeVa', sp, 'Disisipkan ke setiap percakapan. NeVa tidak punya kepribadian bawaan — di sini kamu bisa mengatur gaya jawaban.'),
     h('button', { class: 'btn pri', onclick: () => save({ systemPrompt: sp.value }) }, 'Simpan'));
   gaya.style.display = 'block';
-  box.replaceChildren(bento(...summary(), gaya));
+  const pm = h('select', { class: 'inp' }, [['otomatis', 'Otomatis (ringan bila konteks sempit)'], ['ringan', 'Selalu ringan'], ['penuh', 'Selalu penuh']].map(([k, l]) => h('option', { value: k, selected: (s.promptMode || 'otomatis') === k }, l)));
+  const ringan = tile(12, 'Mode prompt', field('Ukuran prompt ke model', pm, 'Mode ringan hanya mengirim instruksi singkat dan tool inti (baca/tulis berkas, perintah, web, memori), tanpa aturan proyek, skill, dan tool MCP. Cocok untuk model lokal berkonteks kecil. Otomatis: beralih ke ringan kalau prompt penuh memakan lebih dari 35% konteks model.'),
+    h('button', { class: 'btn pri', onclick: () => save({ promptMode: pm.value }) }, 'Simpan'));
+  ringan.style.display = 'block';
+  box.replaceChildren(bento(...summary(), gaya, ringan));
 }
 
 // Matriks keputusan di bawah mencerminkan server/agent/permissions.js (decide). Ubah keduanya bersamaan.
