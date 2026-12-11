@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.4.0
+- Baru: dialog **Tambah repo** punya tombol kotak berikon folder untuk memilih berkas `.zip` lewat penjelajah berkas (seperti unggah). Zip dikirim ke penyimpanan NeVa lalu dipindai seperti biasa, jadi tidak perlu menempel lokasi zip. Kolom teks tetap untuk alamat GitHub dan lokasi folder.
+- Perbaikan: galat **"Server 127.0.0.1:11435 tidak menjawab dalam 120 detik"** dan jawaban API yang tiba-tiba terputus. Batas tunggu kini mengikuti jenis server: mesin lokal 30 menit sebelum byte pertama (model besar perlu memuat + memproses seluruh prompt dulu) dan 15 menit jeda antar-data; API online 3 menit / 5 menit. Klien memakai TCP keepalive dan connect timeout. Untuk API online, sambungan yang putus atau macet sebelum ada satu pun jawaban tampil kini diulang otomatis (maks 2 kali); bila jawaban sudah mulai tampil, galat tetap dilaporkan supaya teks tidak terduplikasi. Pesan galat untuk model lokal kini menjelaskan kemungkinan penyebabnya.
+- Berubah: `web/js/repo.js`, `web/css/repo.css`, `src/chatstream.rs`.
+
 ## 2.3.9
 - Baru: **lampiran ala Claude**. Di kotak tulis (chat dan Beranda), gambar tampil sebagai miniatur dan berkas lain (zip, dll.) sebagai kartu bertipe + ukuran, dengan tombol × saat disorot. Klik kartu membuka popup pratinjau: gambar besar, isi arsip zip, atau cuplikan teks, plus tombol Unduh dan Buka di panel. Di pesan terkirim, lampiran tampil sebagai kartu yang bisa diklik (bukan lagi teks `[Lampiran: path]`); pesan lama otomatis ikut tampil begitu. Mengedit pesan tetap mempertahankan lampirannya.
 - Berubah: `web/js/attach.js` (baru), `web/js/chat.js`, `web/js/dashboard.js`, `web/css/app.css`.

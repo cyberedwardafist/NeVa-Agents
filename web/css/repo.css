@@ -10,3 +10,20 @@
 
 .baklist { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .boxpaths { font-size: 13px; } .boxpaths summary { cursor: pointer; font-weight: 600; margin-bottom: 6px; } .boxpaths code { word-break: break-all; }
+
+/* Tambah repo: tombol kotak berikon folder untuk memilih berkas .zip */
+.zip-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.zip-pick { flex: none; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 10px; cursor: pointer; color: inherit; background: var(--surface, rgba(255,255,255,.04)); border: 1px solid var(--line2, rgba(128,128,128,.35)); transition: border-color .15s, background .15s, transform .1s; }
+.zip-pick .i { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.zip-pick:hover { border-color: var(--accent2, #7fb59f); background: var(--accent-soft, rgba(127,181,159,.12)); }
+.zip-pick:active { transform: scale(.96); }
+.zip-pick:focus-visible { outline: 2px solid var(--accent2, #7fb59f); outline-offset: 2px; }
+.zip-pick.has { border-color: var(--accent2, #7fb59f); background: var(--accent-soft, rgba(127,181,159,.12)); }
+.zip-chip { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 10px; border-radius: 9px; border: 1px solid var(--line2, rgba(128,128,128,.35)); background: var(--surface, rgba(255,255,255,.04)); font-size: 13px; }
+.zip-chip[hidden], .zip-row [hidden] { display: none; }
+.zip-chip .i { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; opacity: .75; }
+.zip-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zip-x { flex: none; width: 24px; height: 24px; display: grid; place-items: center; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; opacity: .7; }
+.zip-x:hover { opacity: 1; background: rgba(128,128,128,.2); }
+.zip-x .i { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; }
+.inp:disabled { opacity: .5; }

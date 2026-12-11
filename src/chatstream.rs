@@ -2,6 +2,7 @@
 //! Fase ini: teks + penalaran. Tool-calling (tools/tool_calls) menyusul di fase agen.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -344,6 +345,21 @@ impl Default for StreamOpts {
     }
 }
 
+impl StreamOpts {
+    /// Batas waktu menurut jenis server.
+    /// - Mesin lokal (Ollama/llama-server): byte pertama baru keluar setelah model selesai dimuat DAN seluruh prompt
+    ///   selesai diproses (prefill). Model besar dengan riwayat agen yang panjang gampang melewati 2 menit, jadi
+    ///   dikasih napas panjang; tombol berhenti tetap bisa dipakai kapan saja.
+    /// - API online: 3 menit cukup, tapi model penalar bisa diam lama di tengah jawaban, jadi jeda antar-data dilonggarkan.
+    pub fn for_target(base_url: &str) -> Self {
+        if is_loopback(base_url) {
+            StreamOpts { retries: None, first_byte: Duration::from_secs(1800), idle: Duration::from_secs(900) }
+        } else {
+            StreamOpts { retries: None, first_byte: Duration::from_secs(180), idle: Duration::from_secs(300) }
+        }
+    }
+}
+
 pub async fn chat_stream(
     t: &Target,
     messages: &[Value],
@@ -352,7 +368,7 @@ pub async fn chat_stream(
     abort: &mut watch::Receiver<bool>,
     on: &mut (dyn FnMut(Ev) + Send),
 ) -> Result<(), String> {
-    chat_stream_opts(t, messages, tools, temperature, abort, on, StreamOpts::default()).await
+    chat_stream_opts(t, messages, tools, temperature, abort, on, StreamOpts::for_target(&t.base_url)).await
 }
 
 /// Tahan banting untuk API online: batas waktu, ulang otomatis (429/5xx/jaringan) dengan jeda bertahap dan `Retry-After`,
@@ -366,12 +382,26 @@ pub async fn chat_stream_opts(
     on: &mut (dyn FnMut(Ev) + Send),
     o: StreamOpts,
 ) -> Result<(), String> {
-    let client = reqwest::Client::new();
+    // TCP keepalive menjaga sambungan lewat NAT/proxy/ISP yang memutus koneksi "diam"; connect_timeout supaya
+    // alamat yang mati tidak menggantung sampai batas byte pertama.
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(20))
+        .tcp_keepalive(Duration::from_secs(30))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
     let host = host_of(&t.base_url);
+    let local = is_loopback(&t.base_url);
     let max_retries = o.retries.unwrap_or(if is_loopback(&t.base_url) { 0 } else { 3 });
     let mut with_usage = !no_usage().lock().unwrap().contains(&t.base_url);
     let opts_re = Regex::new(r"(?i)stream_options|include_usage|unknown (parameter|field|argument)|unrecognized|extra inputs|additional properties").unwrap();
     let quota_re = Regex::new(r"(?i)quota|billing|credit|insufficient|balance|exceeded your current").unwrap();
+    // Sambungan putus / macet SEBELUM ada satu pun keluaran sampai ke pengguna aman diulang (belum ada yang terduplikasi).
+    // Kalau sudah ada teks yang tampil, mengulang akan menggandakan jawaban, jadi galat langsung dilaporkan.
+    let max_stream_retries: u32 = o.retries.map(|n| n.min(2)).unwrap_or(if local { 0 } else { 2 });
+    let mut stream_retries: u32 = 0;
+    let emitted = AtomicBool::new(false);
+
+    'again: loop {
     let mut attempt: u32 = 0;
 
     let resp = loop {
@@ -404,6 +434,7 @@ pub async fn chat_stream_opts(
                     continue;
                 }
                 return Err(match other {
+                    Err(_) if local => format!("Server {host} tidak menjawab dalam {} detik. Model lokal kemungkinan masih dimuat atau memproses prompt yang sangat panjang (riwayat chat + hasil tool menumpuk). Coba chat baru, kecilkan konteks, atau pakai model yang lebih kecil.", o.first_byte.as_secs()),
                     Err(_) => format!("Server {host} tidak menjawab dalam {} detik.", o.first_byte.as_secs()),
                     Ok(Err(e)) if !timed_out => format!("Tidak bisa menghubungi {host}: {e}"),
                     _ => format!("Tidak bisa menghubungi {host}."),
@@ -435,26 +466,41 @@ pub async fn chat_stream_opts(
     let mut finish: Option<String> = None;
     let mut usage = Value::Null;
     let mut calls: Vec<RawCall> = Vec::new();
+    let mut emit = |ev: Ev| {
+        emitted.store(true, Ordering::Relaxed);
+        on(ev)
+    };
     loop {
-        let chunk = tokio::select! {
+        let got: Result<Option<_>, String> = tokio::select! {
             c = tokio::time::timeout(o.idle, resp.chunk()) => match c {
-                Ok(Ok(v)) => v,
-                Ok(Err(e)) => return Err(format!("Koneksi ke {host} terputus di tengah jawaban: {e}")),
-                Err(_) => return Err(format!("Server {host} berhenti mengirim data selama {} detik; sambungan diputus.", o.idle.as_secs())),
+                Ok(Ok(v)) => Ok(v),
+                Ok(Err(e)) => Err(format!("Koneksi ke {host} terputus di tengah jawaban: {e}")),
+                Err(_) => Err(format!("Server {host} berhenti mengirim data selama {} detik; sambungan diputus.", o.idle.as_secs())),
             },
             _ = wait_abort(abort) => return Err(ABORTED.to_string()),
+        };
+        let chunk = match got {
+            Ok(c) => c,
+            Err(msg) => {
+                if !emitted.load(Ordering::Relaxed) && stream_retries < max_stream_retries {
+                    stream_retries += 1;
+                    wait_abortable(backoff(stream_retries), abort).await?;
+                    continue 'again;
+                }
+                return Err(msg);
+            }
         };
         match chunk {
             Some(b) => {
                 buf.extend_from_slice(&b);
                 while let Some(i) = buf.iter().position(|&c| c == b'\n') {
                     let line: Vec<u8> = buf.drain(..=i).collect();
-                    handle_line(&String::from_utf8_lossy(&line), &host, &mut finish, &mut usage, &mut calls, on)?;
+                    handle_line(&String::from_utf8_lossy(&line), &host, &mut finish, &mut usage, &mut calls, &mut emit)?;
                 }
             }
             None => {
                 if !buf.is_empty() {
-                    handle_line(&String::from_utf8_lossy(&buf), &host, &mut finish, &mut usage, &mut calls, on)?;
+                    handle_line(&String::from_utf8_lossy(&buf), &host, &mut finish, &mut usage, &mut calls, &mut emit)?;
                 }
                 break;
             }
@@ -462,10 +508,11 @@ pub async fn chat_stream_opts(
     }
     let done: Vec<RawCall> = calls.into_iter().filter(|c| !c.name.is_empty()).collect();
     if !done.is_empty() {
-        on(Ev::ToolCalls(done));
+        emit(Ev::ToolCalls(done));
     }
-    on(Ev::Done { finish, usage });
-    Ok(())
+    emit(Ev::Done { finish, usage });
+    return Ok(());
+    }
 }
 
 #[cfg(test)]
@@ -589,6 +636,24 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].name, "read_file");
         assert_eq!(calls[0].args, "{\"path\":\"a\"}");
+    }
+
+    #[tokio::test]
+    async fn putus_sebelum_ada_jawaban_diulang_otomatis() {
+        let (url, reqs) = fake(h(|n, _| async move {
+            if n == 1 {
+                // header terkirim, lalu sambungan putus sebelum satu data pun
+                let s = futures_util::stream::iter(vec![Err::<Bytes, std::io::Error>(std::io::Error::new(std::io::ErrorKind::ConnectionReset, "reset"))]);
+                Response::builder().status(200).header(header::CONTENT_TYPE, "text/event-stream").body(Body::from_stream(s)).unwrap()
+            } else {
+                ok_stream()
+            }
+        }))
+        .await;
+        let (r, text, ..) = go(&url, opts(Some(2))).await;
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(text, "Halo");
+        assert_eq!(reqs.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]

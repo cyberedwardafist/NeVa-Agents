@@ -174,7 +174,7 @@ function repoSection(repos, reload) {
   const bar = h('div', { class: 'apps-bar' }, h('span', { class: 'small muted' }, `${repos.length} repo`), h('span', { class: 'grow' }), h('button', { class: 'btn pri', onclick: () => openAdd(reload) }, icon('plus'), 'Tambah repo'));
   const list = repos.length
     ? h('div', { class: 'sgrid' }, repos.map((r) => repoRow(r, reload)))
-    : h('div', { class: 'empty' }, h('b', {}, 'Belum ada repo'), 'Tekan Tambah repo lalu tempel alamat GitHub atau pilih folder/zip. NeVa memindainya dulu. Setelah itu cukup minta lewat chat, mis. "pasang dan jalankan repo X".');
+    : h('div', { class: 'empty' }, h('b', {}, 'Belum ada repo'), 'Tekan Tambah repo lalu tempel alamat GitHub atau pilih berkas zip lewat tombol folder. NeVa memindainya dulu. Setelah itu cukup minta lewat chat, mis. "pasang dan jalankan repo X".');
   wrap.append(bar, list, h('p', { class: 'small muted', style: { marginTop: '14px' } }, 'Pemindaian bersifat statis (hanya membaca): lolos bukan jaminan aman, tidak lolos bukan vonis. Karena semuanya berjalan di ruang kerja terpisah, dampak repo yang buruk tetap terbatas di sana.'));
   return wrap;
 }
@@ -189,19 +189,56 @@ function repoRow(r, reload) {
 }
 
 function openAdd(reload) {
-  const src = h('input', { class: 'inp mono', placeholder: 'https://github.com/pemilik/repo   atau   D:\\unduhan\\repo.zip', spellcheck: 'false' });
-  const btn = h('button', { class: 'btn pri' }, 'Ambil & periksa');
-  const m = modal(h('div', {}, h('h2', {}, 'Tambah repo'), h('p', { class: 'lead' }, 'Repo diambil ke dalam ruang kerja (bukan ke komputermu) dan dipindai sebelum apa pun dijalankan. Hanya alamat https biasa yang diterima. Bisa juga lokasi folder atau .zip di komputermu.'),
-    h('div', { class: 'field' }, h('label', {}, 'Alamat repo, folder, atau zip'), src),
+  let picked = null; // berkas .zip yang dipilih lewat tombol folder (File dari penjelajah berkas)
+  const IDLE = 'Ambil & periksa';
+  const src = h('input', { class: 'inp mono', placeholder: 'https://github.com/pemilik/repo   atau   D:\\folder\\repo', spellcheck: 'false' });
+  const btn = h('button', { class: 'btn pri' }, IDLE);
+
+  // zip: tombol kotak kecil berikon folder -> membuka penjelajah berkas, seperti tombol unggah
+  const fileIn = h('input', { type: 'file', accept: '.zip,application/zip,application/x-zip-compressed', hidden: true });
+  const pickBtn = h('button', { class: 'zip-pick', type: 'button', title: 'Pilih berkas .zip dari komputer', 'aria-label': 'Pilih berkas zip dari komputer', onclick: () => fileIn.click() }, icon('folder'));
+  const zipName = h('span', { class: 'zip-name' });
+  const zipClear = h('button', { class: 'zip-x', type: 'button', title: 'Batalkan pilihan zip', 'aria-label': 'Batalkan pilihan zip', onclick: () => setPicked(null) }, icon('x'));
+  const zipHint = h('span', { class: 'small muted' }, 'Klik tombol folder untuk memilih berkas .zip');
+  const zipChip = h('div', { class: 'zip-chip' }, icon('file'), zipName, zipClear);
+  zipChip.hidden = true;
+  const setPicked = (f) => {
+    picked = f;
+    zipChip.hidden = !f; zipHint.hidden = !!f;
+    pickBtn.classList.toggle('has', !!f);
+    if (f) { zipName.textContent = `${f.name} · ${kb(f.size)}`; src.value = ''; }
+    src.disabled = !!f;
+  };
+  fileIn.addEventListener('change', () => {
+    const f = fileIn.files && fileIn.files[0]; fileIn.value = '';
+    if (!f) return;
+    if (!/\.zip$/i.test(f.name)) { toast('Pilih berkas berekstensi .zip', 'err'); return; }
+    setPicked(f);
+  });
+
+  const m = modal(h('div', {}, h('h2', {}, 'Tambah repo'), h('p', { class: 'lead' }, 'Repo diambil ke dalam ruang kerja (bukan ke komputermu) dan dipindai sebelum apa pun dijalankan. Alamat repo harus https biasa. Folder di komputermu bisa ditulis lokasinya; berkas .zip dipilih lewat tombol folder.'),
+    h('div', { class: 'field' }, h('label', {}, 'Alamat repo atau lokasi folder'), src),
+    h('div', { class: 'field' }, h('label', {}, 'Atau unggah berkas zip'), h('div', { class: 'zip-row' }, pickBtn, zipHint, zipChip), fileIn),
     h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: () => m.close() }, 'Batal'), btn)));
+
+  // zip dikirim ke penyimpanan NeVa dulu (penjelajah berkas hanya memberi isi berkas, bukan lokasinya), lalu diperiksa seperti biasa
+  const upload = async (f) => {
+    const r = await fetch(`/api/upload?name=${encodeURIComponent(f.name)}`, { method: 'POST', body: f, credentials: 'same-origin', headers: { 'Content-Type': 'application/octet-stream' } });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `Galat ${r.status}`);
+    return j.path;
+  };
   const go = async () => {
-    if (!src.value.trim()) return toast('Isi alamat atau lokasi dulu.', 'err');
-    btn.disabled = true; btn.textContent = 'Mengambil dan memindai…';
+    if (!picked && !src.value.trim()) return toast('Isi alamat repo, atau pilih berkas zip lewat tombol folder.', 'err');
+    btn.disabled = true;
     try {
-      const r = await postGuarded('/api/repos', { source: src.value.trim() });
-      if (!r) { btn.disabled = false; btn.textContent = 'Ambil & periksa'; return; }
+      let source = src.value.trim();
+      if (picked) { btn.textContent = 'Mengunggah zip…'; source = await upload(picked); }
+      btn.textContent = 'Mengambil dan memindai…';
+      const r = await postGuarded('/api/repos', { source });
+      if (!r) { btn.disabled = false; btn.textContent = IDLE; return; }
       m.close(); toast(`Repo ${r.id} ditambahkan. Sekarang minta lewat chat untuk memasang/menjalankannya.`, 'ok'); reload();
-    } catch (e) { toast(e.message, 'err'); btn.disabled = false; btn.textContent = 'Ambil & periksa'; }
+    } catch (e) { toast(e.message, 'err'); btn.disabled = false; btn.textContent = IDLE; }
   };
   btn.onclick = go; src.addEventListener('keydown', (e) => e.key === 'Enter' && go());
   setTimeout(() => src.focus(), 30);
