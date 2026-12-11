@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.9
+- Baru: **lampiran ala Claude**. Di kotak tulis (chat dan Beranda), gambar tampil sebagai miniatur dan berkas lain (zip, dll.) sebagai kartu bertipe + ukuran, dengan tombol × saat disorot. Klik kartu membuka popup pratinjau: gambar besar, isi arsip zip, atau cuplikan teks, plus tombol Unduh dan Buka di panel. Di pesan terkirim, lampiran tampil sebagai kartu yang bisa diklik (bukan lagi teks `[Lampiran: path]`); pesan lama otomatis ikut tampil begitu. Mengedit pesan tetap mempertahankan lampirannya.
+- Berubah: `web/js/attach.js` (baru), `web/js/chat.js`, `web/js/dashboard.js`, `web/css/app.css`.
+
 ## 2.3.8
 - Perbaikan: model Ollama kini benar-benar memakai ukuran konteks dari **Model → Atur**. Sebelumnya NeVa tidak pernah mengirim `num_ctx` (chat lewat `/v1` mengabaikannya), jadi Ollama jatuh ke 4.096 token walau kartu menampilkan 32.768. Saat model dimuat, NeVa membuat varian `neva-ctx<N>-<nama>` lewat `/api/create` (bobot dipakai bersama, tidak menyalin berkas) dan memakainya; model lama dilepas dari memori supaya tidak ada dua salinan sekaligus.
 - Baru: **mode prompt ringan** (Pengaturan → Umum → Mode prompt: Otomatis / Selalu ringan / Selalu penuh). Mode ringan hanya mengirim system prompt singkat dan tool inti (berkas, pencarian, perintah, web, memori, tugas), tanpa aturan proyek, skill, MCP, konektor, dan kontrol komputer. Otomatis beralih ke ringan bila system prompt + definisi tool memakan lebih dari 35% konteks model.

@@ -5,6 +5,7 @@ import { put } from './api.js';
 import { S, on, activeModel } from './store.js';
 import { jobProgress, openAddModel, refresh } from './models.js';
 import { dictationButton, modePicker } from './modes.js';
+import { paintAttachRow } from './attach.js';
 
 const MODES = [
   ['sandbox', 'Ruang aman', 'Bekerja di staging, lalu minta persetujuanmu lewat laporan.'],
@@ -32,12 +33,9 @@ export function mountDashboard(main) {
   const ta = h('textarea', { rows: 1, placeholder: 'Tulis perintah untuk NeVa…', 'aria-label': 'Perintah untuk NeVa' });
   const files = []; let pendingCwd = '';
   const send = h('button', { class: 'send', title: 'Kirim', 'aria-label': 'Kirim', disabled: true, onclick: () => ask() }, icon('send'));
-  const attachRow = h('div', { class: 'attach-row', hidden: true });
+  const attachRow = h('div', { class: 'attach-row ac', hidden: true });
   const upd = () => { send.disabled = !ta.value.trim() && !files.length; };
-  const drawAttach = () => {
-    attachRow.hidden = !files.length;
-    attachRow.replaceChildren(...files.map((f, i) => h('span', { class: 'att' }, icon('file'), f.name, h('span', { class: 'faint' }, bytes(f.size)), h('button', { type: 'button', 'aria-label': `Hapus ${f.name}`, onclick: () => { files.splice(i, 1); drawAttach(); upd(); } }, icon('x')))));
-  };
+  const drawAttach = () => paintAttachRow(attachRow, files, upd);
   const attach = async (list) => {
     for (const f of list) {
       try {

@@ -9,6 +9,7 @@ import { openTarget, closePanel, setPanelHome } from './filepanel.js';
 import { extOf, fmtBytes } from './fputil.js';
 import { createSlash, renderPins, skillChips, skillPickCard } from './skillpick.js';
 import { approvalPanel } from './approval.js';
+import { parseAttachments, withMarkers, paintAttachRow, sentRow } from './attach.js';
 
 const TOOL_LABEL = {
   read_file: 'Baca berkas', write_file: 'Tulis berkas', edit_file: 'Ubah berkas', list_dir: 'Lihat folder', search_files: 'Cari di berkas',
@@ -50,8 +51,10 @@ export async function ask(text, { images = [], mode = 'chat' } = {}) {
   } catch (e) { hideActivity(); toast(e.message, 'err'); setBusy(false); return false; }
 }
 const userBubble = (text, images = [], ts = Date.now(), mid = '', ver = null, skills = []) => {
-  const bubble = h('div', { class: 'bubble' }, skillChips(skills), ...images.map((src) => h('img', { class: 'shot', style: { maxHeight: '140px', display: 'block', marginBottom: '6px' }, src: /^data:/.test(src) ? src : `/api/file?path=${encodeURIComponent(src)}`, alt: 'gambar dibagikan' })), text);
-  const el = h('div', { class: 'msg user' }, h('div', { class: 'ubox' }, bubble, userActs(text, ts, ver)));
+  const pa = parseAttachments(text);
+  const imgs = images.map((src) => h('img', { class: 'shot', style: { maxHeight: '140px', display: 'block', marginBottom: '6px' }, src: /^data:/.test(src) ? src : `/api/file?path=${encodeURIComponent(src)}`, alt: 'gambar dibagikan' }));
+  const bubble = pa.text || imgs.length || (skills && skills.length) ? h('div', { class: 'bubble' }, skillChips(skills), ...imgs, pa.text) : null;
+  const el = h('div', { class: 'msg user' }, h('div', { class: 'ubox' }, sentRow(pa.files, { onOpen: (f) => openFile(f) }), bubble, userActs(pa.text || text, ts, ver)));
   el._text = text; if (mid) el.dataset.mid = mid;
   return el;
 };
@@ -110,18 +113,19 @@ async function resendUser(el) {
 function editUser(el) {
   if (!canAct() || el.classList.contains('editing')) return;
   const ubox = el.querySelector('.ubox');
-  const ta = h('textarea', { class: 'uedit', value: el._text, rows: 1, 'aria-label': 'Edit pesan' });
+  const pa = parseAttachments(el._text);
+  const ta = h('textarea', { class: 'uedit', value: pa.text, rows: 1, 'aria-label': 'Edit pesan' });
   const fit = () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight, 320)}px`; };
   const cancel = () => { el.classList.remove('editing'); el.replaceChildren(ubox); };
   const save = async () => {
     const t = ta.value.trim();
     if (!t) return;
-    if (t === el._text.trim()) { cancel(); return; }
+    if (t === pa.text) { cancel(); return; }
     if (!canAct()) return;
     try {
       const messageId = await userMid(el);
       showActivity();
-      await post(`/api/chats/${V.chat.id}/edit`, { messageId, text: t, modelId: V.modelId });
+      await post(`/api/chats/${V.chat.id}/edit`, { messageId, text: withMarkers(t, pa.files), modelId: V.modelId });
       await load(V.chat.id); emit('chats');
     } catch (e) { hideActivity(); toast(e.message, 'err'); }
   };
@@ -807,7 +811,7 @@ function scrollEnd(force) { if (!V) return; if (force || V.stick) requestAnimati
 // ---------- penulis pesan ----------
 function buildComposer() {
   V.ta = h('textarea', { rows: 1, placeholder: 'Tulis perintah untuk NeVa…', 'aria-label': 'Pesan', onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); } }, oninput: () => { autosize(); updateSend(); } });
-  V.attachRow = h('div', { class: 'attach-row', hidden: true });
+  V.attachRow = h('div', { class: 'attach-row ac', hidden: true });
   V.pins = []; V.pinRow = h('div', { class: 'attach-row', hidden: true }); V.paintPins = () => renderPins(V.pinRow, V.pins, V.paintPins);
   V.modelPill = h('button', { class: 'pill', onclick: (e) => pickModel(e.currentTarget) });
   V.modePill = h('button', { class: 'pill', onclick: (e) => pickMode(e.currentTarget) });
@@ -893,10 +897,7 @@ async function attach(files) {
   }
   renderAttach(); updateSend();
 }
-function renderAttach() {
-  V.attachRow.hidden = !V.files.length;
-  V.attachRow.replaceChildren(...V.files.map((f, i) => h('span', { class: 'att' }, icon('file'), f.name, h('span', { class: 'faint' }, bytes(f.size)), h('button', { onclick: () => { V.files.splice(i, 1); renderAttach(); updateSend(); } }, icon('x')))));
-}
+function renderAttach() { paintAttachRow(V.attachRow, V.files, updateSend, { onOpen: (f) => openFile(f) }); }
 
 async function submit() {
   if (V.busy) return;
