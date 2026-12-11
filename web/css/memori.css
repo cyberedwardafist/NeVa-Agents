@@ -103,3 +103,15 @@
 .st-vault-in{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:18px}
 .st-vault-t{min-width:0}
 @media (max-width:820px){.st-vault-in{grid-template-columns:auto minmax(0,1fr)}.st-vault-in .st-act.col{grid-column:1/-1}}
+
+/* Rapikan penyimpanan */
+.st-tidy{padding:22px 24px}
+.tile.w12.st-tidy{display:block}
+.st-tidy-lead{margin:-6px 0 12px;font-size:13px;color:var(--faint);max-width:760px}
+.st-tidy-rows{display:flex;flex-direction:column;gap:6px;margin-bottom:12px}
+.st-tidy-row{display:flex;align-items:center;gap:12px;padding:10px 12px;border:1px solid var(--line,rgba(255,255,255,.08));border-radius:10px;cursor:pointer}
+.st-tidy-row:hover{background:rgba(255,255,255,.03)}
+.st-tidy-t{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.st-tidy-t span{font-size:12px;color:var(--faint);overflow-wrap:anywhere}
+.st-tidy .st-act{display:flex;align-items:center;gap:10px}
+@media (max-width:640px){.st-tidy{padding:16px}}

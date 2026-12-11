@@ -253,6 +253,12 @@ fn confine(cmd: &mut Command, app: &AppState, url: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Nama model Ollama yang aman dari nama dasar (dipakai untuk varian `neva-ctx<N>-<nama>`).
+pub fn safe_name(base: &str) -> String {
+    let safe: String = base.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '-' }).collect();
+    safe.trim_matches('-').to_string()
+}
+
 /// Ollama pasangan NeVa saja (bukan dari PATH sistem).
 fn find_managed(engine_dir: Option<&Path>) -> Option<Found> {
     find_ollama(engine_dir).filter(|f| f.managed)
@@ -385,8 +391,8 @@ impl Ollama {
 
     /// Pastikan ada varian `base` dengan `PARAMETER num_ctx <ctx>` dan kembalikan namanya (dibuat lewat `/api/create`).
     async fn with_ctx(&self, url: &str, tags: &[Value], base: &str, ctx: u64) -> Result<String, String> {
-        let safe: String = base.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '-' }).collect();
-        let derived = format!("neva-ctx{ctx}-{}", safe.trim_matches('-'));
+        let safe = safe_name(base);
+        let derived = format!("neva-ctx{ctx}-{safe}");
         let exists = tags.iter().any(|t| {
             let n = t["name"].as_str().unwrap_or("");
             n == derived || n == format!("{derived}:latest")
@@ -406,6 +412,24 @@ impl Ollama {
             let body: String = r.text().await.unwrap_or_default().chars().take(200).collect();
             return Err(format!("{code} {body}").trim().to_string());
         }
+        // Varian konteks lama dari model yang sama tidak dipakai lagi → buang (hanya manifest; bobotnya dipakai bersama).
+        let stale_prefix = "neva-ctx";
+        let tail = format!("-{safe}");
+        for t in tags {
+            let n = t["name"].as_str().unwrap_or("");
+            let plain = n.strip_suffix(":latest").unwrap_or(n);
+            if plain != derived && plain.len() > stale_prefix.len() + tail.len() && plain.starts_with(stale_prefix) && plain.ends_with(&tail) {
+                let digits = &plain[stale_prefix.len()..plain.len() - tail.len()];
+                if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+                    let _ = reqwest::Client::new()
+                        .delete(format!("{url}/api/delete"))
+                        .timeout(Duration::from_secs(15))
+                        .json(&json!({ "model": n }))
+                        .send()
+                        .await;
+                }
+            }
+        }
         Ok(derived)
     }
 
@@ -417,6 +441,17 @@ impl Ollama {
         let mdir = app.store.dir("models").ok_or("Pilih lokasi penyimpanan dulu.")?;
         let mf = mdir.join(format!(".Modelfile-{name}"));
         fs::write(&mf, format!("FROM {gguf}\n")).map_err(|e| e.to_string())?;
+        // `ollama create` menyalin seluruh GGUF ke folder blob → model tersimpan dua kali. Taruh dulu hard link di
+        // folder blob (0 byte tambahan bila satu drive) supaya Ollama melihat blob sudah ada dan tidak menyalin.
+        on_stage("Menautkan berkas ke Ollama tanpa menyalin (memeriksa isi berkas)…");
+        let data = data_dir(app)?;
+        let src = PathBuf::from(gguf);
+        match tokio::task::spawn_blocking(move || crate::tidy::prelink(&data, &src)).await {
+            Ok(Ok(true)) => {}
+            Ok(Ok(false)) => on_stage("Berkas ada di drive lain: Ollama akan menyalinnya (butuh ruang sebesar model)…"),
+            Ok(Err(e)) => on_stage(&format!("Tautan dilewati ({e}); Ollama akan menyalin berkas…")),
+            Err(_) => {}
+        }
         on_stage("Mendaftarkan ke Ollama (ollama create)…");
         let mut cmd = Command::new(&bin);
         confine(&mut cmd, app, &cur_url)?;

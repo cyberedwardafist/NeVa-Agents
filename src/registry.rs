@@ -121,7 +121,8 @@ pub fn update(dir: &Path, id: &str, patch: &Value) -> io::Result<Option<Value>> 
 }
 
 /// Hapus model dari daftar (dan berkas terkelolanya). Hasil: (berhasil, berkas terkelola yang gagal dihapus, mis. terkunci di Windows).
-pub fn remove_report(dir: &Path, id: &str, delete_files: bool) -> (bool, Vec<String>) {
+/// `extra`: folder lain yang berkasnya juga dikelola NeVa (mis. `ollama-gguf/`); model "dipakai di tempat" tetap tidak disentuh.
+pub fn remove_report(dir: &Path, id: &str, delete_files: bool, extra: &[PathBuf]) -> (bool, Vec<String>) {
     let mut locked: Vec<String> = Vec::new();
     let models = read(dir);
     let Some(m) = models.iter().find(|x| x["id"].as_str() == Some(id)).cloned() else { return (false, locked) };
@@ -137,7 +138,8 @@ pub fn remove_report(dir: &Path, id: &str, delete_files: bool) -> (bool, Vec<Str
         for f in files {
             let abs = resolve(dir.join(&f));
             // Model "dipakai di tempat": berkas asli milik pengguna, tidak pernah dihapus.
-            if storage::inside(&abs, dir) && abs.exists() && fs::remove_file(&abs).is_err() {
+            let managed = storage::inside(&abs, dir) || (m["linked"].as_bool() != Some(true) && extra.iter().any(|r| storage::inside(&abs, r)));
+            if managed && abs.exists() && fs::remove_file(&abs).is_err() {
                 locked.push(abs.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(f));
             }
         }

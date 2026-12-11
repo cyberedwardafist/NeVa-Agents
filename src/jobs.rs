@@ -495,11 +495,18 @@ async fn run_uninstall(app: &AppState, id: &str) -> Result<(), JErr> {
         app.llama.stop().await;
     }
     let model = registry::get(&mdir, &model_id); // diambil sebelum hilang dari daftar (tahu berkas mana yang dihapus)
+    // 1b. buang juga dari Ollama NeVa (neva-<id> + varian konteks) — dulu blob-nya tertinggal puluhan GB
+    if model.as_ref().map(|m| m["source"].as_str() == Some("local")).unwrap_or(false) {
+        upd(app, id, true, |j| j["note"] = json!("Menghapus salinan di Ollama…"));
+        crate::tidy::drop_model(app, &model_id).await;
+        upd(app, id, true, |j| j["note"] = Value::Null);
+    }
+    let gguf_dir = app.store.dir("ollamaGguf");
 
     // 2. hapus dari daftar (berkas ditangani di langkah 3 supaya kemajuannya terlihat)
     upd(app, id, true, |j| j["stage"] = json!("daftar"));
     if model.is_some() {
-        let (ok, _) = registry::remove_report(&mdir, &model_id, false);
+        let (ok, _) = registry::remove_report(&mdir, &model_id, false, &[]);
         if !ok {
             return Err(JErr::Fail("Gagal memperbarui daftar model.".into()));
         }
@@ -523,7 +530,9 @@ async fn run_uninstall(app: &AppState, id: &str) -> Result<(), JErr> {
             let mut targets: Vec<(String, PathBuf, u64)> = Vec::new();
             for f in files {
                 let abs = resolve(mdir.join(&f));
-                if storage::inside(&abs, &mdir) && abs.exists() {
+                // berkas di models/ atau GGUF unduhan untuk Ollama (ollama-gguf/); model "dipakai di tempat" tidak disentuh
+                let in_gguf = m["linked"].as_bool() != Some(true) && gguf_dir.as_ref().map(|g| storage::inside(&abs, g)).unwrap_or(false);
+                if (storage::inside(&abs, &mdir) || in_gguf) && abs.exists() {
                     let sz = std::fs::metadata(&abs).map(|x| x.len()).unwrap_or(0);
                     targets.push((f, abs, sz));
                 }
@@ -551,7 +560,7 @@ async fn run_uninstall(app: &AppState, id: &str) -> Result<(), JErr> {
                     done += sz;
                     removed += 1;
                     if let Some(parent) = abs.parent() {
-                        if parent != mdir.as_path() {
+                        if parent != mdir.as_path() && gguf_dir.as_deref() != Some(parent) {
                             let _ = std::fs::remove_dir(parent); // hanya berhasil bila folder sudah kosong
                         }
                     }

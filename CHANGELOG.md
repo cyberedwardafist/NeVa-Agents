@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.4.1
+- Perbaikan: **penyimpanan terus membesar padahal modelnya sedikit**. Penyebabnya:
+  1. `ollama create` menyalin seluruh GGUF ke `models/ollama-data/blobs`, jadi model "di lokasi asli", hasil unduhan untuk Ollama, dan model mode salin tersimpan dua kali (mis. Qwen 19,7 GB + Gemma 15,6 GB = ±35 GB salinan ganda). Kini sebelum `ollama create`, NeVa menaruh **hard link** ke GGUF asli di folder blob, sehingga Ollama melihat blob sudah ada dan tidak menyalin (0 byte tambahan bila satu drive; beda drive tetap disalin dan diberi tahu).
+  2. Menghapus model tidak menghapus `neva-<id>` dan varian `neva-ctx<N>-…` dari Ollama → blob puluhan GB tertinggal. Kini ikut dihapus (Hapus biasa maupun job uninstall).
+  3. GGUF hasil unduhan untuk Ollama (`ollama-gguf/`) tidak ikut terhapus saat model dihapus. Kini ikut dihapus (model "dipakai di tempat" tetap tidak disentuh).
+  4. Mengganti ukuran konteks membuat varian `neva-ctx<N>` baru tanpa membuang yang lama. Kini varian lama dibuang.
+- Baru: **Pengaturan → Memori & penyimpanan → Rapikan**. Tombol Periksa mencari salinan ganda di Ollama (diganti hard link setelah isinya dicocokkan SHA-256, model tetap jalan), model Ollama yatim, varian konteks lama, blob yatim, GGUF tanpa model, folder `_dilepas`, sisa unduhan, dan TEMP lebih dari sehari. Pilih yang mau dibersihkan, lalu Bersihkan.
+- Berubah: ukuran "Model AI" di halaman penyimpanan tidak lagi menghitung blob yang berupa hard link (ditampilkan terpisah).
+- Berubah: `src/tidy.rs` (baru), `src/ollama.rs`, `src/jobs.rs`, `src/registry.rs`, `src/server.rs`, `src/main.rs`, `web/js/settings-memori.js`, `web/css/memori.css`.
+
 ## 2.4.0
 - Baru: dialog **Tambah repo** punya tombol kotak berikon folder untuk memilih berkas `.zip` lewat penjelajah berkas (seperti unggah). Zip dikirim ke penyimpanan NeVa lalu dipindai seperti biasa, jadi tidak perlu menempel lokasi zip. Kolom teks tetap untuk alamat GitHub dan lokasi folder.
 - Perbaikan: galat **"Server 127.0.0.1:11435 tidak menjawab dalam 120 detik"** dan jawaban API yang tiba-tiba terputus. Batas tunggu kini mengikuti jenis server: mesin lokal 30 menit sebelum byte pertama (model besar perlu memuat + memproses seluruh prompt dulu) dan 15 menit jeda antar-data; API online 3 menit / 5 menit. Klien memakai TCP keepalive dan connect timeout. Untuk API online, sambungan yang putus atau macet sebelum ada satu pun jawaban tampil kini diulang otomatis (maks 2 kali); bila jawaban sudah mulai tampil, galat tetap dilaporkan supaya teks tidak terduplikasi. Pesan galat untuk model lokal kini menjelaskan kemungkinan penyebabnya.

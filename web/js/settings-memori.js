@@ -49,11 +49,49 @@ export async function mountMemori(box) {
       h('div', { class: 'st-mini', 'aria-hidden': 'true' }, h('i', { style: { width: `${part ? Math.max(part.bytes ? 2 : 0, pct(part.bytes, used)) : 0}%` } })),
       h('button', { class: 'st-path', title: `${k.path}\nKlik untuk menyalin`, onclick: () => copy(k.path) }, k.path),
       part?.disk?.free != null ? h('span', { class: 'st-free' }, `${bytes(part.disk.free)} kosong di disknya`) : null,
+      part?.linked > 0 ? h('span', { class: 'st-free' }, `${bytes(part.linked)} berbagi data dengan GGUF asli (hard link, tidak dihitung)`) : null,
       h('div', { class: 'st-act' },
         h('button', { class: 'btn sm', disabled: sto?.locked, onclick: () => changeLocation(k.key) }, 'Ubah'),
         k.custom ? h('button', { class: 'btn sm', title: 'Kembali ke bawaan (di dalam folder induk)', onclick: () => changeLocation(k.key, { reset: true }) }, 'Bawaan') : null,
         h('button', { class: 'btn sm', onclick: () => openDir(k.key) }, 'Buka')));
   }));
+
+  // ---------- Rapikan ----------
+  const tidyList = h('div', { class: 'st-tidy-list' }, h('span', { class: 'muted' }, 'Tekan “Periksa” untuk mencari data yang bisa dibuang tanpa merusak model.'));
+  const scanBtn = h('button', { class: 'btn pri', onclick: () => runScan() }, icon('search'), 'Periksa');
+  const tidy = h('section', { class: 'tile w12 st-tidy' },
+    h('div', { class: 'st-head' }, h('div', {}, h('span', { class: 'st-eyebrow' }, 'Rapikan'), h('h3', {}, 'Penyimpanan terus membesar?')), h('span', { style: { flex: 1 } }), scanBtn),
+    h('p', { class: 'st-tidy-lead' }, 'Mencari salinan ganda model di Ollama (diganti hard link, model tetap jalan), model Ollama yang tertinggal setelah dihapus, varian konteks lama, GGUF tanpa model, sisa unduhan, dan berkas sementara lama.'),
+    tidyList);
+  async function runScan() {
+    scanBtn.disabled = true;
+    tidyList.replaceChildren(h('span', { class: 'muted' }, 'Memeriksa…'));
+    let r; try { r = await get('/api/storage/tidy'); } catch (e) { toast(e.message, 'err'); scanBtn.disabled = false; return; }
+    scanBtn.disabled = false;
+    const items = r.items || [];
+    if (!items.length) { tidyList.replaceChildren(h('div', { class: 'callout' }, 'Sudah rapi — tidak ada salinan ganda atau sisa yang bisa dibuang.')); return; }
+    const picked = new Set(items.filter((i) => i.checked).map((i) => i.key));
+    const sum = () => items.filter((i) => picked.has(i.key)).reduce((a, i) => a + i.bytes, 0);
+    const go = h('button', { class: 'btn danger', onclick: () => doApply() });
+    const label = () => { go.textContent = `Bersihkan terpilih · ${bytes(sum())}`; go.disabled = !picked.size; };
+    const rows = items.map((i) => h('label', { class: 'st-tidy-row' },
+      h('input', { type: 'checkbox', checked: picked.has(i.key), onchange: (e) => { e.target.checked ? picked.add(i.key) : picked.delete(i.key); label(); } }),
+      h('div', { class: 'st-tidy-t' }, h('b', {}, i.title), h('span', {}, i.detail)),
+      h('b', { class: 'st-size' }, i.bytes ? bytes(i.bytes) : 'kecil')));
+    label();
+    async function doApply() {
+      const keys = [...picked];
+      const dup = keys.some((k) => k.startsWith('dup:'));
+      const ok = await confirmBox('Bersihkan penyimpanan?', `${keys.length} item dipilih, sekitar ${bytes(sum())}.${dup ? ' Salinan ganda diperiksa isinya dulu (model besar bisa butuh 1–2 menit), lalu diganti hard link.' : ''} Ollama NeVa dihentikan sebentar dan jalan lagi otomatis saat dibutuhkan.`, 'Bersihkan');
+      if (!ok) return;
+      go.disabled = true; go.textContent = 'Membersihkan…'; scanBtn.disabled = true;
+      let res; try { res = await post('/api/storage/tidy', { keys }); } catch (e) { toast(e.message, 'err'); label(); scanBtn.disabled = false; return; }
+      toast(`${bytes(res.freed || 0)} dibebaskan`, 'ok');
+      if (res.errors?.length) toast(res.errors.slice(0, 3).join(' · '), 'err');
+      mountMemori(box);
+    }
+    tidyList.replaceChildren(h('div', { class: 'st-tidy-rows' }, rows), h('div', { class: 'st-act' }, h('span', { class: 'muted' }, `Bisa dibebaskan: ${bytes(r.total || 0)}`), h('span', { style: { flex: 1 } }), go));
+  }
 
   // ---------- Vault ----------
   const chip = (ok, on, off) => h('span', { class: `st-chip ${ok ? 'ok' : ''}` }, h('i'), ok ? on : off);
@@ -118,5 +156,5 @@ export async function mountMemori(box) {
     adder, memGrid);
   drawMem();
 
-  box.replaceChildren(h('div', { class: 'bento' }, hero, h('div', { class: 'w12', style: { gridColumn: '1/-1' } }, cards), vault, memTile));
+  box.replaceChildren(h('div', { class: 'bento' }, hero, tidy, h('div', { class: 'w12', style: { gridColumn: '1/-1' } }, cards), vault, memTile));
 }

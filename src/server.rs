@@ -416,10 +416,22 @@ async fn storage_get(State(st): State<AppState>) -> Res {
         .iter()
         .filter_map(|k| loc.kinds.get(k.key).map(|p| (k.key.to_string(), p.clone())))
         .collect();
+    let ollama_data = st.store.dir("models").map(|d| d.join("ollama-data")).filter(|d| d.exists());
     let parts = tokio::task::spawn_blocking(move || {
         kinds
             .into_iter()
-            .map(|(k, p)| json!({ "key": k, "bytes": storage::dir_size(&p), "path": s(&p), "disk": storage::disk_info(&p) }))
+            .map(|(k, p)| {
+                let mut bytes = storage::dir_size(&p);
+                let mut linked = 0u64;
+                if k == "models" {
+                    // blob Ollama yang berupa hard link ke GGUF asli tidak memakan ruang tambahan
+                    if let Some(d) = &ollama_data {
+                        linked = crate::tidy::linked_bytes(d);
+                        bytes = bytes.saturating_sub(linked);
+                    }
+                }
+                json!({ "key": k, "bytes": bytes, "linked": linked, "path": s(&p), "disk": storage::disk_info(&p) })
+            })
             .collect::<Vec<Value>>()
     })
     .await?;
@@ -1383,7 +1395,13 @@ async fn models_delete(State(st): State<AppState>, Path(id): Path<String>, Query
     if st.llama.model_id().as_deref() == Some(id.as_str()) {
         st.llama.stop().await;
     }
-    let (ok, locked) = registry::remove_report(&mdir, &id, q.get("files").map(String::as_str) != Some("0"));
+    let del_files = q.get("files").map(String::as_str) != Some("0");
+    if registry::get(&mdir, &id).map(|m| m["source"].as_str() == Some("local")).unwrap_or(false) {
+        // salinan/tautan model ini di Ollama NeVa ikut dibuang (dulu tertinggal puluhan GB)
+        crate::tidy::drop_model(&st, &id).await;
+    }
+    let extra: Vec<PathBuf> = if del_files { st.store.dir("ollamaGguf").into_iter().collect() } else { Vec::new() };
+    let (ok, locked) = registry::remove_report(&mdir, &id, del_files, &extra);
     if st.store.load_settings()["activeModel"].as_str() == Some(id.as_str()) {
         let next = registry::list(&mdir).first().map(|m| m["id"].clone()).unwrap_or(Value::Null);
         st.store.save_settings(&json!({ "activeModel": next }))?;
@@ -1869,6 +1887,7 @@ pub async fn start() -> io::Result<Running> {
         // --- bagian 4 ---
         .merge(crate::storage_move::routes())
         .merge(crate::ollama::routes())
+        .merge(crate::tidy::routes())
         .merge(crate::pets::routes())
         .merge(crate::graphify::routes())
         .fallback(fallback)

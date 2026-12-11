@@ -40,6 +40,7 @@ mod pyportable;
 mod server;
 mod storage;
 mod storage_move;
+mod tidy;
 mod updater;
 mod usage;
 mod vault;
