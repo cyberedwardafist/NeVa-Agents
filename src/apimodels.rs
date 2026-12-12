@@ -258,7 +258,7 @@ async fn relink(State(st): State<AppState>, Path(id): Path<String>, body: Bytes)
     let files: Vec<Value> = parts.iter().map(|p| json!(to_stored(&mdir, p))).collect();
     let all_outside = parts.iter().all(|p| !storage::inside(&resolve(p), &resolve(&mdir)));
     let quant = if info["quant"].is_null() { m["quant"].clone() } else { info["quant"].clone() };
-    let out = registry::update(&mdir, &id, &json!({ "files": files, "size": info["size"], "quant": quant, "linked": all_outside }))?
+    let out = registry::update(&mdir, &id, &json!({ "files": files, "size": info["size"], "quant": quant, "linked": all_outside, "ollamaOnly": false }))?
         .ok_or_else(|| not_found("Model tidak ada."))?;
     Ok(Json(public(&st, &out)))
 }

@@ -5,7 +5,7 @@ import { S, on, emit } from './store.js';
 import { postGuarded, patchGuarded } from './safety.js';
 import { changeLocation } from './storage-ui.js';
 
-const STAGE = { bongkar: 'Membongkar dari memori', daftar: 'Menghapus dari daftar', berkas: 'Menghapus berkas', selesai: 'Selesai', salin: 'Menyalin', unduh: 'Mengunduh', verifikasi: 'Memverifikasi', mesin: 'Memasang mesin', siapkan: 'Menyiapkan', muat: 'Memuat', siap: 'Siap' };
+const STAGE = { bongkar: 'Membongkar dari memori', ekstrak: 'Menyimpan GGUF', daftar: 'Menghapus dari daftar', berkas: 'Menghapus berkas', selesai: 'Selesai', salin: 'Menyalin', unduh: 'Mengunduh', verifikasi: 'Memverifikasi', mesin: 'Memasang mesin', siapkan: 'Menyiapkan', muat: 'Memuat', siap: 'Siap' };
 const STATE_TXT = { queued: 'Mengantre…', downloading: 'Mengunduh', verifying: 'Memverifikasi berkas', preparing: 'Menyiapkan', loading: 'Memuat model ke memori', paused: 'Dijeda', error: 'Gagal', ready: 'Siap dipakai', canceled: 'Dibatalkan' };
 const ACTIVE = ['queued', 'downloading', 'verifying', 'preparing', 'loading'];
 
@@ -93,9 +93,9 @@ function addModelForm({ continuation = null, prefill = '', isModal = false, star
   const dest = () => {
     const ol = via === 'ollama'; const md = S.state.modelsDir || 'folder model NeVa'; const od = S.state.ollamaDir || 'folder GGUF Ollama';
     const t = tab === 'link'
-      ? (ol ? ['File GGUF hasil unduhan disimpan di folder khusus: ', od, '. Ollama menyalin model ke penyimpanannya sendiri, jadi berkas ini boleh kamu hapus atau biarkan — tidak berpengaruh apa-apa.']
+      ? (ol ? ['GGUF diunduh sementara ke: ', od, '. Setelah model terdaftar di Ollama, file unduhan itu otomatis dihapus — yang tersisa hanya salinan di Ollama (hemat ruang). Butuh file .gguf-nya lagi? Pakai tombol “Ekstrak” di kartu model.']
             : ['File GGUF hasil unduhan disimpan di folder model llama.cpp: ', md, '.'])
-      : (ol ? ['File GGUF tidak dipindah atau disalin ke mana pun — tetap di lokasi yang kamu pilih. Ollama hanya mendaftarkannya.', null, null]
+      : (ol ? ['File GGUF pilihanmu tidak dihapus dan tidak dipindah — tetap di lokasinya. Ollama hanya mendaftarkannya (di satu drive berupa hard link, tanpa ruang tambahan). Tombol “Ekstrak” tetap tersedia di kartu model.', null, null]
             : ['File GGUF disalin ke folder model llama.cpp: ', md, '. Berkas aslimu tidak diubah.']);
     return h('div', { class: 'callout dest' }, icon('folder'), h('div', {}, t[0], t[1] ? h('code', { class: 'mono' }, t[1]) : null, t[2] || ''));
   };
@@ -383,25 +383,35 @@ function runtimeTiles(ms) {
 
 function modelCard(m, active) {
   const isActive = m.id === active; const isApi = m.via === 'api'; const rt = rtOf(m);
-  const sub = m.missing ? 'Berkas dipindah, dihapus, atau hardisk belum tersambung.' : isApi ? (m.apiName && m.apiName !== m.name ? m.apiName : '') : m.repo || (m.apiName && m.apiName !== m.name ? m.apiName : '');
+  const sub = m.ollamaGone ? 'Model tidak ada lagi di Ollama NeVa dan file GGUF-nya tidak disimpan. Pilih file GGUF-nya atau tambahkan lagi lewat tautan.' : m.missing ? 'Berkas dipindah, dihapus, atau hardisk belum tersambung.' : isApi ? (m.apiName && m.apiName !== m.name ? m.apiName : '') : m.repo || (m.apiName && m.apiName !== m.name ? m.apiName : '');
   const spec = (k, v) => h('div', { class: 'spec' }, h('span', { class: 'k' }, k), h('b', {}, v));
   const specs = isApi ? [spec('Server', m.apiHost || '—'), spec('Kunci', m.hasKey ? 'Tersimpan' : 'Tanpa kunci'), spec('Konteks', m.ctx.toLocaleString('id-ID'))]
     : [spec('Kuantisasi', m.quant || '—'), spec('Ukuran', m.size ? bytes(m.size) : '—'), spec('Konteks', m.ctx.toLocaleString('id-ID'))];
   const flags = [m.loaded ? h('span', { class: 'tag ok' }, 'di memori') : null, m.linked ? h('span', { class: 'tag' }, 'di lokasi asli') : null,
-    m.inOllama ? h('span', { class: 'tag ok' }, 'sudah di Ollama') : null, m.missing ? h('span', { class: 'tag bad' }, 'berkas tidak ditemukan') : null];
+    m.inOllama ? h('span', { class: 'tag ok' }, 'sudah di Ollama') : null, m.ollamaOnly && m.inOllama ? h('span', { class: 'tag' }, 'hanya di Ollama') : null, m.missing ? h('span', { class: 'tag bad' }, m.ollamaGone ? 'hilang dari Ollama' : 'berkas tidak ditemukan') : null];
   return h('article', { class: `mcard ${rt.cls} ${isActive ? 'act' : ''} ${m.missing ? 'miss' : ''}` },
     h('div', { class: 'mc-head' }, sign(rt), h('div', { class: 'mc-t' }, h('div', { class: 'nm', title: m.name }, m.name), sub ? h('div', { class: `msub ${m.missing ? 'bad' : ''}`, title: sub }, sub) : null),
       isActive ? h('span', { class: 'badge solid' }, 'Aktif') : null),
     h('div', { class: 'specs' }, specs),
     flags.some(Boolean) ? h('div', { class: 'mf' }, flags) : null,
     h('div', { class: 'mc-act' },
-      m.missing ? tbtn('Cari berkas…', 'folder', () => pickPath('', async (p) => { try { await post(`/api/models/${m.id}/relink`, { path: p }); toast('Lokasi baru tersimpan', 'ok'); await refresh(); } catch (e) { toast(e.message, 'err'); } }), 'pri') : null,
+      m.missing ? tbtn(m.ollamaGone ? 'Pilih file GGUF…' : 'Cari berkas…', 'folder', () => pickPath('', async (p) => { try { await post(`/api/models/${m.id}/relink`, { path: p }); toast('Lokasi baru tersimpan', 'ok'); await refresh(); } catch (e) { toast(e.message, 'err'); } }), 'pri') : null,
       !isActive ? tbtn('Jadikan aktif', 'check', async () => { await put('/api/settings', { activeModel: m.id }); await refresh(); }, 'pri') : null,
       isApi ? tbtn('Uji koneksi', 'bolt', async () => { const r = await postGuarded(`/api/models/${m.id}/test`); if (!r) return; toast(r.note || `Terhubung ke ${r.host}${r.listed === false ? ' — nama model tidak ada di daftar server' : ''}`, r.listed === false ? undefined : 'ok'); })
         : !m.loaded ? (m.missing ? null : tbtn('Muat', 'bolt', async () => { toast(`Memuat ${m.name}…`); await post(`/api/models/${m.id}/load`); toast(`${m.name} siap`, 'ok'); await refresh(); })) : tbtn('Bongkar', 'x', async () => { await post('/api/engine/unload'); await refresh(); }),
+      m.via === 'ollama' && !m.missing && (m.inOllama || m.source === 'ollama') ? tbtn('Ekstrak', 'download', () => extractModel(m)) : null,
       h('div', { class: 'grow' }),
       m.source === 'local' || isApi ? ibtn('Atur', 'gear', () => editModel(m)) : null,
       ibtn('Hapus', 'trash', async () => {
+        if (m.source === 'local' && m.via === 'ollama') {
+          const save = await askSaveGguf(m);
+          if (save === null) return;
+          const job = await post(`/api/models/${m.id}/uninstall${save ? '?save=1' : ''}`);
+          if (!S.state.jobs.some((x) => x.id === job.id)) S.state.jobs.unshift(job);
+          emit('state');
+          location.hash = '#/model/tambah';
+          return;
+        }
         const rel = !m.linked && m.source === 'local' && m.via === 'llama.cpp';
         const why = m.linked ? 'Hanya dihapus dari daftar NeVa — berkas aslimu di hardisk tidak disentuh.'
           : rel ? 'Model dilepas dari NeVa. Berkas GGUF-nya tidak dihapus — dipindah ke folder khusus (_dilepas) di folder model, jadi tidak tampil di aplikasi dan tidak berdampak apa pun. Kamu bisa mengurusnya manual di sana.'
@@ -412,6 +422,32 @@ function modelCard(m, active) {
         emit('state');
         location.hash = '#/model/tambah';
       }, 'danger')));
+}
+
+// Hapus model Ollama: tanya dulu apakah GGUF-nya mau disimpan (diekstrak ke folder khusus) atau dibuang saja. null = batal.
+function askSaveGguf(m) {
+  return new Promise((res) => {
+    let md;
+    const pick = (v) => { res(v); md.close(); };
+    const keepNote = m.linked ? 'Berkas GGUF asli yang dulu kamu pilih tidak ikut dihapus, tetap di tempatnya. ' : '';
+    md = modal(h('div', {},
+      h('h2', {}, `Hapus ${m.name}?`),
+      h('p', { class: 'lead' }, `Model akan dihapus dari daftar dan dari Ollama NeVa. ${keepNote}Mau menyimpan file .gguf-nya dulu? NeVa akan mengekstraknya ke folder khusus (_ekstrak) sehingga kamu tidak perlu mengunduh atau mengonversi manual lagi nanti — tapi itu memakai ruang sebesar model${m.size ? ` (± ${bytes(m.size)})` : ''}.`),
+      h('div', { class: 'foot' },
+        h('button', { class: 'btn', onclick: () => pick(null) }, 'Batal'),
+        h('button', { class: 'btn danger', onclick: () => pick(false) }, icon('trash'), 'Hapus saja (hemat ruang)'),
+        h('button', { class: 'btn pri', onclick: () => pick(true) }, icon('download'), 'Simpan GGUF, lalu hapus'))), { onClose: () => res(null) });
+  });
+}
+
+// Tombol "Ekstrak" (khusus Ollama): salin model jadi file .gguf di folder khusus. Model di Ollama tidak berubah.
+async function extractModel(m) {
+  const ok = await confirmBox(`Ekstrak ${m.name}?`, `NeVa menyalin model ini dari Ollama menjadi file .gguf di folder khusus (_ekstrak)${m.size ? `; butuh ruang ± ${bytes(m.size)}` : ''}. Model di Ollama tidak berubah dan tetap bisa dipakai. Prosesnya tampil di halaman Tambah & unduhan.`, 'Ekstrak', false);
+  if (!ok) return;
+  const job = await post(`/api/models/${m.id}/extract`);
+  if (!S.state.jobs.some((x) => x.id === job.id)) S.state.jobs.unshift(job);
+  emit('state');
+  location.hash = '#/model/tambah';
 }
 
 // ===== Halaman 2: Tambah & unduhan =====
@@ -438,9 +474,11 @@ function addView(box) {
 }
 
 export function jobProgress(j) {
-  if (j.kind === 'uninstall') return j.state === 'ready' ? 1 : j.stage === 'berkas' && j.total ? j.done / j.total : null;
+  if (j.kind === 'uninstall') return j.state === 'ready' ? 1 : (j.stage === 'berkas' || j.stage === 'ekstrak') && j.total ? j.done / j.total : null;
   if (j.stage === 'unduh' || j.stage === 'salin') return j.total ? j.done / j.total : null;
   if (j.stage === 'verifikasi') return j.verifyTotal ? Math.min(1, (j.verified || 0) / j.verifyTotal) : null;
+  // Tahap muat/daftar: persen NYATA dari backend (hash berkas, salin, titik progres llama.cpp, keluaran ollama create).
+  if (j.stage === 'muat' && j.phase) return j.phase.total ? Math.min(1, (j.phase.done || 0) / j.phase.total) : null;
   if (j.stage === 'mesin') return j.engineTotal ? j.engineDone / j.engineTotal : (j.kind === 'engine' && j.total ? j.done / j.total : null);
   return j.state === 'ready' ? 1 : null;
 }
@@ -456,20 +494,75 @@ function uninstallCard(j) {
   const closeJob = () => post(`/api/jobs/${j.id}/dismiss`).then(() => { S.state.jobs = S.state.jobs.filter((x) => x.id !== j.id); emit('state'); });
   const acts = [];
   if (j.state === 'paused' || j.state === 'error') acts.push(btn(j.state === 'paused' ? 'Lanjut' : 'Coba lagi', j.state === 'paused' ? 'play' : 'refresh', () => post(`/api/jobs/${j.id}/resume`), true));
+  if (j.savedTo && j.state === 'ready') acts.push(btn('Buka folder GGUF', 'folder', () => post('/api/open-models-dir', { which: 'ekstrak' }), true));
   if (!running) acts.push(btn('Tutup', 'x', closeJob));
   return h('div', { class: `job st-${j.state} ${running ? 'run' : ''} ${j.state === 'error' ? 'err' : ''}` },
     h('div', { class: 'job-top' }, h('div', { class: 'job-ic' }, icon('trash')),
-      h('div', { class: 'job-t' }, h('h3', { title: j.name }, `${keep ? 'Lepas' : 'Hapus'} ${j.name}`), h('div', { class: 'sub' }, j.deleteFiles === false ? 'Hanya dari daftar NeVa' : keep ? 'Dari daftar; berkas GGUF dipindah, tidak dihapus' : 'Daftar dan berkas model'),
+      h('div', { class: 'job-t' }, h('h3', { title: j.name }, `${keep ? 'Lepas' : 'Hapus'} ${j.name}`), h('div', { class: 'sub' }, j.saveGguf ? 'Model Ollama dihapus; GGUF-nya disimpan dulu ke folder khusus' : j.deleteFiles === false ? 'Hanya dari daftar NeVa' : keep ? 'Dari daftar; berkas GGUF dipindah, tidak dihapus' : 'Daftar dan berkas model'),
         h('span', { class: `tag st-${j.state} ${j.state === 'ready' ? 'ok' : ''}` }, (keep ? RELEASE_TXT : UNINSTALL_TXT)[j.state] || j.state))),
     h('div', { class: `bar ${p == null && running ? 'indet' : ''}` }, h('i', { style: { width: `${Math.round((p ?? (j.state === 'ready' ? 1 : 0)) * 100)}%` } })),
-    j.total ? h('div', { class: 'job-nums' }, num(`${bytes(j.done)} / ${bytes(j.total)}`, keep ? 'Dipindah' : 'Terhapus'), num(j.removed ? `${j.removed}` : '—', 'Berkas')) : null,
+    j.total ? h('div', { class: 'job-nums' }, num(`${bytes(j.done)} / ${bytes(j.total)}`, j.stage === 'ekstrak' ? 'Tersimpan' : keep ? 'Dipindah' : 'Terhapus'), num(j.removed ? `${j.removed}` : '—', 'Berkas')) : null,
     h('div', { class: 'steps' }, j.stages.map((s, i) => h('div', { class: `s ${i < idx || j.state === 'ready' ? 'done' : i === idx ? 'cur' : ''}` }, stageTxt(s)))),
     j.error ? h('div', { class: 'errtx' }, j.error) : j.note ? h('div', { class: 'note' }, j.note) : null,
     acts.length ? h('div', { class: 'acts' }, acts) : null);
 }
 
+const EXTRACT_TXT = { queued: 'Mengantre…', downloading: 'Mengekstrak', paused: 'Dijeda', error: 'Gagal', ready: 'Selesai diekstrak' };
+function extractCard(j) {
+  const p = jobProgress(j);
+  const running = ['queued', 'downloading'].includes(j.state);
+  const idx = j.stages.indexOf(j.stage);
+  const acts = [];
+  if (j.state === 'downloading' || j.state === 'queued') acts.push(btn('Jeda', 'pause', () => post(`/api/jobs/${j.id}/pause`)));
+  if (j.state === 'paused') acts.push(btn('Lanjut', 'play', () => post(`/api/jobs/${j.id}/resume`), true));
+  if (j.state === 'error') acts.push(btn('Coba lagi', 'refresh', () => post(`/api/jobs/${j.id}/resume`), true));
+  if (j.state === 'ready') acts.push(btn('Buka folder GGUF', 'folder', () => post('/api/open-models-dir', { which: 'ekstrak' }), true));
+  if (j.state === 'ready') acts.push(btn('Tutup', 'x', () => post(`/api/jobs/${j.id}/dismiss`).then(() => { S.state.jobs = S.state.jobs.filter((x) => x.id !== j.id); emit('state'); })));
+  else acts.push(btn('Batalkan', 'x', async () => { if (await confirmBox('Batalkan ekstrak?', 'Salinan yang belum selesai akan dihapus. Model di Ollama tidak terpengaruh.', 'Batalkan')) post(`/api/jobs/${j.id}/cancel`); }, false, 'danger'));
+  return h('div', { class: `job st-${j.state} ${running ? 'run' : ''} ${j.state === 'error' ? 'err' : ''}` },
+    h('div', { class: 'job-top' }, h('div', { class: 'job-ic' }, icon('download')),
+      h('div', { class: 'job-t' }, h('h3', { title: j.name }, `Ekstrak ${j.name}`), h('div', { class: 'sub' }, 'Model Ollama → berkas .gguf di folder khusus; model tidak berubah'),
+        h('span', { class: `tag st-${j.state} ${j.state === 'ready' ? 'ok' : ''}` }, EXTRACT_TXT[j.state] || j.state))),
+    h('div', { class: `bar ${p == null && running ? 'indet' : ''}` }, h('i', { style: { width: `${Math.round((p ?? (j.state === 'ready' ? 1 : 0)) * 100)}%` } })),
+    j.stage === 'salin' ? h('div', { class: 'job-nums' },
+      num(p != null ? `${(p * 100).toFixed(1)}%` : '—', 'Selesai'),
+      num(`${bytes(j.done)} / ${bytes(j.total)}`, 'Tersalin'),
+      num(running && j.speed ? `${bytes(j.speed)}/dtk` : '—', 'Kecepatan'),
+      num(running ? eta(j.eta) : '—', 'Sisa waktu')) : null,
+    h('div', { class: 'steps' }, j.stages.map((s, i) => h('div', { class: `s ${i < idx || j.state === 'ready' ? 'done' : i === idx ? 'cur' : ''}` }, s === 'salin' ? 'Menyalin' : 'Selesai'))),
+    j.error ? h('div', { class: 'errtx' }, j.error) : j.note ? h('div', { class: 'note' }, j.note) : null,
+    acts.length ? h('div', { class: 'acts' }, acts) : null);
+}
+
+// ---- progres nyata tahap muat: daftar langkah + waktu berjalan ----
+const mmss = (s) => { s = Math.max(0, Math.floor(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+let tickerOn = false;
+function startTicker() {
+  if (tickerOn) return; tickerOn = true;
+  setInterval(() => { document.querySelectorAll('[data-since]').forEach((el) => { el.textContent = mmss((Date.now() - Number(el.dataset.since)) / 1000); }); }, 1000);
+}
+/** Kotak "sampai mana": tiap langkah backend, yang sedang jalan memuat persen / byte-nya sendiri. */
+function phaseBox(j) {
+  if (!j.subs?.length || j.stage !== 'muat') return null;
+  const ph = j.phase;
+  const idx = ph ? j.subs.findIndex(([k]) => k === ph.key) : -1;
+  const done = j.state === 'ready';
+  const pctOf = (x) => (x && x.total ? Math.min(100, (x.done / x.total) * 100) : null);
+  const rows = j.subs.map(([k, label], i) => {
+    const cur = !done && i === idx; const ok = done || i < idx;
+    const p = cur ? pctOf(ph) : null;
+    const right = cur ? (p != null ? `${p.toFixed(p < 10 ? 1 : 0)}%` : '…') : ok ? '✓' : '';
+    return h('div', { class: `pstep ${ok ? 'p-ok' : cur ? 'p-cur' : ''}` },
+      h('span', { class: 'p-dot' }), h('span', { class: 'p-lb' }, cur && ph.label ? ph.label : label), h('span', { class: 'p-rt' }, right));
+  });
+  startTicker();
+  return h('div', { class: 'phase' }, rows,
+    ph && ph.startedAt ? h('div', { class: 'ph-det' }, 'Langkah ini sudah berjalan ', h('b', { 'data-since': String(ph.startedAt) }, mmss((Date.now() - ph.startedAt) / 1000))) : null);
+}
+
 function jobCard(j) {
   if (j.kind === 'uninstall') return uninstallCard(j);
+  if (j.kind === 'extract') return extractCard(j);
   const p = jobProgress(j);
   const running = ['queued', 'downloading', 'verifying', 'preparing', 'loading'].includes(j.state);
   const idx = j.stages.indexOf(j.stage);
@@ -483,8 +576,14 @@ function jobCard(j) {
   return h('div', { class: `job st-${j.state} ${running ? 'run' : ''} ${j.state === 'error' ? 'err' : ''}` },
     h('div', { class: 'job-top' }, h('div', { class: 'job-ic' }, icon(j.kind === 'engine' ? 'bolt' : 'box')),
       h('div', { class: 'job-t' }, h('h3', { title: j.name }, j.name), h('div', { class: 'sub' }, sub),
-        h('span', { class: `tag st-${j.state} ${j.state === 'ready' ? 'ok' : ''}` }, STATE_TXT[j.state] || j.state))),
+        h('span', { class: `tag st-${j.state} ${j.state === 'ready' ? 'ok' : ''}` }, (j.state === 'loading' && j.stateText) || STATE_TXT[j.state] || j.state))),
     h('div', { class: `bar ${p == null && running ? 'indet' : ''}` }, h('i', { style: { width: `${Math.round((p ?? (j.state === 'ready' ? 1 : 0)) * 100)}%` } })),
+    j.stage === 'muat' && j.phase ? h('div', { class: 'job-nums' },
+      num(p != null ? `${(p * 100).toFixed(p < 0.1 ? 1 : 0)}%` : '…', 'Langkah ini'),
+      j.phase.bytes && j.phase.total ? num(`${bytes(j.phase.done)} / ${bytes(j.phase.total)}`, 'Diproses') : null,
+      running && j.speed ? num(`${bytes(j.speed)}/dtk`, 'Kecepatan') : null,
+      running && j.eta ? num(eta(j.eta), 'Sisa waktu') : null) : null,
+    phaseBox(j),
     j.stage === 'unduh' || j.stage === 'salin' || j.stage === 'mesin' ? h('div', { class: 'job-nums' },
       num(p != null ? `${(p * 100).toFixed(1)}%` : '—', 'Selesai'),
       num(j.stage === 'mesin' && j.kind !== 'engine' ? `${bytes(j.engineDone || 0)} / ${bytes(j.engineTotal || 0)}` : `${bytes(j.done)} / ${bytes(j.total)}`, j.stage === 'salin' ? 'Tersalin' : 'Terunduh'),

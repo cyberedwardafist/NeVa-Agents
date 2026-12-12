@@ -307,15 +307,31 @@ async fn state(State(st): State<AppState>) -> Res {
     if let Some(o) = storage_v.as_object_mut() {
         o.insert("job".into(), st.storage_move.current().unwrap_or(Value::Null));
     }
-    let models: Vec<Value> = models_dir
-        .as_deref()
-        .map(registry::list)
-        .unwrap_or_default()
+    let reg: Vec<Value> = models_dir.as_deref().map(registry::list).unwrap_or_default();
+    // Penanda "sudah di Ollama" di daftar hanya catatan; cocokkan dengan isi Ollama NeVa bila sedang hidup.
+    // (Ollama mati → tidak bisa dipastikan, penanda dibiarkan apa adanya.)
+    let ollama_tags: Option<Vec<String>> = if reg.iter().any(|m| m["source"].as_str() == Some("local") && m["inOllama"].as_bool() == Some(true)) {
+        st.ollama.tags(&settings).await.ok().map(|t| t.iter().filter_map(|x| x["name"].as_str().map(String::from)).collect())
+    } else {
+        None
+    };
+    let models: Vec<Value> = reg
         .iter()
         .map(|m| {
             let id = m["id"].as_str().unwrap_or("");
             let loaded = models::via_of(m, &settings) == "llama.cpp" && st.llama.is_ready(id);
-            models::public_model(m, &settings, loaded)
+            let mut m = m.clone();
+            if let (Some(tags), true) = (&ollama_tags, m["source"].as_str() == Some("local") && m["inOllama"].as_bool() == Some(true)) {
+                let name = format!("neva-{id}");
+                let have = tags.iter().any(|n| *n == name || *n == format!("{name}:latest"));
+                if !have {
+                    m["inOllama"] = json!(false);
+                    if let Some(d) = models_dir.as_deref() {
+                        let _ = registry::update(d, id, &json!({ "inOllama": false }));
+                    }
+                }
+            }
+            models::public_model(&m, &settings, loaded)
         })
         .collect();
     let bin = engine::find_binary(&settings, &loc.app_root, loc.dir("engine").as_deref());
@@ -1411,7 +1427,12 @@ async fn models_delete(State(st): State<AppState>, Path(id): Path<String>, Query
 
 /// Hapus model sebagai job (proses terlihat di halaman Tambah & unduhan). `?files=0` = hanya dari daftar.
 async fn models_uninstall(State(st): State<AppState>, Path(id): Path<String>, Query(q): Query<HashMap<String, String>>) -> Res {
-    Ok(Json(jobs::create_uninstall_job(&st, &id, q.get("files").map(String::as_str) != Some("0"))?))
+    Ok(Json(jobs::create_uninstall_job(&st, &id, q.get("files").map(String::as_str) != Some("0"), q.get("save").map(String::as_str) == Some("1"))?))
+}
+
+/// Ekstrak model Ollama menjadi berkas .gguf di folder khusus (`_ekstrak`), sebagai job dengan kemajuan.
+async fn models_extract(State(st): State<AppState>, Path(id): Path<String>) -> Res {
+    Ok(Json(jobs::create_extract_job(&st, &id)?))
 }
 
 async fn models_activate(State(st): State<AppState>, Path(id): Path<String>) -> Res {
@@ -1448,7 +1469,13 @@ async fn engine_unload(State(st): State<AppState>) -> Res {
 
 async fn open_models_dir(State(st): State<AppState>, body: Bytes) -> Res {
     let which = parse(&body)["which"].as_str().unwrap_or("").to_string();
-    let dir = if which == "ollama" { st.store.dir("ollamaGguf") } else { st.store.dir("models") };
+    let dir = if which == "ollama" {
+        st.store.dir("ollamaGguf")
+    } else if which == "ekstrak" {
+        st.store.dir("models").map(|d| d.join(jobs::EXTRACT_DIR))
+    } else {
+        st.store.dir("models")
+    };
     let p = dir.ok_or_else(|| ApiError::bad("Pilih lokasi penyimpanan dulu."))?;
     std::fs::create_dir_all(&p)?;
     open_target(s(&p)).await?;
@@ -1827,6 +1854,7 @@ pub async fn start() -> io::Result<Running> {
         .route("/api/models/import-local", post(models_import_local))
         .route("/api/models/:id", axum::routing::patch(models_patch).delete(models_delete))
         .route("/api/models/:id/uninstall", post(models_uninstall))
+        .route("/api/models/:id/extract", post(models_extract))
         .route("/api/models/:id/activate", post(models_activate))
         .route("/api/models/:id/load", post(models_load))
         .route("/api/engine/unload", post(engine_unload))

@@ -290,6 +290,52 @@ fn keep_gguf(m: &Value, settings: &Value) -> bool {
     m["source"].as_str() == Some("local") && crate::models::via_of(m, settings) == "llama.cpp" && m["linked"].as_bool() != Some(true)
 }
 
+/// Folder khusus (di dalam folder model) tempat GGUF hasil "Ekstrak" / "simpan GGUF saat hapus" disimpan.
+/// Tidak terdaftar di NeVa, jadi tidak tampil di daftar model dan tidak berdampak apa pun pada model.
+pub const EXTRACT_DIR: &str = "_ekstrak";
+
+/// Nama berkas .gguf yang aman dari nama model.
+fn gguf_file_name(name: &str) -> String {
+    let cleaned: String = name.chars().map(|c| if c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | ' ') { c } else { '-' }).collect();
+    let base: String = cleaned.trim().trim_matches('.').chars().take(100).collect();
+    let base = base.trim().to_string();
+    let base = if base.is_empty() { "model".to_string() } else { base };
+    if base.to_lowercase().ends_with(".gguf") { base } else { format!("{base}.gguf") }
+}
+
+/// Model lokal yang dijalankan lewat Ollama NeVa.
+fn is_ollama_local(m: &Value, settings: &Value) -> bool {
+    m["source"].as_str() == Some("local") && crate::models::via_of(m, settings) == "ollama"
+}
+
+/// Job "extract": salin model dari Ollama NeVa menjadi berkas .gguf di folder `_ekstrak` (model tidak diubah).
+pub fn create_extract_job(app: &AppState, model_id: &str) -> Result<Value, ApiError> {
+    if let Some(j) = app.jobs.list().into_iter().find(|j| {
+        j["kind"].as_str() == Some("extract") && j["modelId"].as_str() == Some(model_id) && matches!(j["state"].as_str(), Some("queued" | "downloading" | "paused"))
+    }) {
+        return Ok(j);
+    }
+    let mdir = models_root(app)?;
+    let m = registry::get(&mdir, model_id).ok_or_else(|| ApiError::bad("Model tidak ada."))?;
+    let settings = app.store.load_settings();
+    if !(m["source"].as_str() == Some("ollama") || is_ollama_local(&m, &settings)) {
+        return Err(ApiError::bad("Ekstrak hanya untuk model yang dijalankan lewat Ollama."));
+    }
+    let (_, size) = crate::tidy::model_blob(app, &m).ok_or_else(|| ApiError::bad("Model ini tidak ada (lagi) di Ollama NeVa, jadi tidak ada yang bisa diekstrak."))?;
+    let name = m["name"].as_str().unwrap_or(model_id).to_string();
+    let dest = free_dest(&mdir.join(EXTRACT_DIR), &gguf_file_name(&name));
+    check_free(&mdir, size)?;
+    let fname = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let job = json!({
+        "id": uid("j_"), "kind": "extract", "name": name, "modelId": model_id, "dest": s(&dest),
+        "files": [{ "name": fname, "size": size, "done": 0 }], "mmproj": Value::Null,
+        "total": size, "done": 0, "speed": 0, "eta": null,
+        "stages": ["salin", "selesai"], "stage": "salin", "state": "queued",
+        "error": null, "note": null, "continuation": null, "createdAt": now_ms(),
+    });
+    Ok(insert(app, job))
+}
+
 /// Pindahkan satu berkas; rename dulu (instan di disk yang sama), kalau gagal salin lalu hapus asli.
 fn move_file(src: &Path, dest: &Path) -> std::io::Result<()> {
     if let Some(p) = dest.parent() {
@@ -326,7 +372,7 @@ fn free_dest(base: &Path, rel: &str) -> PathBuf {
 }
 
 /// Job "uninstall": hapus model lewat halaman Tambah & unduhan (bongkar dari memori, hapus dari daftar, hapus berkas).
-pub fn create_uninstall_job(app: &AppState, model_id: &str, delete_files: bool) -> Result<Value, ApiError> {
+pub fn create_uninstall_job(app: &AppState, model_id: &str, delete_files: bool, save_gguf: bool) -> Result<Value, ApiError> {
     if let Some(j) = app.jobs.list().into_iter().find(|j| {
         j["kind"].as_str() == Some("uninstall") && j["modelId"].as_str() == Some(model_id) && matches!(j["state"].as_str(), Some("queued" | "preparing"))
     }) {
@@ -337,9 +383,12 @@ pub fn create_uninstall_job(app: &AppState, model_id: &str, delete_files: bool) 
     let name = m["name"].as_str().unwrap_or(model_id).to_string();
     // Model llama.cpp (GGUF terkelola) tidak dihapus: berkasnya dipindah ke folder khusus supaya bisa diurus manual.
     let keep = delete_files && keep_gguf(&m, &app.store.load_settings());
+    // Model Ollama: bila diminta, GGUF-nya diekstrak ke folder khusus dulu sebelum modelnya dibuang dari Ollama.
+    let save = save_gguf && delete_files && is_ollama_local(&m, &app.store.load_settings());
+    let stages = if save { json!(["bongkar", "ekstrak", "daftar", "berkas", "selesai"]) } else { json!(["bongkar", "daftar", "berkas", "selesai"]) };
     let job = json!({
-        "id": uid("j_"), "kind": "uninstall", "name": name, "modelId": model_id, "deleteFiles": delete_files, "keepFiles": keep,
-        "stages": ["bongkar", "daftar", "berkas", "selesai"], "stage": "bongkar", "state": "preparing",
+        "id": uid("j_"), "kind": "uninstall", "name": name, "modelId": model_id, "deleteFiles": delete_files, "keepFiles": keep, "saveGguf": save,
+        "stages": stages, "stage": "bongkar", "state": "preparing",
         "total": 0, "done": 0, "speed": 0, "eta": null, "files": [], "locked": [], "removed": 0, "error": null,
         "continuation": null, "createdAt": now_ms(),
     });
@@ -391,15 +440,22 @@ pub fn resume(app: &AppState, id: &str) -> bool {
 }
 
 pub fn cancel(app: &AppState, id: &str, remove_files: bool) -> Option<Value> {
-    let job = {
+    let (job, was_running) = {
         let mut m = app.jobs.map.lock().unwrap();
         let e = m.get_mut(id)?;
         e.job["state"] = json!("canceled");
+        e.job["removeFiles"] = json!(remove_files);
+        let running = e.ctl.is_some();
         if let Some(c) = &e.ctl {
             let _ = c.send(true);
         }
-        e.job.clone()
+        (e.job.clone(), running)
     };
+    if job["kind"].as_str() == Some("extract") {
+        if let Some(d) = job["dest"].as_str() {
+            let _ = std::fs::remove_file(format!("{d}.part"));
+        }
+    }
     let moved = job["local"]["mode"].as_str() == Some("move");
     if remove_files && !moved && job["modelId"].is_null() {
         if let (Some(root), Some(dir)) = (job["root"].as_str(), job["dir"].as_str()) {
@@ -410,12 +466,56 @@ pub fn cancel(app: &AppState, id: &str, remove_files: bool) -> Option<Value> {
     let app2 = app.clone();
     let id2 = id.to_string();
     tokio::spawn(async move {
+        // Job yang sedang jalan dibersihkan oleh `run` sendiri (setelah pekerjaannya benar-benar berhenti);
+        // job yang dijeda/antre tidak punya `run`, jadi dibersihkan di sini.
+        if !was_running {
+            rollback_model(&app2, &id2).await;
+        }
         tokio::time::sleep(Duration::from_millis(1500)).await;
+        // Tunggu `run` selesai membatalkan + membersihkan sebelum job dibuang dari daftar.
+        for _ in 0..240 {
+            let busy = app2.jobs.map.lock().unwrap().get(&id2).map(|e| e.ctl.is_some()).unwrap_or(false);
+            if !busy {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
         app2.jobs.map.lock().unwrap().remove(&id2);
         persist(&app2);
     });
     persist(app);
     Some(job)
+}
+
+/// Dibatalkan = dianggap tidak pernah ada: model yang sempat didaftarkan (daftar model, `neva-<id>` di Ollama,
+/// blob yatim, berkas hasil unduh/salinan) dibuang. Berkas asli milik pengguna ("dipakai di tempat") tidak pernah disentuh.
+async fn rollback_model(app: &AppState, id: &str) {
+    let Some(job) = app.jobs.get(id) else { return };
+    if !matches!(job["kind"].as_str(), None | Some("model")) {
+        return;
+    }
+    let Some(mid) = job["modelId"].as_str().map(String::from) else { return };
+    let Some(mdir) = app.store.dir("models") else { return };
+    if app.llama.model_id().as_deref() == Some(mid.as_str()) {
+        app.llama.stop().await;
+    }
+    if registry::get(&mdir, &mid).map(|m| m["source"].as_str() == Some("local")).unwrap_or(false) {
+        crate::tidy::drop_model(app, &mid).await;
+    }
+    let moved = job["local"]["mode"].as_str() == Some("move");
+    let del_files = job["removeFiles"].as_bool().unwrap_or(true) && !moved;
+    let extra: Vec<PathBuf> = if del_files { app.store.dir("ollamaGguf").into_iter().collect() } else { Vec::new() };
+    registry::remove_report(&mdir, &mid, del_files, &extra);
+    if del_files {
+        if let (Some(root), Some(dir)) = (job["root"].as_str(), job["dir"].as_str()) {
+            let _ = std::fs::remove_dir_all(Path::new(root).join(dir));
+        }
+    }
+    if app.store.load_settings()["activeModel"].as_str() == Some(mid.as_str()) {
+        let next = registry::list(&mdir).first().map(|m| m["id"].clone()).unwrap_or(Value::Null);
+        let _ = app.store.save_settings(&json!({ "activeModel": next }));
+    }
+    upd(app, id, true, |j| j["modelId"] = Value::Null);
 }
 
 pub fn dismiss(app: &AppState, id: &str) -> bool {
@@ -451,6 +551,7 @@ async fn run(app: AppState, id: String) {
     let res = match kind.as_str() {
         "engine" => run_engine(&app, &id, rx).await,
         "uninstall" => run_uninstall(&app, &id).await,
+        "extract" => run_extract(&app, &id, rx).await,
         _ => run_model(&app, &id, rx).await,
     };
     let canceled = app.jobs.get(&id).map(|j| j["state"].as_str() == Some("canceled")).unwrap_or(true);
@@ -471,6 +572,9 @@ async fn run(app: AppState, id: String) {
             j["speed"] = json!(0);
             j["eta"] = Value::Null;
         }),
+    }
+    if canceled {
+        rollback_model(&app, &id).await;
     }
     if let Some(e) = app.jobs.map.lock().unwrap().get_mut(&id) {
         e.ctl = None;
@@ -495,6 +599,65 @@ async fn run_uninstall(app: &AppState, id: &str) -> Result<(), JErr> {
         app.llama.stop().await;
     }
     let model = registry::get(&mdir, &model_id); // diambil sebelum hilang dari daftar (tahu berkas mana yang dihapus)
+    // 1a. diminta "simpan GGUF": ekstrak dulu dari Ollama ke folder khusus. Bila gagal, modelnya TIDAK dihapus.
+    if job["saveGguf"].as_bool() == Some(true) {
+        if let Some(m) = model.as_ref() {
+            match crate::tidy::model_blob(app, m) {
+                Some((src, size)) => {
+                    let dest = match job["saveDest"].as_str().filter(|d| !d.is_empty()) {
+                        Some(d) => PathBuf::from(d),
+                        None => {
+                            let d = free_dest(&mdir.join(EXTRACT_DIR), &gguf_file_name(m["name"].as_str().unwrap_or(&model_id)));
+                            let ds = s(&d);
+                            upd(app, id, true, |j| j["saveDest"] = json!(ds));
+                            d
+                        }
+                    };
+                    let done_already = tokio::fs::metadata(&dest).await.map(|md| md.len() == size).unwrap_or(false);
+                    if !done_already {
+                        check_free(&mdir, size).map_err(|e| JErr::Fail(e.error))?;
+                        upd(app, id, true, |j| {
+                            j["stage"] = json!("ekstrak");
+                            j["total"] = json!(size);
+                            j["done"] = json!(0u64);
+                            j["note"] = json!("Menyimpan GGUF dari Ollama…");
+                        });
+                        let (_hold, mut rx) = watch::channel(false);
+                        let mut on = |p: Prog| {
+                            upd(app, id, false, |j| match p {
+                                Prog::Init { done, size } => {
+                                    j["done"] = json!(done);
+                                    j["total"] = json!(size);
+                                }
+                                Prog::Bytes(n) => {
+                                    let cur = j["done"].as_u64().unwrap_or(0);
+                                    j["done"] = json!(cur + n);
+                                }
+                            })
+                        };
+                        if let Err(e) = copy_file(&src, &dest, &mut rx, &mut on).await {
+                            return match e {
+                                JErr::Fail(msg) => fail(format!("Gagal menyimpan GGUF, jadi modelnya belum dihapus: {msg}")),
+                                other => Err(other),
+                            };
+                        }
+                        if !is_gguf(&dest).await {
+                            let _ = tokio::fs::remove_file(&dest).await;
+                            return fail("GGUF hasil ekstrak tidak valid, jadi modelnya belum dihapus. Coba lagi.");
+                        }
+                    }
+                    let saved = s(&dest);
+                    upd(app, id, true, |j| {
+                        j["savedTo"] = json!(saved);
+                        j["note"] = Value::Null;
+                        j["total"] = json!(0u64);
+                        j["done"] = json!(0u64);
+                    });
+                }
+                None => upd(app, id, true, |j| j["note"] = json!("Tidak ada GGUF di Ollama NeVa untuk disimpan (modelnya sudah tidak ada di sana); lanjut menghapus dari daftar.")),
+            }
+        }
+    }
     // 1b. buang juga dari Ollama NeVa (neva-<id> + varian konteks) — dulu blob-nya tertinggal puluhan GB
     if model.as_ref().map(|m| m["source"].as_str() == Some("local")).unwrap_or(false) {
         upd(app, id, true, |j| j["note"] = json!("Menghapus salinan di Ollama…"));
@@ -573,6 +736,7 @@ async fn run_uninstall(app: &AppState, id: &str) -> Result<(), JErr> {
     }
 
     // 4. selesai
+    let saved_to: Option<String> = app.jobs.get(id).and_then(|j| j["savedTo"].as_str().map(String::from));
     upd(app, id, true, |j| {
         j["stage"] = json!("selesai");
         j["state"] = json!("ready");
@@ -583,6 +747,8 @@ async fn run_uninstall(app: &AppState, id: &str) -> Result<(), JErr> {
             json!(format!("Sudah dilepas dari daftar, tapi {} berkas tidak bisa {} (terkunci atau dipakai program lain): {}", locked.len(), verb, locked.join(", ")))
         } else if keep && removed > 0 {
             json!(format!("Berkas GGUF tidak dihapus — dipindah ke folder khusus (tidak tampil di NeVa): {}", released.to_string_lossy()))
+        } else if let Some(p) = saved_to.as_deref() {
+            json!(format!("Model dihapus dari Ollama. GGUF-nya disimpan di: {p}"))
         } else {
             Value::Null
         };
@@ -1304,19 +1470,82 @@ async fn run_model(app: &AppState, id: &str, mut abort: watch::Receiver<bool>) -
     };
     let model_id = model["id"].as_str().unwrap_or("").to_string();
 
-    // 5) muat (uji)
+    // 5) muat (uji). Langkah di bawah ini NYATA: dilaporkan backend satu per satu lewat `phase`.
+    let subs = if via == "ollama" {
+        json!([["ollama", "Menjalankan Ollama"], ["periksa", "Memeriksa isi berkas"], ["tautan", "Menautkan / menyalin"], ["daftar", "Mendaftarkan ke Ollama"], ["konteks", "Menyetel konteks"]])
+    } else {
+        json!([["mulai", "Menjalankan llama-server"], ["baca", "Membaca metadata GGUF"], ["tensor", "Memuat bobot ke RAM/GPU"], ["konteks", "Menyiapkan konteks"], ["panas", "Pemanasan"], ["server", "Menunggu server siap"]])
+    };
     upd(app, id, true, |j| {
         j["state"] = json!("loading");
         j["stage"] = json!("muat");
-        j["note"] = json!("Memuat model ke memori — model besar bisa butuh beberapa menit…");
+        j["subs"] = subs;
+        j["phase"] = Value::Null;
+        j["speed"] = json!(0);
+        j["eta"] = Value::Null;
+        j["stateText"] = if via == "ollama" { json!("Mendaftarkan ke Ollama") } else { Value::Null };
+        j["note"] = if via == "ollama" { json!("Ollama baru memuat bobot ke RAM saat chat pertama — di sini berkas dicek, ditautkan, lalu didaftarkan.") } else { json!("Memuat model ke memori — model besar bisa butuh beberapa menit…") };
     });
     let bin = engine::find_binary(&settings, &loc_s.app_root, loc_s.dir("engine").as_deref());
     let stage = |t: &str| upd(app, id, false, |j| j["note"] = json!(t));
-    let loaded = if via == "ollama" {
-        app.ollama.prepare(app, &model, &stage).await.map(|_| ())
-    } else {
-        app.ollama.release(&settings).await;
-        app.llama.ensure(&model, &settings, bin, &stage).await.map(|_| ())
+    let phase = |p: engine::Phase| {
+        upd(app, id, false, |j| {
+            let now = now_ms();
+            let same = j["phase"]["key"].as_str() == Some(p.key);
+            let started = if same { j["phase"]["startedAt"].as_u64().unwrap_or(now) } else { now };
+            // Kecepatan (byte/dtk) dihaluskan; hanya untuk tahap yang satuannya byte.
+            let (mut speed, mut eta) = (0.0_f64, Value::Null);
+            if p.bytes && same {
+                let (pt, pd) = (j["phase"]["_t"].as_u64().unwrap_or(now), j["phase"]["_d"].as_u64().unwrap_or(p.done));
+                let dt = now.saturating_sub(pt) as f64 / 1000.0;
+                let prev = j["phase"]["speed"].as_f64().unwrap_or(0.0);
+                speed = if dt >= 0.2 && p.done >= pd { let inst = (p.done - pd) as f64 / dt; if prev > 0.0 { prev * 0.7 + inst * 0.3 } else { inst } } else { prev };
+                if dt < 0.2 {
+                    // terlalu rapat: pertahankan titik ukur lama
+                    j["phase"]["done"] = json!(p.done);
+                    j["phase"]["label"] = json!(p.label);
+                    j["phase"]["total"] = json!(p.total);
+                    return;
+                }
+                if speed > 1.0 && p.total > p.done {
+                    eta = json!(((p.total - p.done) as f64 / speed).round());
+                }
+            }
+            j["phase"] = json!({
+                "key": p.key, "label": p.label, "done": p.done, "total": p.total, "bytes": p.bytes,
+                "startedAt": started, "speed": speed, "_t": now, "_d": p.done,
+            });
+            j["speed"] = json!(speed.round());
+            j["eta"] = eta;
+        })
+    };
+    // Pembatalan/jeda memotong pekerjaan ini: future dibuang → `ollama create` dimatikan, hash/salin berhenti.
+    let aborted = {
+        let load = async {
+            if via == "ollama" {
+                app.ollama.prepare_with(app, &model, &stage, &phase).await.map(|_| ())
+            } else {
+                app.ollama.release(&settings).await;
+                app.llama.ensure_with(&model, &settings, bin, &stage, &phase).await.map(|_| ())
+            }
+        };
+        tokio::pin!(load);
+        let mut out = None;
+        if !*abort.borrow() {
+            loop {
+                tokio::select! {
+                    r = &mut load => { out = Some(r); break; }
+                    c = abort.changed() => { if c.is_err() || *abort.borrow() { break; } }
+                }
+            }
+        }
+        out
+    };
+    let Some(loaded) = aborted else {
+        if via != "ollama" {
+            app.llama.stop().await; // llama-server yang sedang memuat ikut dimatikan
+        }
+        return Err(JErr::Paused);
     };
     if let Err(e) = loaded {
         let msg = if e == engine::MISSING { "mesin llama.cpp tidak ditemukan".to_string() } else { e };
@@ -1328,6 +1557,13 @@ async fn run_model(app: &AppState, id: &str, mut abort: watch::Receiver<bool>) -
         return Ok(());
     }
 
+    // Ollama via tautan: GGUF unduhan tidak diperlukan lagi setelah model terdaftar → hapus (hemat ruang).
+    if via == "ollama" && mode.is_none() {
+        upd(app, id, true, |j| j["note"] = json!("Model sudah di Ollama — menghapus GGUF hasil unduhan agar tidak tersimpan dua kali…"));
+        drop_downloaded_gguf(app, &mdir, &model_id).await;
+        upd(app, id, true, |j| j["note"] = Value::Null);
+    }
+
     // 6) siap
     if cur["opts"]["makeActive"].as_bool() != Some(false) {
         app.store.save_settings(&json!({ "activeModel": model_id }))?;
@@ -1337,6 +1573,10 @@ async fn run_model(app: &AppState, id: &str, mut abort: watch::Receiver<bool>) -
         j["state"] = json!("ready");
         j["note"] = Value::Null;
         j["error"] = Value::Null;
+        j["phase"] = Value::Null;
+        j["stateText"] = Value::Null;
+        j["speed"] = json!(0);
+        j["eta"] = Value::Null;
     });
     persist(app);
     if let Some(chat_id) = cur["continuation"]["chatId"].as_str() {
@@ -1344,6 +1584,77 @@ async fn run_model(app: &AppState, id: &str, mut abort: watch::Receiver<bool>) -
         let _ = runs::start_run(app, chat_id, runs::StartArgs { text, model_id: Some(model_id.clone()), ..Default::default() });
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------- ekstrak model Ollama → .gguf
+
+async fn run_extract(app: &AppState, id: &str, mut abort: watch::Receiver<bool>) -> Result<(), JErr> {
+    let job = app.jobs.get(id).ok_or_else(|| JErr::Fail("Job tidak ditemukan.".into()))?;
+    let mdir = app.store.dir("models").ok_or_else(|| JErr::Fail("Pilih lokasi penyimpanan dulu.".into()))?;
+    let model_id = job["modelId"].as_str().unwrap_or("").to_string();
+    let Some(m) = registry::get(&mdir, &model_id) else { return fail("Model sudah tidak ada di daftar.") };
+    let Some((src, _)) = crate::tidy::model_blob(app, &m) else { return fail("Model ini tidak ada (lagi) di Ollama NeVa.") };
+    let dest = PathBuf::from(job["dest"].as_str().unwrap_or(""));
+    if dest.as_os_str().is_empty() {
+        return fail("Tujuan ekstrak tidak valid.");
+    }
+    upd(app, id, true, |j| {
+        j["state"] = json!("downloading");
+        j["stage"] = json!("salin");
+        j["error"] = Value::Null;
+        j["note"] = json!("Menyalin model dari Ollama menjadi berkas .gguf (model di Ollama tidak berubah)…");
+    });
+    let mut speedo = Speedo::new();
+    let mut on = |p: Prog| upd(app, id, false, |j| apply(j, 0, &p, &mut speedo));
+    copy_file(&src, &dest, &mut abort, &mut on).await?;
+    if !is_gguf(&dest).await {
+        let _ = tokio::fs::remove_file(&dest).await;
+        return fail("Hasil ekstrak bukan berkas GGUF yang valid.");
+    }
+    let shown = s(&dest);
+    upd(app, id, true, |j| {
+        j["stage"] = json!("selesai");
+        j["state"] = json!("ready");
+        j["speed"] = json!(0);
+        j["eta"] = Value::Null;
+        j["note"] = json!(format!("Tersimpan di: {shown}"));
+    });
+    persist(app);
+    Ok(())
+}
+
+/// Ollama via tautan: setelah model terdaftar, GGUF hasil unduhan dihapus supaya modelnya tidak tersimpan dua kali.
+/// Aman: baru dihapus bila `neva-<id>` memang terlihat di Ollama NeVa; hanya berkas di folder GGUF Ollama yang disentuh.
+async fn drop_downloaded_gguf(app: &AppState, mdir: &Path, model_id: &str) {
+    let settings = app.store.load_settings();
+    let want = format!("neva-{model_id}");
+    let Ok(tags) = app.ollama.tags(&settings).await else { return };
+    let have = tags.iter().any(|t| {
+        let n = t["name"].as_str().unwrap_or("");
+        n == want || n == format!("{want}:latest")
+    });
+    if !have {
+        return;
+    }
+    let Some(m) = registry::get(mdir, model_id) else { return };
+    let Some(gdir) = app.store.dir("ollamaGguf") else { return };
+    let mut files: Vec<String> = m["files"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+    if let Some(mm) = m["mmproj"].as_str().filter(|x| !x.is_empty()) {
+        files.push(mm.to_string());
+    }
+    for f in &files {
+        let abs = resolve(mdir.join(f));
+        if storage::inside(&abs, &gdir) && abs.exists() && std::fs::remove_file(&abs).is_ok() {
+            if let Some(parent) = abs.parent() {
+                if parent != gdir.as_path() {
+                    let _ = std::fs::remove_dir(parent); // hanya berhasil bila folder sudah kosong
+                }
+            }
+        }
+    }
+    if files.iter().all(|f| !resolve(mdir.join(f)).exists()) {
+        let _ = registry::update(mdir, model_id, &json!({ "files": [], "mmproj": null, "ollamaOnly": true, "inOllama": true }));
+    }
 }
 
 // ---------------------------------------------------------------- pemasang llama.cpp
@@ -1656,5 +1967,13 @@ mod tests {
         let (_tx2, mut rx2) = watch::channel(false);
         download(&url, &dest, 0, "", &mut rx2, &mut on).await.map_err(|e| match e { JErr::Fail(m) => m, JErr::Paused => "dijeda".into() }).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), bytes);
+    }
+
+    #[test]
+    fn nama_gguf_ekstrak_aman() {
+        assert_eq!(gguf_file_name("Qwen3.6-35B-A3B.Q4_K_M"), "Qwen3.6-35B-A3B.Q4_K_M.gguf");
+        assert_eq!(gguf_file_name("model.GGUF"), "model.GGUF");
+        assert_eq!(gguf_file_name("a/b:c*d"), "a-b-c-d.gguf");
+        assert_eq!(gguf_file_name("   "), "model.gguf");
     }
 }

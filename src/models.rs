@@ -128,6 +128,9 @@ pub fn public_model(m: &Value, settings: &Value, loaded: bool) -> Value {
     let missing = m["source"].as_str() == Some("local")
         && !(m["inOllama"].as_bool() == Some(true) && via == "ollama")
         && m["paths"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|p| !Path::new(p).exists());
+    // Model Ollama dari tautan: GGUF unduhan sudah dihapus, yang tersisa hanya salinan di Ollama. Kalau itu juga hilang → perlu file lagi.
+    let ollama_only = m["ollamaOnly"].as_bool() == Some(true);
+    let gone = ollama_only && m["inOllama"].as_bool() != Some(true);
     let mut out = json!({
         "id": m["id"], "name": m["name"], "source": m["source"], "repo": m["repo"], "quant": m["quant"], "size": m["size"],
         "ctx": if openai { json!(ctx_of(m)) } else { m["ctx"].clone() },
@@ -135,7 +138,9 @@ pub fn public_model(m: &Value, settings: &Value, loaded: bool) -> Value {
         "linked": m["linked"].as_bool().unwrap_or(false),
         "via": if openai { "api" } else { via },
         "inOllama": m["inOllama"].as_bool().unwrap_or(false),
-        "missing": missing,
+        "missing": missing || gone,
+        "ollamaOnly": ollama_only,
+        "ollamaGone": gone,
         "files": m["files"].as_array().map(|a| a.len()),
         "loaded": loaded,
     });
