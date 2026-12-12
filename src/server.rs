@@ -1269,7 +1269,6 @@ async fn models_import_local(State(st): State<AppState>, body: Bytes) -> Res {
         &st,
         &info,
         jobs::LocalOpts {
-            mmproj: b["mmproj"].as_str().map(str::trim).filter(|x| !x.is_empty()).map(String::from),
             name: opt_str(&b["name"]),
             mode,
             ctx: b["ctx"].as_u64(),
@@ -1288,21 +1287,10 @@ async fn models_inspect(State(st): State<AppState>, body: Bytes) -> Res {
     let token = st.store.load_settings()["hfToken"].as_str().unwrap_or("").to_string();
     let plan = hf::plan_from_input(b["input"].as_str().unwrap_or(""), &token, b["quant"].as_str()).await?;
     let free = st.store.dir("models").and_then(|d| storage::disk_free(&d));
-    // Model vision = berkas utama + mmproj. Tiap varian dapat mmproj yang paling cocok (satu folder, nama mirip, F16 dulu).
-    let variants: Vec<Value> = plan
-        .variants
-        .iter()
-        .map(|v| {
-            let mut j = hf::variant_json(v, plan.repo.as_deref());
-            j["mmprojKey"] = hf::pick_mmproj(&plan.mmproj, v).map(|f| json!(f.path)).unwrap_or(Value::Null);
-            j
-        })
-        .collect();
-    let mm_files: Vec<Value> = plan.mmproj.iter().map(|f| json!({ "key": f.path, "name": f.path.rsplit('/').next().unwrap_or(""), "size": f.size })).collect();
+    let variants: Vec<Value> = plan.variants.iter().map(|v| hf::variant_json(v, plan.repo.as_deref())).collect();
     Ok(Json(json!({
         "source": plan.source, "repo": plan.repo, "rev": plan.rev, "needsPick": plan.needs_pick, "freeBytes": free,
         "variants": variants, "chosenKey": plan.chosen.as_ref().map(|c| c.key.clone()), "hasMmproj": !plan.mmproj.is_empty(),
-        "mmprojFiles": mm_files,
     })))
 }
 
@@ -1329,12 +1317,7 @@ async fn models_install(State(st): State<AppState>, body: Bytes) -> Res {
         }
     }
     let cont = cont_of(&st, &b);
-    // Ollama belum bisa memakai mmproj terpisah, jadi hanya llama.cpp yang mengunduhnya.
-    let mmproj = if via == "llama.cpp" && b["withMmproj"].as_bool() == Some(true) {
-        b["mmprojKey"].as_str().and_then(|k| plan.mmproj.iter().find(|f| f.path == k).cloned()).or_else(|| hf::pick_mmproj(&plan.mmproj, &v))
-    } else {
-        None
-    };
+    let mmproj = if b["withMmproj"].as_bool() == Some(true) { plan.mmproj.first().cloned() } else { None };
     let job = jobs::create_model_job(
         &st,
         &v,
@@ -1388,28 +1371,13 @@ async fn models_patch(State(st): State<AppState>, Path(id): Path<String>, body: 
             crate::apimodels::gate_api(&crate::apimodels::clean_base(&eff)?, !key.is_empty(), b["force"].as_bool() == Some(true))?;
         }
     }
-    // Model vision: pasang / ganti / lepas mmproj (proyektor gambar) sesudah model terpasang.
-    if b.get("mmproj").is_some() {
-        if registry::get(&mdir, &id).map(|c| c["source"].as_str() != Some("local")).unwrap_or(true) {
-            return Err(ApiError::bad("mmproj hanya untuk model lokal."));
-        }
-        match b["mmproj"].as_str().map(str::trim).filter(|v| !v.is_empty()) {
-            None => {
-                patch.insert("mmproj".into(), Value::Null);
-            }
-            Some(p) => {
-                let (path, _) = models::inspect_mmproj(p)?;
-                patch.insert("mmproj".into(), json!(crate::apimodels::to_stored(&mdir, &path)));
-            }
-        }
-    }
     if let Some(v) = b.get("via") {
         if !matches!(v.as_str(), Some("llama.cpp" | "ollama")) {
             return Err(ApiError::bad("Mesin tidak valid."));
         }
         patch.insert("via".into(), v.clone());
     }
-    let affects = ["ctx", "gpuLayers", "extraArgs", "via", "mmproj"].iter().any(|k| patch.contains_key(*k));
+    let affects = ["ctx", "gpuLayers", "extraArgs", "via"].iter().any(|k| patch.contains_key(*k));
     let m = registry::update(&mdir, &id, &Value::Object(patch))?.ok_or_else(|| not_found("Model tidak ada."))?;
     if affects && st.llama.model_id().as_deref() == Some(id.as_str()) {
         st.llama.stop().await;

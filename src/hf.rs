@@ -315,43 +315,9 @@ pub fn suggest_name(v: &Variant, repo: Option<&str>) -> String {
     picked.trim().to_string()
 }
 
-/// Skor kecocokan sebuah berkas mmproj dengan model (makin tinggi makin cocok): nama mirip, satu folder, presisi F16 > BF16 > Q8 > F32.
-pub fn mmproj_score(model_name: &str, mm_file: &str, same_dir: bool) -> i32 {
-    let tok = |t: &str| -> Vec<String> { t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|x| x.len() >= 2).map(String::from).collect() };
-    let skip = ["gguf", "mmproj", "f16", "bf16", "f32", "q8", "q4", "q5", "q6", "it", "instruct"];
-    let mt = tok(model_name);
-    let overlap = tok(mm_file).iter().filter(|x| !skip.contains(&x.as_str()) && mt.contains(*x)).count() as i32;
-    let l = mm_file.to_lowercase();
-    let prec = if l.contains("bf16") { 40 } else if l.contains("f16") { 50 } else if l.contains("q8") { 30 } else if l.contains("f32") { 20 } else { 10 };
-    overlap * 10 + prec + if same_dir { 100 } else { 0 }
-}
-
-/// mmproj yang paling cocok untuk varian ini (None bila repo tidak punya mmproj).
-pub fn pick_mmproj(list: &[FileRef], v: &Variant) -> Option<FileRef> {
-    let dir_of = |p: &str| p.rsplit_once('/').map(|x| x.0.to_string()).unwrap_or_default();
-    let vdir = v.files.first().map(|f| dir_of(&f.path)).unwrap_or_default();
-    list.iter()
-        .max_by_key(|f| mmproj_score(&v.name, f.path.rsplit('/').next().unwrap_or(""), dir_of(&f.path) == vdir))
-        .cloned()
-}
-
 pub fn variant_json(v: &Variant, repo: Option<&str>) -> Value {
     json!({
         "key": v.key, "name": v.name, "quant": v.quant, "size": v.size, "sizePretty": crate::models::pretty_size(v.size),
         "parts": v.files.len(), "complete": v.complete, "suggestedName": suggest_name(v, repo),
     })
-}
-
-#[cfg(test)]
-mod mmproj_tests {
-    use super::*;
-
-    #[test]
-    fn pilih_mmproj_utamakan_nama_mirip_dan_f16() {
-        let fr = |p: &str| FileRef { path: p.to_string(), size: 1, sha256: None, url: String::new() };
-        let list = vec![fr("mmproj-Lain-F32.gguf"), fr("mmproj-Inkling-2-Mini-BF16.gguf"), fr("mmproj-Inkling-2-Mini-F16.gguf")];
-        let v = Variant { key: "Inkling-2-Mini-Q4_K_M.gguf".into(), name: "Inkling-2-Mini-Q4_K_M".into(), quant: None, size: 1, complete: true, files: vec![fr("Inkling-2-Mini-Q4_K_M.gguf")] };
-        let got = pick_mmproj(&list, &v).unwrap();
-        assert_eq!(got.path, "mmproj-Inkling-2-Mini-F16.gguf");
-    }
 }

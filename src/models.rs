@@ -57,9 +57,6 @@ pub fn inspect_local(input: &str) -> Result<Value, String> {
     if !fname.to_lowercase().ends_with(".gguf") {
         return Err("Berkas harus berekstensi .gguf.".into());
     }
-    if fname.to_lowercase().contains("mmproj") {
-        return Err("Ini berkas proyektor gambar (mmproj), bukan model utamanya. Pilih GGUF model utamanya — mmproj yang cocok terdeteksi otomatis di folder yang sama.".into());
-    }
     if !is_gguf(&p) {
         return Err("Berkas ini bukan GGUF yang valid (header \"GGUF\" tidak ada). Mungkin unduhannya belum selesai atau rusak.".into());
     }
@@ -86,52 +83,11 @@ pub fn inspect_local(input: &str) -> Result<Value, String> {
     let size: u64 = parts.iter().map(|x| x.1).sum();
     let first = parts.first().map(|x| s(&x.0)).unwrap_or_else(|| s(&p));
     let partial = Regex::new(r"(?i)\.(part|crdownload)$").unwrap().is_match(&s(&p));
-    // mmproj (proyektor gambar) di folder yang sama: model vision = berkas utama + mmproj, jadi satu paket.
-    let mut cands: Vec<(i32, PathBuf, u64)> = Vec::new();
-    if let Some(dir) = p.parent() {
-        if let Ok(rd) = fs::read_dir(dir) {
-            for e in rd.flatten() {
-                let n = e.file_name().to_string_lossy().into_owned();
-                let l = n.to_lowercase();
-                if l.ends_with(".gguf") && l.contains("mmproj") {
-                    if let Ok(m2) = e.metadata() {
-                        if m2.is_file() {
-                            cands.push((crate::hf::mmproj_score(&name, &n, true), e.path(), m2.len()));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    cands.sort_by(|a, b| b.0.cmp(&a.0));
-    let mmproj_files: Vec<Value> = cands
-        .iter()
-        .map(|(_, f, sz)| json!({ "path": s(f), "name": f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), "size": sz }))
-        .collect();
-    let mmproj_suggested = cands.first().map(|c| s(&c.1));
     Ok(json!({
-        "mmprojFiles": mmproj_files, "mmprojSuggested": mmproj_suggested,
         "path": first, "name": name, "quant": detect_quant(&fname), "size": size,
         "parts": parts.iter().map(|(f, sz)| json!({ "path": s(f), "size": sz })).collect::<Vec<_>>(),
         "complete": missing.is_empty(), "missing": missing, "partial": partial,
     }))
-}
-
-/// Periksa berkas mmproj (proyektor gambar) pilihan pengguna: harus .gguf yang valid. Hasil: (lokasi, ukuran).
-pub fn inspect_mmproj(input: &str) -> Result<(PathBuf, u64), String> {
-    let t = input.trim().trim_matches(|c| c == '"' || c == '\'');
-    if t.is_empty() {
-        return Err("Pilih berkas mmproj (.gguf) dulu.".into());
-    }
-    let p = resolve(t);
-    let md = fs::metadata(&p).map_err(|_| format!("Berkas mmproj tidak ditemukan: {}", p.display()))?;
-    if !md.is_file() || !s(&p).to_lowercase().ends_with(".gguf") {
-        return Err("mmproj harus berkas .gguf.".into());
-    }
-    if !is_gguf(&p) {
-        return Err("Berkas mmproj ini bukan GGUF yang valid. Mungkin unduhannya belum selesai atau rusak.".into());
-    }
-    Ok((p, md.len()))
 }
 
 fn host_of(u: &str) -> String {
@@ -173,9 +129,6 @@ pub fn public_model(m: &Value, settings: &Value, loaded: bool) -> Value {
         && !(m["inOllama"].as_bool() == Some(true) && via == "ollama")
         && m["paths"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|p| !Path::new(p).exists());
     // Model Ollama dari tautan: GGUF unduhan sudah dihapus, yang tersisa hanya salinan di Ollama. Kalau itu juga hilang → perlu file lagi.
-    let mm_path = m["mmprojPath"].as_str().filter(|x| !x.is_empty());
-    let vision = m["source"].as_str() == Some("local") && via == "llama.cpp" && mm_path.is_some();
-    let mm_missing = vision && mm_path.map(|p| !Path::new(p).exists()).unwrap_or(false);
     let ollama_only = m["ollamaOnly"].as_bool() == Some(true);
     let gone = ollama_only && m["inOllama"].as_bool() != Some(true);
     let mut out = json!({
@@ -188,8 +141,6 @@ pub fn public_model(m: &Value, settings: &Value, loaded: bool) -> Value {
         "missing": missing || gone,
         "ollamaOnly": ollama_only,
         "ollamaGone": gone,
-        "vision": vision, "mmprojMissing": mm_missing,
-        "mmprojName": if vision { mm_path.and_then(|p| Path::new(p).file_name()).map(|n| n.to_string_lossy().into_owned()) } else { None },
         "files": m["files"].as_array().map(|a| a.len()),
         "loaded": loaded,
     });

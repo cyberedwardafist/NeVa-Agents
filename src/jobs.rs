@@ -231,8 +231,6 @@ pub fn create_model_job(app: &AppState, v: &Variant, o: ModelOpts) -> Result<Val
 }
 
 pub struct LocalOpts {
-    /// mmproj (proyektor gambar) pilihan pengguna, ikut jadi satu paket dengan model. Hanya dipakai llama.cpp.
-    pub mmproj: Option<String>,
     pub name: Option<String>,
     pub mode: String,
     pub ctx: Option<u64>,
@@ -251,14 +249,7 @@ pub fn create_local_job(app: &AppState, info: &Value, o: LocalOpts) -> Result<Va
         .flatten()
         .map(|p| (p["path"].as_str().unwrap_or("").to_string(), p["size"].as_u64().unwrap_or(0)))
         .collect();
-    let mm: Option<(String, u64)> = match o.mmproj.as_deref() {
-        Some(p) if o.via != "ollama" => {
-            let (pb, sz) = crate::models::inspect_mmproj(p).map_err(ApiError::bad)?;
-            Some((s(&pb), sz))
-        }
-        _ => None,
-    };
-    let total: u64 = parts.iter().map(|p| p.1).sum::<u64>() + mm.as_ref().map(|m| m.1).unwrap_or(0);
+    let total: u64 = parts.iter().map(|p| p.1).sum();
     if o.mode == "copy" {
         check_free(&root, total).map_err(|e| ApiError::bad(format!("{} Pilih \"Pakai di tempat\".", e.error)))?;
     }
@@ -266,15 +257,11 @@ pub fn create_local_job(app: &AppState, info: &Value, o: LocalOpts) -> Result<Va
         .iter()
         .map(|(p, sz)| json!({ "name": Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), "src": p, "size": sz, "sha256": null, "done": 0 }))
         .collect();
-    let mm_job = mm
-        .as_ref()
-        .map(|(p, sz)| json!({ "name": Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), "src": p, "size": sz, "sha256": null, "done": 0 }))
-        .unwrap_or(Value::Null);
     let link = o.mode == "link";
     let opts = ModelOpts { name: None, repo: None, ctx: o.ctx, gpu_layers: o.gpu_layers, make_active: o.make_active, mmproj: None, continuation: o.continuation.clone(), via: o.via.clone() };
     let job = json!({
         "id": uid("j_"), "kind": "model", "name": name, "repo": null, "quant": info["quant"],
-        "files": files, "mmproj": mm_job, "local": { "mode": o.mode },
+        "files": files, "mmproj": null, "local": { "mode": o.mode },
         "dir": if link { Value::Null } else { json!(registry::slug(&name)) }, "root": s(&root),
         "total": total, "done": 0, "speed": 0, "eta": null,
         "stages": if link { json!(["verifikasi", "siapkan", "muat", "siap"]) } else { json!(["salin", "verifikasi", "siapkan", "muat", "siap"]) },
@@ -453,14 +440,16 @@ pub fn resume(app: &AppState, id: &str) -> bool {
 }
 
 pub fn cancel(app: &AppState, id: &str, remove_files: bool) -> Option<Value> {
-    let job = {
+    let (job, was_running) = {
         let mut m = app.jobs.map.lock().unwrap();
         let e = m.get_mut(id)?;
         e.job["state"] = json!("canceled");
+        e.job["removeFiles"] = json!(remove_files);
+        let running = e.ctl.is_some();
         if let Some(c) = &e.ctl {
             let _ = c.send(true);
         }
-        e.job.clone()
+        (e.job.clone(), running)
     };
     if job["kind"].as_str() == Some("extract") {
         if let Some(d) = job["dest"].as_str() {
@@ -477,12 +466,56 @@ pub fn cancel(app: &AppState, id: &str, remove_files: bool) -> Option<Value> {
     let app2 = app.clone();
     let id2 = id.to_string();
     tokio::spawn(async move {
+        // Job yang sedang jalan dibersihkan oleh `run` sendiri (setelah pekerjaannya benar-benar berhenti);
+        // job yang dijeda/antre tidak punya `run`, jadi dibersihkan di sini.
+        if !was_running {
+            rollback_model(&app2, &id2).await;
+        }
         tokio::time::sleep(Duration::from_millis(1500)).await;
+        // Tunggu `run` selesai membatalkan + membersihkan sebelum job dibuang dari daftar.
+        for _ in 0..240 {
+            let busy = app2.jobs.map.lock().unwrap().get(&id2).map(|e| e.ctl.is_some()).unwrap_or(false);
+            if !busy {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
         app2.jobs.map.lock().unwrap().remove(&id2);
         persist(&app2);
     });
     persist(app);
     Some(job)
+}
+
+/// Dibatalkan = dianggap tidak pernah ada: model yang sempat didaftarkan (daftar model, `neva-<id>` di Ollama,
+/// blob yatim, berkas hasil unduh/salinan) dibuang. Berkas asli milik pengguna ("dipakai di tempat") tidak pernah disentuh.
+async fn rollback_model(app: &AppState, id: &str) {
+    let Some(job) = app.jobs.get(id) else { return };
+    if !matches!(job["kind"].as_str(), None | Some("model")) {
+        return;
+    }
+    let Some(mid) = job["modelId"].as_str().map(String::from) else { return };
+    let Some(mdir) = app.store.dir("models") else { return };
+    if app.llama.model_id().as_deref() == Some(mid.as_str()) {
+        app.llama.stop().await;
+    }
+    if registry::get(&mdir, &mid).map(|m| m["source"].as_str() == Some("local")).unwrap_or(false) {
+        crate::tidy::drop_model(app, &mid).await;
+    }
+    let moved = job["local"]["mode"].as_str() == Some("move");
+    let del_files = job["removeFiles"].as_bool().unwrap_or(true) && !moved;
+    let extra: Vec<PathBuf> = if del_files { app.store.dir("ollamaGguf").into_iter().collect() } else { Vec::new() };
+    registry::remove_report(&mdir, &mid, del_files, &extra);
+    if del_files {
+        if let (Some(root), Some(dir)) = (job["root"].as_str(), job["dir"].as_str()) {
+            let _ = std::fs::remove_dir_all(Path::new(root).join(dir));
+        }
+    }
+    if app.store.load_settings()["activeModel"].as_str() == Some(mid.as_str()) {
+        let next = registry::list(&mdir).first().map(|m| m["id"].clone()).unwrap_or(Value::Null);
+        let _ = app.store.save_settings(&json!({ "activeModel": next }));
+    }
+    upd(app, id, true, |j| j["modelId"] = Value::Null);
 }
 
 pub fn dismiss(app: &AppState, id: &str) -> bool {
@@ -539,6 +572,9 @@ async fn run(app: AppState, id: String) {
             j["speed"] = json!(0);
             j["eta"] = Value::Null;
         }),
+    }
+    if canceled {
+        rollback_model(&app, &id).await;
     }
     if let Some(e) = app.jobs.map.lock().unwrap().get_mut(&id) {
         e.ctl = None;
@@ -1434,19 +1470,82 @@ async fn run_model(app: &AppState, id: &str, mut abort: watch::Receiver<bool>) -
     };
     let model_id = model["id"].as_str().unwrap_or("").to_string();
 
-    // 5) muat (uji)
+    // 5) muat (uji). Langkah di bawah ini NYATA: dilaporkan backend satu per satu lewat `phase`.
+    let subs = if via == "ollama" {
+        json!([["ollama", "Menjalankan Ollama"], ["periksa", "Memeriksa isi berkas"], ["tautan", "Menautkan / menyalin"], ["daftar", "Mendaftarkan ke Ollama"], ["konteks", "Menyetel konteks"]])
+    } else {
+        json!([["mulai", "Menjalankan llama-server"], ["baca", "Membaca metadata GGUF"], ["tensor", "Memuat bobot ke RAM/GPU"], ["konteks", "Menyiapkan konteks"], ["panas", "Pemanasan"], ["server", "Menunggu server siap"]])
+    };
     upd(app, id, true, |j| {
         j["state"] = json!("loading");
         j["stage"] = json!("muat");
-        j["note"] = json!("Memuat model ke memori — model besar bisa butuh beberapa menit…");
+        j["subs"] = subs;
+        j["phase"] = Value::Null;
+        j["speed"] = json!(0);
+        j["eta"] = Value::Null;
+        j["stateText"] = if via == "ollama" { json!("Mendaftarkan ke Ollama") } else { Value::Null };
+        j["note"] = if via == "ollama" { json!("Ollama baru memuat bobot ke RAM saat chat pertama — di sini berkas dicek, ditautkan, lalu didaftarkan.") } else { json!("Memuat model ke memori — model besar bisa butuh beberapa menit…") };
     });
     let bin = engine::find_binary(&settings, &loc_s.app_root, loc_s.dir("engine").as_deref());
     let stage = |t: &str| upd(app, id, false, |j| j["note"] = json!(t));
-    let loaded = if via == "ollama" {
-        app.ollama.prepare(app, &model, &stage).await.map(|_| ())
-    } else {
-        app.ollama.release(&settings).await;
-        app.llama.ensure(&model, &settings, bin, &stage).await.map(|_| ())
+    let phase = |p: engine::Phase| {
+        upd(app, id, false, |j| {
+            let now = now_ms();
+            let same = j["phase"]["key"].as_str() == Some(p.key);
+            let started = if same { j["phase"]["startedAt"].as_u64().unwrap_or(now) } else { now };
+            // Kecepatan (byte/dtk) dihaluskan; hanya untuk tahap yang satuannya byte.
+            let (mut speed, mut eta) = (0.0_f64, Value::Null);
+            if p.bytes && same {
+                let (pt, pd) = (j["phase"]["_t"].as_u64().unwrap_or(now), j["phase"]["_d"].as_u64().unwrap_or(p.done));
+                let dt = now.saturating_sub(pt) as f64 / 1000.0;
+                let prev = j["phase"]["speed"].as_f64().unwrap_or(0.0);
+                speed = if dt >= 0.2 && p.done >= pd { let inst = (p.done - pd) as f64 / dt; if prev > 0.0 { prev * 0.7 + inst * 0.3 } else { inst } } else { prev };
+                if dt < 0.2 {
+                    // terlalu rapat: pertahankan titik ukur lama
+                    j["phase"]["done"] = json!(p.done);
+                    j["phase"]["label"] = json!(p.label);
+                    j["phase"]["total"] = json!(p.total);
+                    return;
+                }
+                if speed > 1.0 && p.total > p.done {
+                    eta = json!(((p.total - p.done) as f64 / speed).round());
+                }
+            }
+            j["phase"] = json!({
+                "key": p.key, "label": p.label, "done": p.done, "total": p.total, "bytes": p.bytes,
+                "startedAt": started, "speed": speed, "_t": now, "_d": p.done,
+            });
+            j["speed"] = json!(speed.round());
+            j["eta"] = eta;
+        })
+    };
+    // Pembatalan/jeda memotong pekerjaan ini: future dibuang → `ollama create` dimatikan, hash/salin berhenti.
+    let aborted = {
+        let load = async {
+            if via == "ollama" {
+                app.ollama.prepare_with(app, &model, &stage, &phase).await.map(|_| ())
+            } else {
+                app.ollama.release(&settings).await;
+                app.llama.ensure_with(&model, &settings, bin, &stage, &phase).await.map(|_| ())
+            }
+        };
+        tokio::pin!(load);
+        let mut out = None;
+        if !*abort.borrow() {
+            loop {
+                tokio::select! {
+                    r = &mut load => { out = Some(r); break; }
+                    c = abort.changed() => { if c.is_err() || *abort.borrow() { break; } }
+                }
+            }
+        }
+        out
+    };
+    let Some(loaded) = aborted else {
+        if via != "ollama" {
+            app.llama.stop().await; // llama-server yang sedang memuat ikut dimatikan
+        }
+        return Err(JErr::Paused);
     };
     if let Err(e) = loaded {
         let msg = if e == engine::MISSING { "mesin llama.cpp tidak ditemukan".to_string() } else { e };
@@ -1474,6 +1573,10 @@ async fn run_model(app: &AppState, id: &str, mut abort: watch::Receiver<bool>) -
         j["state"] = json!("ready");
         j["note"] = Value::Null;
         j["error"] = Value::Null;
+        j["phase"] = Value::Null;
+        j["stateText"] = Value::Null;
+        j["speed"] = json!(0);
+        j["eta"] = Value::Null;
     });
     persist(app);
     if let Some(chat_id) = cur["continuation"]["chatId"].as_str() {

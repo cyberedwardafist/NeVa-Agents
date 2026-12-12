@@ -229,7 +229,7 @@ async fn import_external(State(st): State<AppState>) -> Res {
 }
 
 /// Simpan relatif terhadap folder model bila berada di dalamnya; selain itu absolut (`toStored` di Node).
-pub(crate) fn to_stored(models_dir: &FsPath, abs: &FsPath) -> String {
+fn to_stored(models_dir: &FsPath, abs: &FsPath) -> String {
     let a = resolve(abs);
     let d = resolve(models_dir);
     if storage::inside(&a, &d) {

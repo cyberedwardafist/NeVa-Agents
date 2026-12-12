@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use regex::Regex;
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command};
 use tokio::sync::broadcast;
 
@@ -25,6 +25,36 @@ pub struct Target {
     pub bearer: Option<String>,
 }
 
+/// Satu tahap NYATA saat model didaftarkan/dimuat (dilaporkan backend → kartu progres di UI).
+/// `total == 0` = tidak diketahui (UI menampilkan bar bergerak, bukan persen palsu).
+#[derive(Clone, Debug)]
+pub struct Phase {
+    pub key: &'static str,
+    pub label: String,
+    pub done: u64,
+    pub total: u64,
+    /// true → `done/total` adalah byte; false → satuan bebas (mis. persen 0..100).
+    pub bytes: bool,
+}
+
+impl Phase {
+    pub fn new(key: &'static str, label: impl Into<String>) -> Self {
+        Phase { key, label: label.into(), done: 0, total: 0, bytes: false }
+    }
+    pub fn bytes(mut self, done: u64, total: u64) -> Self {
+        self.done = done;
+        self.total = total;
+        self.bytes = true;
+        self
+    }
+    pub fn pct(mut self, pct: u64) -> Self {
+        self.done = pct.min(100);
+        self.total = 100;
+        self.bytes = false;
+        self
+    }
+}
+
 struct LState {
     child: Option<Child>,
     port: u16,
@@ -32,6 +62,12 @@ struct LState {
     state: &'static str,
     log: Vec<String>,
     fit: Option<bool>,
+    /// Titik progres yang dicetak llama.cpp saat memuat bobot (1 titik = 1%).
+    load_dots: u32,
+    /// Tahap muat terakhir yang terbaca dari log llama-server.
+    load_phase: &'static str,
+    /// Mis. "20/41 layers to GPU" (dari baris `offloaded …`).
+    load_layers: Option<String>,
 }
 
 pub struct Llama {
@@ -153,28 +189,87 @@ fn split_args(s: &str) -> Vec<String> {
     out
 }
 
+/// Baca keluaran llama-server per potongan (bukan per baris): llama.cpp mencetak progres muat sebagai deretan
+/// titik "......" TANPA baris baru, jadi pembaca per baris tidak akan melihatnya sampai selesai.
 fn pump<R: AsyncRead + Unpin + Send + 'static>(r: R, st: Arc<Mutex<LState>>) {
     tokio::spawn(async move {
-        let mut lines = BufReader::new(r).lines();
-        while let Ok(Some(l)) = lines.next_line().await {
-            let l = l.trim().to_string();
-            if l.is_empty() {
-                continue;
-            }
+        let mut r = r;
+        let mut buf = [0u8; 4096];
+        let mut cur = String::new();
+        let mut all_dots = true;
+        loop {
+            let n = match r.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            let chunk = String::from_utf8_lossy(&buf[..n]).into_owned();
             let mut g = st.lock().unwrap();
-            g.log.push(l);
-            if g.log.len() > 200 {
-                g.log.remove(0);
+            for ch in chunk.chars() {
+                if ch == '\n' || ch == '\r' {
+                    let l = cur.trim().to_string();
+                    cur.clear();
+                    all_dots = true;
+                    if l.is_empty() {
+                        continue;
+                    }
+                    note_line(&mut g, &l);
+                    g.log.push(l);
+                    if g.log.len() > 200 {
+                        g.log.remove(0);
+                    }
+                } else {
+                    if ch == '.' && all_dots {
+                        g.load_dots = (g.load_dots + 1).min(100);
+                    } else {
+                        all_dots = false;
+                    }
+                    cur.push(ch);
+                }
             }
         }
     });
+}
+
+fn phase_rank(p: &str) -> u8 {
+    match p {
+        "baca" => 1,
+        "tensor" => 2,
+        "konteks" => 3,
+        "panas" => 4,
+        "server" => 5,
+        _ => 0,
+    }
+}
+
+/// Tahap muat hanya boleh maju. Dikenali dari baris log llama-server.
+fn note_line(g: &mut LState, l: &str) {
+    let low = l.to_lowercase();
+    if let Some(i) = low.find("offloaded ") {
+        g.load_layers = Some(l[i + "offloaded ".len()..].trim().to_string());
+    }
+    let next: &'static str = if low.contains("server is listening") || low.contains("main loop") || low.contains("all slots are idle") {
+        "server"
+    } else if low.contains("warming up") || low.contains("warmup") {
+        "panas"
+    } else if low.contains("llama_context") || low.contains("kv_size") || low.contains("llama_kv_cache") || low.contains("n_ctx_seq") || low.contains("sched_reserve") {
+        "konteks"
+    } else if low.contains("load_tensors") || low.contains("loading model tensors") || low.contains("llm_load_tensors") {
+        "tensor"
+    } else if low.contains("llama_model_loader") || low.contains("print_info") || low.contains("llm_load_print_meta") || low.contains("loaded meta data") {
+        "baca"
+    } else {
+        ""
+    };
+    if !next.is_empty() && phase_rank(next) > phase_rank(g.load_phase) {
+        g.load_phase = next;
+    }
 }
 
 impl Llama {
     pub fn new(bus: Bus) -> Self {
         Llama {
             load_lock: tokio::sync::Mutex::new(()),
-            st: Arc::new(Mutex::new(LState { child: None, port: 0, model_id: None, state: "idle", log: vec![], fit: None })),
+            st: Arc::new(Mutex::new(LState { child: None, port: 0, model_id: None, state: "idle", log: vec![], fit: None, load_dots: 0, load_phase: "", load_layers: None })),
             bus,
         }
     }
@@ -249,8 +344,7 @@ impl Llama {
             "-c".into(), model["ctx"].as_u64().unwrap_or(8192).to_string(),
             "--jinja".into(), "--alias".into(), model["id"].as_str().unwrap_or("model").to_string(),
         ];
-        // mmproj yang berkasnya hilang dilewati (model tetap jalan sebagai teks saja); UI menandainya "mmproj hilang".
-        if let Some(mm) = model["mmprojPath"].as_str().filter(|p| !p.is_empty() && std::path::Path::new(p).exists()) {
+        if let Some(mm) = model["mmprojPath"].as_str() {
             a.push("--mmproj".into());
             a.push(mm.to_string());
         }
@@ -271,8 +365,19 @@ impl Llama {
         a
     }
 
+    /// Progres muat saat ini dari keluaran llama-server: (persen bila sudah ada titik progres, tahap, layer GPU).
+    pub fn load_info(&self) -> (Option<u32>, &'static str, Option<String>) {
+        let g = self.st.lock().unwrap();
+        ((g.load_dots > 0).then_some(g.load_dots), g.load_phase, g.load_layers.clone())
+    }
+
     /// Pastikan model termuat dan siap. `bin` dicari pemanggil (lihat `find_binary`).
     pub async fn ensure(&self, model: &Value, settings: &Value, bin: Option<PathBuf>, on_stage: &(dyn Fn(&str) + Sync)) -> Result<Target, String> {
+        self.ensure_with(model, settings, bin, on_stage, &|_| {}).await
+    }
+
+    /// Sama seperti `ensure`, tapi melaporkan tahap + persen NYATA lewat `on_phase`.
+    pub async fn ensure_with(&self, model: &Value, settings: &Value, bin: Option<PathBuf>, on_stage: &(dyn Fn(&str) + Sync), on_phase: &(dyn Fn(Phase) + Sync)) -> Result<Target, String> {
         let _guard = self.load_lock.lock().await;
         let id = model["id"].as_str().unwrap_or("").to_string();
         if self.alive_for(&id) {
@@ -298,9 +403,13 @@ impl Llama {
             g.model_id = Some(id.clone());
             g.log.clear();
             g.port = port;
+            g.load_dots = 0;
+            g.load_phase = "";
+            g.load_layers = None;
         }
         self.set_state("loading");
         on_stage("Memuat model ke memori…");
+        on_phase(Phase::new("mulai", "Menjalankan llama-server"));
 
         let mut cmd = Command::new(&bin);
         cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
@@ -347,6 +456,28 @@ impl Llama {
                 let tail = log.iter().rev().take(4).rev().cloned().collect::<Vec<_>>().join(" | ");
                 return Err(explain_failure(&log).unwrap_or_else(|| format!("llama-server berhenti (kode {code}). {tail}")));
             }
+            {
+                let (dots, ph, layers) = self.load_info();
+                // Titik progres muncul = pasti sedang memuat bobot, walau barisnya belum dikenali.
+                let ph = if dots.is_some() && phase_rank(ph) < 2 { "tensor" } else { ph };
+                let (key, label): (&'static str, &str) = match ph {
+                    "baca" => ("baca", "Membaca metadata GGUF"),
+                    "tensor" => ("tensor", "Memuat bobot model ke RAM/GPU"),
+                    "konteks" => ("konteks", "Menyiapkan konteks & KV cache"),
+                    "panas" => ("panas", "Pemanasan model"),
+                    "server" => ("server", "Menunggu server siap"),
+                    _ => ("mulai", "Menjalankan llama-server"),
+                };
+                // Titik progres llama.cpp = pemuatan bobot; persen hanya valid selama tahap itu.
+                let mut p = Phase::new(key, label);
+                if let (Some(d), "tensor") = (dots, key) {
+                    p = p.pct(d as u64);
+                }
+                if let Some(l) = layers {
+                    p.label = format!("{label} · {l}");
+                }
+                on_phase(p);
+            }
             let health = client.get(format!("http://127.0.0.1:{port}/health")).timeout(Duration::from_millis(1500)).send().await;
             if let Ok(r) = health {
                 if r.status().is_success() {
@@ -373,5 +504,45 @@ impl Llama {
         }
         self.st.lock().unwrap().model_id = None;
         self.set_state("idle");
+    }
+}
+
+#[cfg(test)]
+mod phase_tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+
+    fn lst() -> Arc<Mutex<LState>> {
+        Arc::new(Mutex::new(LState { child: None, port: 0, model_id: None, state: "idle", log: vec![], fit: None, load_dots: 0, load_phase: "", load_layers: None }))
+    }
+
+    #[tokio::test]
+    async fn titik_progres_llamacpp_jadi_persen_dan_tahap_hanya_maju() {
+        let st = lst();
+        let (mut w, r) = tokio::io::duplex(1024);
+        pump(r, st.clone());
+        w.write_all(b"llama_model_loader: loaded meta data with 30 key-value pairs\n").await.unwrap();
+        w.write_all(b"load_tensors: offloaded 20/41 layers to GPU\n").await.unwrap();
+        w.write_all(&[b'.'; 37]).await.unwrap(); // 37 titik, belum ada baris baru
+        drop(w);
+        for _ in 0..50 {
+            if st.lock().unwrap().load_dots == 37 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let g = st.lock().unwrap();
+        assert_eq!(g.load_dots, 37);
+        assert_eq!(g.load_layers.as_deref(), Some("20/41 layers to GPU"));
+        assert_eq!(g.load_phase, "tensor");
+    }
+
+    #[test]
+    fn tahap_tidak_mundur() {
+        let mut g = LState { child: None, port: 0, model_id: None, state: "idle", log: vec![], fit: None, load_dots: 0, load_phase: "", load_layers: None };
+        note_line(&mut g, "main: server is listening on http://127.0.0.1:1");
+        assert_eq!(g.load_phase, "server");
+        note_line(&mut g, "llama_model_loader: loaded meta data");
+        assert_eq!(g.load_phase, "server");
     }
 }
