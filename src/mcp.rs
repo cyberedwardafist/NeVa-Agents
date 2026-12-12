@@ -1,11 +1,11 @@
 //! Klien MCP: sambungkan server MCP (stdio / HTTP) dan sediakan toolnya ke agen (port dari `server/mcp/manager.js`).
 //! Protokol: JSON-RPC 2.0. stdio = satu pesan JSON per baris; HTTP = POST (balasan JSON atau aliran SSE).
 
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use regex::Regex;
@@ -32,6 +32,87 @@ pub struct Conn {
     kind: Kind,
     next: AtomicU64,
     pending: Pending,
+    /// Baris terakhir stderr server stdio (untuk menjelaskan kenapa gagal menyambung).
+    tail: Arc<Mutex<VecDeque<String>>>,
+}
+
+fn strip_ansi(s: &str) -> String {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").unwrap()).replace_all(s, "").into_owned()
+}
+
+/// Petunjuk dari isi log stderr untuk salah-konfigurasi yang umum.
+fn hint_from_log(log: &str) -> Option<&'static str> {
+    let l = log.to_lowercase();
+    if (l.contains("connected to blender") && l.contains("waiting for response")) || l.contains("addon not found") {
+        return Some("Server tersambung ke port Blender tetapi add-on tidak menjawab: server dan add-on tidak cocok. Add-on resmi Blender Lab harus dipasangkan dengan server `blender-mcp` resmi dari projects.blender.org/lab/blender_mcp, bukan paket PyPI `blender-mcp` (itu proyek lain dengan protokol berbeda).");
+    }
+    if l.contains("is not recognized") || (l.contains("not found") && l.contains("command")) || l.contains("no such file or directory") {
+        return Some("Perintah tidak ditemukan. Pasang programnya lalu buka ulang NeVa, atau isi path lengkap di kolom perintah.");
+    }
+    if l.contains("modulenotfounderror") {
+        return Some("Paket Python server ini belum lengkap terpasang.");
+    }
+    None
+}
+
+/// Penjelasan galat HTTP yang bisa ditindaklanjuti (bukan sekadar \"error sending request\").
+fn http_err(e: &reqwest::Error) -> String {
+    let mut root = e.to_string();
+    let mut src = std::error::Error::source(e);
+    let mut chain = String::new();
+    while let Some(s) = src {
+        chain = s.to_string();
+        src = s.source();
+    }
+    if !chain.is_empty() && !root.contains(&chain) {
+        root = format!("{root}: {chain}");
+    }
+    let hint = if e.is_timeout() {
+        "Server tidak menjawab tepat waktu."
+    } else if e.is_connect() {
+        "Tidak ada yang mendengarkan di alamat itu: aplikasinya belum jalan atau port-nya salah."
+    } else {
+        "Server menutup sambungan tanpa balasan HTTP. Port ini mungkin bukan server MCP HTTP (mis. add-on Blender memakai soket TCP biasa, jadi pakai tab \"Program lokal\" dengan server stdio-nya)."
+    };
+    format!("Gagal menghubungi server MCP: {root}. {hint}")
+}
+
+/// Batas waktu menyambung: pelari paket (npx/uvx/uv/…) bisa mengunduh dan membangun dulu, jadi lebih lama.
+fn connect_timeout_secs(cfg: &Value) -> u64 {
+    if cfg["url"].as_str().map(|u| !u.is_empty()).unwrap_or(false) {
+        return 60;
+    }
+    // pisahkan di "/" maupun "\\" supaya path Windows juga terbaca benar di platform apa pun
+    let base = cfg["command"].as_str().unwrap_or("").rsplit(['/', '\\']).next().unwrap_or("").to_lowercase();
+    let stem = base.strip_suffix(".exe").or_else(|| base.strip_suffix(".cmd")).or_else(|| base.strip_suffix(".bat")).unwrap_or(&base).to_string();
+    if matches!(stem.as_str(), "npx" | "uvx" | "uv" | "pipx" | "bunx" | "bun" | "pnpm" | "pnpx" | "yarn" | "deno" | "docker" | "dotnet") { 240 } else { 60 }
+}
+
+/// PATH + folder pemasang umum (uv/cargo/npm/Git) yang sering belum masuk PATH proses NeVa bila baru dipasang.
+fn extended_path() -> Option<std::ffi::OsString> {
+    let cur = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&cur).collect();
+    let mut extra: Vec<PathBuf> = Vec::new();
+    if let Some(h) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from) {
+        extra.push(h.join(".local").join("bin"));
+        extra.push(h.join(".cargo").join("bin"));
+    }
+    if let Some(a) = std::env::var_os("APPDATA") {
+        extra.push(PathBuf::from(a).join("npm"));
+    }
+    if let Some(p) = std::env::var_os("ProgramFiles").map(PathBuf::from) {
+        extra.push(p.join("Git").join("cmd"));
+        extra.push(p.join("nodejs"));
+    }
+    let mut changed = false;
+    for e in extra {
+        if e.is_dir() && !dirs.iter().any(|d| d == &e) {
+            dirs.push(e);
+            changed = true;
+        }
+    }
+    if changed { std::env::join_paths(dirs).ok() } else { None }
 }
 
 fn rpc_error_message(e: &Value) -> String {
@@ -39,6 +120,28 @@ fn rpc_error_message(e: &Value) -> String {
 }
 
 impl Conn {
+    fn tail_text(&self) -> String {
+        let g = self.tail.lock().unwrap();
+        let n = g.len();
+        let s: Vec<&str> = g.iter().skip(n.saturating_sub(4)).map(String::as_str).collect();
+        let j = s.join(" · ");
+        j.chars().take(420).collect()
+    }
+
+    /// Tambahkan petunjuk + keluaran terakhir server (stderr) ke pesan galat.
+    async fn explain(&self, msg: String) -> String {
+        if !matches!(self.kind, Kind::Stdio { .. }) {
+            return msg;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await; // beri waktu stderr terakhir terbaca
+        let t = self.tail_text();
+        if t.is_empty() {
+            return msg;
+        }
+        let hint = hint_from_log(&t).map(|h| format!("\n{h}")).unwrap_or_default();
+        format!("{msg}{hint}\nKeluaran server: {t}")
+    }
+
     async fn send_line(&self, v: &Value) -> Result<(), String> {
         match &self.kind {
             Kind::Stdio { stdin, .. } => {
@@ -78,7 +181,7 @@ impl Conn {
                 if let Some(sid) = session.lock().unwrap().clone() {
                     rb = rb.header("Mcp-Session-Id", sid);
                 }
-                let mut resp = rb.send().await.map_err(|e| format!("Gagal menghubungi server MCP: {e}"))?;
+                let mut resp = rb.send().await.map_err(|e| http_err(&e))?;
                 if let Some(sid) = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
                     *session.lock().unwrap() = Some(sid.to_string());
                 }
@@ -312,15 +415,21 @@ impl Mcp {
         self.changed(dir);
         // `slot` menyimpan sambungan yang sedang dibuka supaya prosesnya bisa dihentikan bila waktu habis (tidak menjadi yatim).
         let slot: Arc<Mutex<Option<Arc<Conn>>>> = Arc::new(Mutex::new(None));
-        let res = tokio::time::timeout(Duration::from_secs(60), self.open(name, &cfg, slot.clone())).await;
+        let secs = connect_timeout_secs(&cfg);
+        let res = tokio::time::timeout(Duration::from_secs(secs), self.open(name, &cfg, slot.clone())).await;
         let out = match res {
             Ok(r) => r,
             Err(_) => {
                 let stuck = slot.lock().unwrap().take();
+                let mut m = format!("Waktu habis saat menyambung ({secs} dtk).");
+                if secs > 60 {
+                    m.push_str(" Untuk npx/uvx/uv, unduhan pertama bisa lama.");
+                }
                 if let Some(c) = stuck {
+                    m = c.explain(m).await;
                     c.close().await;
                 }
-                Err("Waktu habis saat menyambung (60 dtk). Untuk `npx`, unduhan pertama bisa lama.".to_string())
+                Err(m)
             }
         };
         {
@@ -345,6 +454,7 @@ impl Mcp {
                 kind: Kind::Http { url: url.to_string(), headers, session: Mutex::new(None), client: reqwest::Client::builder().user_agent("NeVaAgents").build().map_err(|e| e.to_string())? },
                 next: AtomicU64::new(1),
                 pending,
+                tail: Arc::new(Mutex::new(VecDeque::new())),
             })
         } else {
             let command = cfg["command"].as_str().unwrap_or("").to_string();
@@ -359,21 +469,45 @@ impl Mcp {
                 c.args(&args);
                 c
             };
+            if let Some(p) = extended_path() {
+                cmd.env("PATH", p); // `uv`/`git` yang baru dipasang belum ada di PATH proses ini
+            }
             for (k, v) in cfg["env"].as_object().into_iter().flatten() {
                 cmd.env(k, v.as_str().unwrap_or(""));
             }
             if let Some(cwd) = cfg["cwd"].as_str().filter(|c| !c.is_empty()) {
                 cmd.current_dir(cwd);
             }
-            cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+            cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
             #[cfg(windows)]
             cmd.creation_flags(0x0800_0000);
             #[cfg(unix)]
             cmd.process_group(0);
-            let mut child = cmd.spawn().map_err(|e| format!("Tidak bisa menjalankan \"{command}\": {e}"))?;
+            let mut child = cmd.spawn().map_err(|e| {
+                let hint = if e.kind() == std::io::ErrorKind::NotFound { " Perintah tidak ditemukan: pasang programnya lalu buka ulang NeVa, atau isi path lengkap." } else { "" };
+                format!("Tidak bisa menjalankan \"{command}\": {e}.{hint}")
+            })?;
             let stdin = child.stdin.take().ok_or("stdin tidak tersedia")?;
             let stdout = child.stdout.take().ok_or("stdout tidak tersedia")?;
-            let conn = Arc::new(Conn { kind: Kind::Stdio { stdin: tokio::sync::Mutex::new(stdin), child: tokio::sync::Mutex::new(child) }, next: AtomicU64::new(1), pending: pending.clone() });
+            let tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+            if let Some(se) = child.stderr.take() {
+                let tl = tail.clone();
+                tokio::spawn(async move {
+                    let mut lines = BufReader::new(se).lines();
+                    while let Ok(Some(l)) = lines.next_line().await {
+                        let l = strip_ansi(l.trim());
+                        if l.is_empty() {
+                            continue;
+                        }
+                        let mut g = tl.lock().unwrap();
+                        if g.len() >= 30 {
+                            g.pop_front();
+                        }
+                        g.push_back(l.chars().take(300).collect());
+                    }
+                });
+            }
+            let conn = Arc::new(Conn { kind: Kind::Stdio { stdin: tokio::sync::Mutex::new(stdin), child: tokio::sync::Mutex::new(child) }, next: AtomicU64::new(1), pending: pending.clone(), tail });
             let live = self.live.clone();
             let bus = self.bus.clone();
             let nm = name.to_string();
@@ -419,6 +553,7 @@ impl Mcp {
             .request("initialize", json!({ "protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": { "name": "neva-agents", "version": env!("CARGO_PKG_VERSION") } }))
             .await;
         if let Err(e) = init {
+            let e = conn.explain(e).await;
             conn.close().await;
             return Err(e);
         }
@@ -433,6 +568,7 @@ impl Mcp {
             let r = match conn.request("tools/list", params).await {
                 Ok(r) => r,
                 Err(e) => {
+                    let e = conn.explain(e).await;
                     conn.close().await;
                     return Err(e);
                 }
@@ -555,5 +691,60 @@ impl Mcp {
         }
         let text = if parts.is_empty() { "(kosong)".to_string() } else { parts.join("\n") };
         Ok((text, res["isError"].as_bool() == Some(true)))
+    }
+}
+
+#[cfg(test)]
+mod diag_tests {
+    use super::*;
+
+    #[test]
+    fn petunjuk_blender_salah_server() {
+        let log = "BlenderMCPServer - INFO - Connected to Blender at localhost:9876 · Command sent, waiting for response...";
+        assert!(hint_from_log(log).unwrap().contains("blender-mcp"));
+        assert!(hint_from_log("'uvx' is not recognized as an internal or external command").unwrap().contains("Perintah tidak ditemukan"));
+        assert!(hint_from_log("semua baik").is_none());
+    }
+
+    #[test]
+    fn batas_waktu_pelari_paket_lebih_lama() {
+        assert_eq!(connect_timeout_secs(&json!({ "command": "uv" })), 240);
+        assert_eq!(connect_timeout_secs(&json!({ "command": "C:\\Users\\x\\.local\\bin\\uvx.exe" })), 240);
+        assert_eq!(connect_timeout_secs(&json!({ "command": "python" })), 60);
+        assert_eq!(connect_timeout_secs(&json!({ "url": "http://localhost:1/mcp" })), 60);
+    }
+
+    #[test]
+    fn ansi_dibuang() {
+        assert_eq!(strip_ansi("\x1b[31mmerah\x1b[0m"), "merah");
+    }
+
+    #[tokio::test]
+    async fn galat_http_menjelaskan_port_bukan_http() {
+        // port tertutup → "tidak ada yang mendengarkan"
+        let c = reqwest::Client::new();
+        let e = c.post("http://127.0.0.1:9/mcp").send().await.unwrap_err();
+        let m = http_err(&e);
+        assert!(m.contains("Gagal menghubungi server MCP"), "{m}");
+        assert!(m.contains("Tidak ada yang mendengarkan"), "{m}");
+    }
+
+    /// Server stdio yang langsung keluar sambil menulis ke stderr: galatnya harus memuat keluaran + petunjuk.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn galat_stdio_memuat_keluaran_server() {
+        let dir = std::env::temp_dir().join(format!("neva-mcp-diag-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let (bus, _rx) = tokio::sync::broadcast::channel(8);
+        let m = Mcp::new(bus);
+        let mut servers = Map::new();
+        servers.insert("x".into(), json!({ "command": "sh", "args": ["-c", "echo 'Connected to Blender at localhost:9876' >&2; echo 'Command sent, waiting for response...' >&2"] }));
+        m.save_servers(&dir, servers).await.unwrap();
+        m.connect(&dir, "x").await;
+        let st = m.status(&dir);
+        let err = st[0]["error"].as_str().unwrap_or("").to_string();
+        assert!(err.contains("Keluaran server"), "{err}");
+        assert!(err.contains("blender-mcp"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

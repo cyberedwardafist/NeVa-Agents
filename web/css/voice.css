@@ -44,7 +44,7 @@
 .sbi.drag{cursor:grabbing;box-shadow:0 14px 40px rgba(0,0,0,.45)}
 .sbi-pill{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:9px;transition:opacity .2s}
 .sbi[data-edge=left] .sbi-pill,.sbi[data-edge=right] .sbi-pill{flex-direction:column}
-.sbi-mark{width:20px;height:20px}
+.sbi-mark{width:30px;height:auto}
 .sbi-eq{display:inline-flex;gap:3px;align-items:center;height:16px}
 .sbi[data-edge=left] .sbi-eq,.sbi[data-edge=right] .sbi-eq{flex-direction:column;height:auto;width:16px}
 .sbi-eq i{width:3px;height:6px;border-radius:2px;background:#7FB5A4;opacity:.7}

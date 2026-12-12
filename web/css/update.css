@@ -2,7 +2,7 @@
 .tile.upd-ver,.tile.upd-result,.tile.upd-run,.tile.upd-last{display:block}
 .upd-ver{display:flex!important;flex-direction:column;gap:14px}
 .upd-brand{display:flex;align-items:center;gap:12px}
-.upd-mark{width:44px;height:44px;flex:none}
+.upd-mark{width:62px;height:auto;flex:none}
 .upd-v{font:700 28px/1.1 var(--sans);letter-spacing:-.01em}
 .upd-meta{display:flex;flex-direction:column;gap:2px}
 .upd-ver .btn{align-self:flex-start;margin-top:auto}

@@ -1,4 +1,4 @@
-//! Katalog bawaan: sumber skill (5) dan aplikasi yang bisa dihubungkan (19) — isi identik dengan `server/catalog.js`.
+//! Katalog bawaan: sumber skill (5) dan aplikasi yang bisa dihubungkan (20) — isi identik dengan `server/catalog.js`.
 //! Satu-satunya perbedaan: server MCP Cursor dijalankan lewat biner ini sendiri (`neva-agents --mcp-cursor`), bukan `node cursor.mjs`.
 
 use std::sync::OnceLock;
@@ -19,7 +19,7 @@ mod tests {
     fn isi_katalog_lengkap() {
         let c = catalog();
         assert_eq!(c["skills"].as_array().unwrap().len(), 5);
-        assert_eq!(c["apps"].as_array().unwrap().len(), 19);
+        assert_eq!(c["apps"].as_array().unwrap().len(), 20);
         let cur = c["apps"].as_array().unwrap().iter().find(|a| a["id"] == "cursor").unwrap();
         assert_eq!(cur["config"]["args"][0], "--mcp-cursor");
     }

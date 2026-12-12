@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.4.2
+- Baru: **logo baru** (infinity kaca hijau-teal). Dipakai di ikon aplikasi (`build/icon.ico`, `build/icon.png`), favicon, sidebar, layar setup, halaman update, dan pil suara.
+- Baru: **layar pembuka** memakai logo baru: infinity muncul lebih dulu, lalu tulisan "NeVa" + "AGENTS" muncul di sampingnya.
+- Berubah: lockup di sidebar/setup kini logo infinity + tulisan NeVa/AGENTS di sampingnya; tulisan NeVa mengikuti warna tema (terang/gelap).
+- Aset: `web/assets/mark.png`, `wordmark.png`, `neva-word.png`, `logo-lockup.png` (baru); `mark.svg` kini pembungkus PNG; `logo-lockup.svg` lama dihapus.
+- Perbaikan: **server MCP Blender tidak bisa tersambung**. Ada dua penyebab dan keduanya salah-pasang, bukan bug sambungan:
+  1. Add-on resmi **Blender Lab** (v1.0.3, port 9876) berbicara lewat soket TCP biasa, bukan HTTP, jadi alamat `http://localhost:9876/mcp` tidak akan pernah menjawab.
+  2. Paket PyPI `blender-mcp` (via `uvx blender-mcp`) adalah proyek lain (ahujasid, kini `mcp-for-blender`) dengan protokol berbeda: ia tersambung ke port 9876 lalu menunggu jawaban yang tidak pernah datang, sehingga NeVa kena batas waktu.
+- Baru: katalog aplikasi **Blender** (Desain & Media) yang menjalankan server resmi Blender Lab: `uv tool run --from git+https://projects.blender.org/lab/blender_mcp.git@<commit v1.0.3>#subdirectory=mcp blender-mcp`.
+- Baru: galat server stdio kini memuat **keluaran terakhir server (stderr)** dan petunjuk (server/add-on tidak cocok, perintah tidak ditemukan, paket Python kurang). Dulu stderr dibuang, jadi hanya tampil "waktu habis".
+- Baru: galat HTTP kini menampilkan penyebab asli (koneksi ditolak / ditutup tanpa balasan HTTP) dan menyarankan server stdio bila port itu bukan server MCP HTTP.
+- Berubah: batas waktu menyambung untuk pelari paket (`npx`, `uvx`, `uv`, `pipx`, `bunx`, `pnpm`, `deno`, `docker`, `dotnet`) naik dari 60 dtk ke 240 dtk, karena unduhan/build pertama bisa lama. Server lain tetap 60 dtk.
+- Berubah: proses server MCP stdio kini mendapat PATH tambahan (`~/.local/bin`, `~/.cargo/bin`, `%APPDATA%\npm`, Git, Node.js) bila foldernya ada, supaya `uv`/`git` yang baru dipasang langsung ketemu tanpa menutup-buka NeVa.
+- Berubah: `src/mcp.rs`, `src/catalog.json` (+1 aplikasi, total 20), `src/catalog.rs`, `tests/bagian1_api_models.rs`.
+
 ## 2.4.1
 - Perbaikan: **penyimpanan terus membesar padahal modelnya sedikit**. Penyebabnya:
   1. `ollama create` menyalin seluruh GGUF ke `models/ollama-data/blobs`, jadi model "di lokasi asli", hasil unduhan untuk Ollama, dan model mode salin tersimpan dua kali (mis. Qwen 19,7 GB + Gemma 15,6 GB = ±35 GB salinan ganda). Kini sebelum `ollama create`, NeVa menaruh **hard link** ke GGUF asli di folder blob, sehingga Ollama melihat blob sudah ada dan tidak menyalin (0 byte tambahan bila satu drive; beda drive tetap disalin dan diberi tahu).

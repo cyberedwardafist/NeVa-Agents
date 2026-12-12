@@ -74,20 +74,18 @@ export function icon(name, cls = '') {
   const p = document.createElementNS(SVGNS, 'path'); p.setAttribute('d', P[name] || P.box); s.append(p);
   return s;
 }
-/** Lockup merek: wordmark "NeVa" bergoresan (sama dengan layar pembuka) + "AGENTS" renggang di bawahnya. */
+/** Lockup merek: logo infinity NeVa + tulisan "NeVa" (ikut warna tema) dan "AGENTS" di sampingnya. */
 export function brandLockup(cls = '') {
   const w = document.createElement('span'); w.className = `lockup ${cls}`.trim();
   w.setAttribute('role', 'img'); w.setAttribute('aria-label', 'NeVa Agents');
-  w.innerHTML = '<svg viewBox="88 168 480 144" aria-hidden="true"><defs><linearGradient id="bwg" gradientUnits="userSpaceOnUse" x1="100" y1="0" x2="560" y2="0"><stop offset="0" style="stop-color:var(--accent2)"/><stop offset="1" style="stop-color:var(--accent)"/></linearGradient></defs>'
-    + '<g fill="none" stroke="url(#bwg)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"><path d="M100 300 L100 180 L190 300 L190 180"/><path d="M222 255 H310 A44 44 0 1 0 296 286"/><path d="M345 180 L395 300 L445 180"/><circle cx="512" cy="255" r="44"/><path d="M556 211 V300"/></g></svg><span class="lk-sub">AGENTS</span>';
+  w.innerHTML = '<img class="lk-mark" src="/assets/mark.png" alt="" draggable="false"><span class="lk-txt"><i class="lk-name"></i><span class="lk-sub">AGENTS</span></span>';
   return w;
 }
 
 export function markSvg(cls = '') {
-  const s = document.createElementNS(SVGNS, 'svg');
-  s.setAttribute('viewBox', '0 0 64 64'); s.setAttribute('class', cls);
-  s.innerHTML = '<defs><linearGradient id="mg" x1="0" x2="1"><stop offset="0" stop-color="#7FB5A4"/><stop offset="1" stop-color="#2E6B6A"/></linearGradient></defs><path d="M17 48V16l30 32V16" fill="none" stroke="url(#mg)" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>';
-  return s;
+  const i = document.createElement('img');
+  i.src = '/assets/mark.png'; i.alt = ''; i.draggable = false; i.className = cls;
+  return i;
 }
 
 export function bytes(n) {

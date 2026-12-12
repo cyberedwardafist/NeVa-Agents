@@ -443,6 +443,26 @@
       ]
     },
     {
+      "id": "blender",
+      "name": "Blender",
+      "cat": "Desain & Media",
+      "color": "#ea7600",
+      "kind": "mcp",
+      "desc": "Analisis dan atur scene Blender lewat add-on MCP resmi Blender Lab (Blender 5.1+).",
+      "help": "Butuh Git dan uv terpasang, Blender terbuka, dan add-on MCP dari Blender Lab aktif (Edit → Preferences → Add-ons → MCP, tombol Start MCP Server, status \"Server is running\"). Server ini dipin ke add-on v1.0.3. Jangan pakai paket PyPI `blender-mcp`: itu proyek lain dan tidak cocok dengan add-on ini. Menyambung pertama kali mengunduh server (bisa beberapa menit).",
+      "config": {
+        "command": "uv",
+        "args": [
+          "tool",
+          "run",
+          "--from",
+          "git+https://projects.blender.org/lab/blender_mcp.git@2cea8d566dde07fbac28a61d698909d69724e853#subdirectory=mcp",
+          "blender-mcp"
+        ]
+      },
+      "fields": []
+    },
+    {
       "id": "buzz",
       "name": "Buzz",
       "cat": "Desain & Media",

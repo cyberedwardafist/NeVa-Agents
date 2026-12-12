@@ -21,7 +21,7 @@
 
 Lainnya:
 - **Gerbang keamanan**: `safety_api.rs` — `scan_connector`, `scan_connector_report`, `scan_api_endpoint`, `scan_api_report`, `host_of`.
-- **Katalog**: `catalog.rs` + `catalog.json` — 5 sumber skill + 19 aplikasi (= 24 entri), diekspor langsung dari `catalog.js` lalu hanya konfigurasi **cursor** diganti ke `{EXE} --mcp-cursor`.
+- **Katalog**: `catalog.rs` + `catalog.json` — 5 sumber skill + 20 aplikasi (= 25 entri), diekspor langsung dari `catalog.js` lalu hanya konfigurasi **cursor** diganti ke `{EXE} --mcp-cursor`.
 - **Konektor bawaan**: `connectors.rs` — `anythingllm_ask` (net), `comfyui_generate` (net), `upscayl_run` (exec), `buzz_transcribe` (exec). Hanya aktif bila `enabled`.
 - **Registri model** (`registry.rs`): ditulis atomik dengan izin `0600` di Unix.
 - **Klien stream** (`chatstream.rs`) — hasil audit: versi lama **tidak** punya retry. Ditambahkan: retry 429/5xx/jaringan (408,425,429,500,502,503,504,529) dengan jeda bertahap + `Retry-After` (maks 30 dtk), 429 kuota habis tidak diulang, mesin lokal (127.x/localhost/::1) 0 retry bawaan, batas waktu jawaban pertama (120 dtk), aliran macet (120 dtk), ingatan penolakan `stream_options` per alamat, `tool_choice:"auto"`, pesan 429/5xx "sudah dicoba ulang beberapa kali". `chat_stream` tetap bertanda tangan sama; varian baru `chat_stream_opts` + `StreamOpts` untuk tes.

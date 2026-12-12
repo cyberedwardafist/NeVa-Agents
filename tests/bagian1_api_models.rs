@@ -210,7 +210,7 @@ async fn katalog_lengkap_dan_tanpa_config_internal() {
     let (st, j, _) = app.api("GET", "/api/catalog", None).await;
     assert_eq!(st, 200);
     assert_eq!(j["skills"].as_array().unwrap().len(), 5);
-    assert_eq!(j["apps"].as_array().unwrap().len(), 19);
+    assert_eq!(j["apps"].as_array().unwrap().len(), 20);
     assert_eq!(j["categories"].as_array().unwrap().len(), 5);
     assert!(j["apps"].as_array().unwrap().iter().all(|a| a.get("config").is_none()));
 }

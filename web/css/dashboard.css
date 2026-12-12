@@ -174,10 +174,12 @@ details.adv[open]>summary{margin-bottom:12px}
 .eng-row .led{width:9px;height:9px;border-radius:50%;background:var(--faint)}
 .eng-row .led.on{background:var(--ok)}
 
-/* lockup merek (sidebar & setup): wordmark NeVa + AGENTS, senada dengan layar pembuka */
-.lockup{display:inline-flex;flex-direction:column;align-items:flex-start;gap:5px;line-height:1}
-.lockup svg{display:block;height:19px;width:auto;overflow:visible}
-.lockup .lk-sub{font:500 7.5px/1 var(--sans);letter-spacing:.86em;margin-right:-.86em;color:var(--muted);text-transform:uppercase;padding-left:1px}
-.lockup.lg svg{height:26px}.lockup.lg .lk-sub{font-size:10px}
+/* lockup merek (sidebar & setup): logo infinity + tulisan NeVa / AGENTS di sampingnya */
+.lockup{display:inline-flex;align-items:center;gap:9px;line-height:1}
+.lockup .lk-mark{display:block;height:23px;width:auto;flex:none}
+.lockup .lk-txt{display:flex;flex-direction:column;align-items:flex-start;gap:4px}
+.lockup .lk-name{display:block;height:13px;aspect-ratio:341/107;background:linear-gradient(90deg,var(--accent2),var(--accent));-webkit-mask:url(/assets/neva-word.png) center/contain no-repeat;mask:url(/assets/neva-word.png) center/contain no-repeat}
+.lockup .lk-sub{font:500 7px/1 var(--sans);letter-spacing:.86em;margin-right:-.86em;color:var(--muted);text-transform:uppercase;padding-left:1px}
+.lockup.lg{gap:12px}.lockup.lg .lk-mark{height:34px}.lockup.lg .lk-name{height:19px}.lockup.lg .lk-sub{font-size:9.5px}
 .brand .lockup{padding:2px 0 0 2px}
 .setup-brand .lockup{padding:0}
