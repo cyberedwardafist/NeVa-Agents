@@ -13,8 +13,6 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use axum::body::Bytes;
@@ -91,127 +89,22 @@ pub fn linked_bytes(data: &Path) -> u64 {
     links.iter().filter(|(_, o)| Path::new(o).exists()).map(|(hex, _)| size_of(&blob_path(data, hex))).sum()
 }
 
-/// Progres `prelink_with`, dibaca dari luar (thread lain) tanpa mengunci: `step` 0 = hash isi berkas,
-/// 1 = membuat hard link, 2 = menyalin ke folder blob (beda drive). `done/total` dalam byte.
-#[derive(Default)]
-pub struct PreProg {
-    pub step: AtomicU8,
-    pub done: AtomicU64,
-    pub total: AtomicU64,
-    /// Diset dari luar (pembatalan): hash/salinan berhenti di potongan berikutnya dan membuang berkas sementaranya.
-    pub cancel: AtomicBool,
-    /// Hash isi berkas (hex) begitu sudah diketahui; dipakai untuk membersihkan blob bila dibatalkan.
-    pub hex: Mutex<String>,
-}
-
-/// Hasil `prelink_with`.
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub enum Pre {
-    /// Blob dengan isi sama sudah ada di folder Ollama → tidak ada yang dibuat.
-    Exists,
-    /// Hard link dibuat (0 byte tambahan).
-    Linked,
-    /// Beda drive: berkas disalin utuh ke folder blob (memakai ruang sebesar model).
-    Copied,
-}
-
-fn sha256_progress(p: &Path, pr: &PreProg) -> std::io::Result<String> {
-    let mut f = fs::File::open(p)?;
-    pr.step.store(0, Ordering::Relaxed);
-    pr.total.store(f.metadata().map(|m| m.len()).unwrap_or(0), Ordering::Relaxed);
-    pr.done.store(0, Ordering::Relaxed);
-    let mut h = Sha256::new();
-    let mut buf = vec![0u8; 8 << 20];
-    loop {
-        if pr.cancel.load(Ordering::Relaxed) {
-            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "dibatalkan"));
-        }
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-        pr.done.fetch_add(n as u64, Ordering::Relaxed);
-    }
-    Ok(format!("{:x}", h.finalize()))
-}
-
-/// Salin `src` → `blob` lewat berkas sementara (blob utuh atau tidak ada sama sekali), lapor byte ke `pr`.
-fn copy_progress(src: &Path, blob: &Path, pr: &PreProg) -> Result<(), String> {
-    use std::io::Write;
-    let tmp = PathBuf::from(format!("{}.neva-copy", s(blob)));
-    let _ = fs::remove_file(&tmp);
-    let res = (|| -> std::io::Result<()> {
-        let mut i = fs::File::open(src)?;
-        pr.step.store(2, Ordering::Relaxed);
-        pr.total.store(i.metadata().map(|m| m.len()).unwrap_or(0), Ordering::Relaxed);
-        pr.done.store(0, Ordering::Relaxed);
-        let mut o = fs::File::create(&tmp)?;
-        let mut buf = vec![0u8; 8 << 20];
-        loop {
-            if pr.cancel.load(Ordering::Relaxed) {
-                return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "dibatalkan"));
-            }
-            let n = i.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            o.write_all(&buf[..n])?;
-            pr.done.fetch_add(n as u64, Ordering::Relaxed);
-        }
-        o.flush()?;
-        o.sync_all()?;
-        Ok(())
-    })();
-    if let Err(e) = res {
-        let _ = fs::remove_file(&tmp);
-        return Err(e.to_string());
-    }
-    fs::rename(&tmp, blob).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("blob sedang dipakai Ollama ({e})")
-    })
-}
-
 /// Sebelum `ollama create`: taruh GGUF di folder blob Ollama sebagai hard link, supaya Ollama melihat blob sudah
-/// ada dan tidak menyalin ulang. Beda drive → berkas disalin DI SINI (dengan progres byte) alih-alih diam-diam
-/// oleh Ollama, jadi `ollama create` sesudahnya hanya mendaftarkan manifest.
-pub fn prelink_with(data: &Path, gguf: &Path, pr: &PreProg) -> Result<Pre, String> {
-    let hex = sha256_progress(gguf, pr).map_err(|e| e.to_string())?;
+/// ada dan tidak menyalin ulang. `Ok(true)` = tertaut (atau blob sudah ada), `Ok(false)` = beda drive, Ollama menyalin.
+pub fn prelink(data: &Path, gguf: &Path) -> Result<bool, String> {
+    let hex = sha256_file(gguf).map_err(|e| e.to_string())?;
     let blob = blob_path(data, &hex);
-    *pr.hex.lock().unwrap() = hex.clone();
     if blob.exists() {
-        return Ok(Pre::Exists);
+        return Ok(true);
     }
     fs::create_dir_all(blob.parent().unwrap_or(data)).map_err(|e| e.to_string())?;
-    pr.step.store(1, Ordering::Relaxed);
-    if relink(gguf, &blob).is_ok() {
-        let mut l = read_links(data);
-        l.insert(hex, s(&resolve(gguf)));
-        write_links(data, &l);
-        return Ok(Pre::Linked);
+    if relink(gguf, &blob).is_err() {
+        return Ok(false);
     }
-    copy_progress(gguf, &blob, pr)?;
-    Ok(Pre::Copied)
-}
-
-/// Pembatalan: buang blob `hex` bila tidak dipakai manifest mana pun (hard link maupun salinan penuh).
-/// Hanya menyentuh `ollama-data/blobs`; berkas GGUF asli milik pengguna tidak pernah disentuh.
-pub fn drop_blob_if_unreferenced(data: &Path, hex: &str) {
-    if hex.is_empty() || read_manifests(data).iter().any(|m| m.layers.iter().any(|(h, _, _)| h == hex)) {
-        return;
-    }
-    let _ = fs::remove_file(blob_path(data, hex));
     let mut l = read_links(data);
-    if l.remove(hex).is_some() {
-        write_links(data, &l);
-    }
-}
-
-/// Versi tanpa progres (kontrak lama). `Ok(true)` = blob siap (tertaut/sudah ada/disalin).
-#[allow(dead_code)]
-pub fn prelink(data: &Path, gguf: &Path) -> Result<bool, String> {
-    prelink_with(data, gguf, &PreProg::default()).map(|_| true)
+    l.insert(hex, s(&resolve(gguf)));
+    write_links(data, &l);
+    Ok(true)
 }
 
 /// Jadikan `blob` hard link ke `orig` (lewat berkas sementara lalu rename, jadi blob lama tidak hilang bila gagal).
@@ -757,60 +650,5 @@ mod tests {
         assert_eq!(fs::read(blob_path(&data, &hex)).unwrap(), b"GGUF-test");
         assert_eq!(linked_bytes(&data), 9);
         let _ = fs::remove_dir_all(&d);
-    }
-}
-
-#[cfg(test)]
-mod prelink_tests {
-    use super::*;
-
-    #[test]
-    fn hash_lalu_tautan_dilaporkan_dengan_byte() {
-        let base = std::env::temp_dir().join(format!("neva-prelink-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        fs::create_dir_all(&base).unwrap();
-        let g = base.join("m.gguf");
-        fs::write(&g, vec![7u8; 3 << 20]).unwrap();
-        let data = base.join("ollama-data");
-        let pr = PreProg::default();
-        let r = prelink_with(&data, &g, &pr).unwrap();
-        assert_eq!(r, Pre::Linked);
-        assert_eq!(pr.done.load(Ordering::Relaxed), 3 << 20);
-        assert_eq!(pr.total.load(Ordering::Relaxed), 3 << 20);
-        // kedua kali: isi sama sudah ada
-        assert_eq!(prelink_with(&data, &g, &PreProg::default()).unwrap(), Pre::Exists);
-        // jalur salin (beda drive) dicoba langsung
-        let blob = base.join("salinan");
-        let pr2 = PreProg::default();
-        copy_progress(&g, &blob, &pr2).unwrap();
-        assert_eq!(fs::metadata(&blob).unwrap().len(), 3 << 20);
-        assert_eq!(pr2.done.load(Ordering::Relaxed), 3 << 20);
-        assert_eq!(pr2.step.load(Ordering::Relaxed), 2);
-        let _ = fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn dibatalkan_tidak_meninggalkan_apa_apa() {
-        let base = std::env::temp_dir().join(format!("neva-cancel-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        fs::create_dir_all(&base).unwrap();
-        let g = base.join("m.gguf");
-        fs::write(&g, vec![9u8; 2 << 20]).unwrap();
-        let data = base.join("ollama-data");
-        // batal sebelum mulai: tidak ada blob, berkas asli utuh
-        let pr = PreProg::default();
-        pr.cancel.store(true, Ordering::Relaxed);
-        assert!(prelink_with(&data, &g, &pr).is_err());
-        assert!(!data.join("blobs").exists() || fs::read_dir(data.join("blobs")).unwrap().next().is_none());
-        // tertaut lalu dibatalkan (belum ada manifest): blob yatim dibuang, berkas asli tetap ada
-        let pr = PreProg::default();
-        assert_eq!(prelink_with(&data, &g, &pr).unwrap(), Pre::Linked);
-        let hex = pr.hex.lock().unwrap().clone();
-        assert!(blob_path(&data, &hex).exists());
-        drop_blob_if_unreferenced(&data, &hex);
-        assert!(!blob_path(&data, &hex).exists());
-        assert_eq!(fs::metadata(&g).unwrap().len(), 2 << 20);
-        assert_eq!(linked_bytes(&data), 0);
-        let _ = fs::remove_dir_all(&base);
     }
 }

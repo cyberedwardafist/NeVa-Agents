@@ -1,13 +1,9 @@
 # Changelog
 
+## 2.4.4
+- Naik versi ke 2.4.4.
+
 ## 2.4.3
-- Baru: **progres NYATA di kartu "Sedang diunduh, dipasang & dihapus"** untuk tahap Memuat. Backend kini melaporkan langkah demi langkah, bukan animasi statis:
-  - Ollama: Menjalankan Ollama → Memeriksa isi berkas (SHA-256, persen + byte) → Menautkan / **menyalin** (beda drive, persen + byte + kecepatan + sisa waktu) → Mendaftarkan (`ollama create`, keluarannya dibaca) → Menyetel konteks.
-  - llama.cpp: Menjalankan llama-server → Membaca metadata GGUF → Memuat bobot ke RAM/GPU (persen dari titik progres llama.cpp, plus "N/M layers to GPU") → Konteks → Pemanasan → Menunggu server siap.
-  - Tiap langkah punya penghitung waktu berjalan; langkah tanpa persen yang jujur ditampilkan sebagai bar bergerak, bukan angka karangan.
-- Perbaikan: **Batalkan = dianggap tidak pernah ada.** Sebelumnya membatalkan saat tahap Memuat tidak menghentikan apa pun dan model tetap terdaftar, sehingga memasang ulang file yang sama memunculkan "Sudah terpasang". Kini pembatalan menghentikan hash/salinan/`ollama create`/llama-server, lalu membuang entri model, `neva-<id>` di Ollama, blob yatim, berkas sementara, dan unduhan/salinan hasil proses. File GGUF aslimu ("dipakai di tempat") tidak pernah disentuh.
-- Berubah: penyalinan beda drive kini dilakukan NeVa sendiri (dengan progres) ke folder blob Ollama, bukan diam-diam oleh `ollama create`.
-- Berubah: label status untuk jalur Ollama menjadi "Mendaftarkan ke Ollama" (Ollama baru memuat bobot ke RAM saat chat pertama).
 - Perbaikan: **"Berkas model tidak ditemukan" padahal model "sudah di Ollama"**. Tanda "sudah di Ollama" hanya catatan di daftar model, tidak pernah dicek ke Ollama NeVa (port 11435, data di `models/ollama-data`). Kalau modelnya sudah tidak ada di sana, NeVa diam-diam kembali mencari GGUF aslinya lalu mengeluh berkasnya hilang. Kini daftar model mencocokkan tanda itu dengan isi Ollama NeVa (saat Ollama hidup) dan mencabutnya bila model sudah tidak ada; pesan galatnya juga dibedakan ("tidak ada lagi di Ollama NeVa" vs "berkas GGUF tidak ditemukan").
 - Baru: **Ollama via tautan** — GGUF diunduh ke folder GGUF Ollama, didaftarkan ke Ollama, lalu file unduhan **otomatis dihapus** (hanya setelah `neva-<id>` terlihat di Ollama NeVa). Yang tersisa hanya salinan di Ollama, jadi modelnya tidak tersimpan dua kali.
 - Baru: **Ollama via file GGUF** — file pilihanmu tidak dihapus dan tidak dipindah; Ollama hanya mendaftarkannya (hard link di satu drive, 0 byte tambahan; beda drive Ollama tetap menyalin ke penyimpanannya).
@@ -15,7 +11,13 @@
 - Baru: **hapus model Ollama** menampilkan pop up "Simpan GGUF?". *Simpan GGUF, lalu hapus* mengekstrak ke `_ekstrak` dulu (bila gagal/ruang kurang, modelnya tidak dihapus), *Hapus saja* membuang modelnya dari daftar dan Ollama demi hemat ruang.
 - Baru: model Ollama dari tautan yang kemudian hilang dari Ollama tampil sebagai "hilang dari Ollama" dengan tombol *Pilih file GGUF…* untuk mendaftarkannya lagi.
 - Catatan: ruang tidak berkurang setelah menghapus model karena (a) model llama.cpp yang dilepas hanya dipindah ke `_dilepas`, dan (b) model "di lokasi asli" tidak pernah menghapus berkas aslimu. Perilaku itu tidak diubah; folder `_dilepas` dan `_ekstrak` bisa dibuka manual.
-- Berubah: `src/engine.rs`, `src/jobs.rs`, `src/tidy.rs`, `src/ollama.rs`, `src/server.rs`, `src/models.rs`, `src/apimodels.rs`, `web/js/models.js`, `web/js/main.js`, `web/css/app.css`.
+- Baru: **model vision = satu paket (GGUF utama + mmproj)**. Dulu mmproj hanya bisa ikut diunduh lewat kotak centang yang tersembunyi di "Pengaturan lanjutan" (bawaan mati, selalu mengambil mmproj pertama), dan tidak bisa ditambahkan sama sekali lewat tab "Dari file GGUF".
+  1. Tab tautan: bila repo punya mmproj, tampil kotak "Sertakan mmproj" (bawaan aktif) dengan mmproj paling cocok sudah terpilih otomatis (satu folder dengan varian, nama mirip, urutan F16 > BF16 > Q8 > F32), bisa diganti lewat daftar. Ukuran model + mmproj dihitung bersama untuk cek ruang disk.
+  2. Tab file: NeVa mencari `mmproj-*.gguf` di folder yang sama dan memilihnya otomatis; bisa diganti atau dipilih manual. Memilih berkas mmproj sebagai model utama ditolak dengan petunjuk.
+  3. Model + mmproj dipasang, dihapus, dan ditampilkan sebagai satu model (tag "bisa lihat gambar"). Bila berkas mmproj hilang, kartu menampilkan "mmproj hilang" + tombol *Pilih mmproj…*, dan model tetap berjalan sebagai teks (tidak gagal dimuat).
+  4. Model yang sudah terpasang: *Atur → Proyektor gambar (mmproj)* untuk memasang, mengganti, atau melepas.
+  5. Ollama belum bisa memakai mmproj terpisah, jadi untuk tipe Ollama mmproj tidak diunduh dan UI memberi tahu bahwa gambar hanya lewat llama.cpp.
+- Berubah: `src/jobs.rs`, `src/tidy.rs`, `src/ollama.rs`, `src/server.rs`, `src/models.rs`, `src/apimodels.rs`, `src/hf.rs`, `src/engine.rs`, `web/js/models.js`, `web/js/main.js`.
 
 ## 2.4.2
 - Baru: **logo baru** (infinity kaca hijau-teal). Dipakai di ikon aplikasi (`build/icon.ico`, `build/icon.png`), favicon, sidebar, layar setup, halaman update, dan pil suara.

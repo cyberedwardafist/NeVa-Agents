@@ -41,7 +41,7 @@ export function openAddModel(opts = {}) {
 
 /** Form tambah model. done(started, kind) dipanggil saat selesai atau dibatalkan. */
 function addModelForm({ continuation = null, prefill = '', isModal = false, startVia = null, done = () => {} } = {}) {
-  let tab = 'link'; let info = null; let sel = null; let busy = false; let checking = false; let via = RT[startVia] ? startVia : 'llama.cpp';
+  let tab = 'link'; let info = null; let sel = null; let mmSel = null; let mmFile = null; let busy = false; let checking = false; let via = RT[startVia] ? startVia : 'llama.cpp';
   // Tipe API: alamat + kunci, ambil daftar model, pilih/ketik nama model.
   let provider = 'openai'; let apiList = null; let apiSel = new Set(); let apiErr = null; let apiLoading = false; let apiQ = '';
   const apiUrl = h('input', { class: 'inp mono', placeholder: 'https://api.openai.com/v1', value: PROVIDERS[0][2], spellcheck: 'false' });
@@ -59,7 +59,7 @@ function addModelForm({ continuation = null, prefill = '', isModal = false, star
   const ctx = h('select', { class: 'inp' }, [2048, 4096, 8192, 16384, 32768, 65536].map((n) => h('option', { value: n, selected: n === 8192 }, `${n.toLocaleString('id-ID')} token`)));
   const gpu = h('input', { class: 'inp', type: 'number', min: 0, placeholder: 'Otomatis' });
   const makeActive = h('input', { type: 'checkbox', checked: true });
-  const mm = h('input', { type: 'checkbox' });
+  const mm = h('input', { type: 'checkbox', checked: true, onchange: () => draw(true) });
   const linkField = h('div', { class: 'field' }, h('label', {}, 'Tautan model'), url, h('span', { class: 'hl' }, `Contoh: huihui-ai/…/resolve/main/….gguf — model besar yang dipecah beberapa berkas pun didukung. Tujuan penyimpanan mengikuti tipe model di atas.`));
   const browseBtn = h('button', { class: 'btn', onclick: () => pickPath(filePath.value, (p) => { filePath.value = p; checkFile(); }) }, icon('folder'), 'Telusuri…');
   const fileField = h('div', { class: 'field' }, h('label', {}, 'Berkas GGUF di komputer / hardisk'), h('div', { class: 'inline' }, filePath, browseBtn),
@@ -70,13 +70,13 @@ function addModelForm({ continuation = null, prefill = '', isModal = false, star
     linkField, fileField, out, apiBox, foot);
   const close = () => done(false);
   const cancel = () => (isModal ? h('button', { class: 'btn', onclick: close }, 'Batal') : null);
-  const setTab = (t) => { tab = t; info = null; sel = null; out.replaceChildren(); draw(); (t === 'link' ? url : filePath).focus(); };
+  const setTab = (t) => { tab = t; info = null; sel = null; mmSel = null; mmFile = null; out.replaceChildren(); draw(); (t === 'link' ? url : filePath).focus(); };
 
   const check = async () => {
     const v = url.value.trim(); if (!v) return;
     out.replaceChildren(h('div', { class: 'status-line' }, h('span', { class: 'spin' }), 'Memeriksa tautan…')); info = null; draw();
     try {
-      info = await post('/api/models/inspect', { input: v });
+      info = await post('/api/models/inspect', { input: v }); mmSel = null;
       sel = info.chosenKey || (info.variants.find((x) => x.quant === 'Q4_K_M') || info.variants[0])?.key;
       const cur = info.variants.find((x) => x.key === sel); if (cur) name.value = cur.suggestedName;
       draw();
@@ -85,7 +85,7 @@ function addModelForm({ continuation = null, prefill = '', isModal = false, star
   const checkFile = async () => {
     const v = filePath.value.trim(); if (!v || checking) return; checking = true;
     out.replaceChildren(h('div', { class: 'status-line' }, h('span', { class: 'spin' }), 'Memeriksa berkas…')); info = null; draw();
-    try { info = await post('/api/models/inspect-local', { path: v }); name.value = info.suggestedName; filePath.value = info.path; draw(); }
+    try { info = await post('/api/models/inspect-local', { path: v }); mmFile = null; mm.checked = true; name.value = info.suggestedName; filePath.value = info.path; draw(); }
     catch (e) { out.replaceChildren(h('div', { class: 'callout err' }, e.message)); draw(); }
     checking = false;
   };
@@ -104,10 +104,34 @@ function addModelForm({ continuation = null, prefill = '', isModal = false, star
     h('div', { class: 'field' }, h('label', {}, 'Nama di NeVa'), name),
     h('details', {}, h('summary', { style: { cursor: 'pointer', margin: '6px 0 10px', fontWeight: 600 } }, 'Pengaturan lanjutan'),
       h('div', { class: 'field' }, h('label', {}, 'Ukuran konteks'), ctx, h('span', { class: 'hl' }, 'Makin besar makin boros memori. 8.192 aman untuk kebanyakan laptop.')),
-      h('div', { class: 'field' }, h('label', {}, 'Layer di GPU'), gpu, h('span', { class: 'hl' }, 'Kosongkan = otomatis. Isi 0 untuk CPU saja.')),
-      tab === 'link' && info?.hasMmproj ? h('label', { class: 'inline', style: { marginBottom: '10px' } }, mm, 'Unduh juga proyektor gambar (mmproj) untuk model vision') : null),
+      h('div', { class: 'field' }, h('label', {}, 'Layer di GPU'), gpu, h('span', { class: 'hl' }, 'Kosongkan = otomatis. Isi 0 untuk CPU saja.')),),
     h('label', { class: 'inline' }, makeActive, 'Jadikan model aktif setelah siap'),
   ];
+  // Model vision = dua berkas jadi satu paket: GGUF utama + mmproj (proyektor gambar). Ollama belum bisa memakai mmproj terpisah.
+  const mmChosen = () => {
+    if (tab === 'link') {
+      const files = info?.mmprojFiles || []; if (!files.length) return null;
+      const cur = info.variants.find((x) => x.key === sel);
+      const key = mmSel && files.some((f) => f.key === mmSel) ? mmSel : (cur?.mmprojKey || files[0].key);
+      return files.find((f) => f.key === key) || files[0];
+    }
+    const p = mmFile || info?.mmprojSuggested; if (!p) return null;
+    return (info?.mmprojFiles || []).find((f) => f.path === p) || { path: p, name: p.split(/[\\/]/).pop(), size: 0 };
+  };
+  const mmUsed = () => (via === 'llama.cpp' && mm.checked ? mmChosen() : null);
+  const mmBox = () => {
+    if (via === 'api') return null; const files = (tab === 'link' ? info?.mmprojFiles : info?.mmprojFiles) || []; const c = mmChosen();
+    if (via === 'ollama') return files.length || c ? h('div', { class: 'callout warn' }, h('b', {}, 'Model ini punya mmproj (kemampuan melihat gambar). '), 'Ollama belum bisa memakai mmproj terpisah, jadi lewat Ollama modelnya hanya bisa teks. Untuk gambar, pilih tipe llama.cpp di atas.') : null;
+    const val = (f) => (tab === 'link' ? f.key : f.path);
+    const pickOther = tab === 'file' ? h('button', { class: 'btn sm', type: 'button', onclick: () => pickPath(c ? c.path : filePath.value, (p) => { mmFile = p; mm.checked = true; draw(); }, { title: 'Pilih berkas mmproj (.gguf)', lead: 'Pilih berkas mmproj-….gguf (proyektor gambar) untuk model ini.' }) }, icon('folder'), c ? 'Pilih mmproj lain…' : 'Pilih mmproj…') : null;
+    if (!c) return tab === 'file' ? h('div', { class: 'callout' }, h('div', {}, h('b', {}, 'Tidak ada mmproj di folder ini. '), 'Model vision (mis. Inkling) butuh berkas mmproj-….gguf supaya bisa melihat gambar. Kalau modelmu teks saja, abaikan.'), pickOther) : null;
+    const opts = tab === 'link' ? files : (files.some((f) => f.path === c.path) ? files : [c, ...files]);
+    return h('div', { class: 'callout dest' }, icon('box'), h('div', { class: 'grow' },
+      h('label', { class: 'inline', style: { marginBottom: '6px' } }, mm, h('b', {}, 'Sertakan mmproj'), ' — supaya model bisa melihat gambar. Model dan mmproj dipasang sebagai satu paket.'),
+      opts.length > 1 ? h('select', { class: 'inp', onchange: (e) => { if (tab === 'link') mmSel = e.target.value; else mmFile = e.target.value; draw(); } }, opts.map((f) => h('option', { value: val(f), selected: val(f) === val(c) }, `${f.name}${f.size ? ` · ${bytes(f.size)}` : ''}`)))
+        : h('div', { class: 'mono' }, `${c.name}${c.size ? ` · ${bytes(c.size)}` : ''}`),
+      pickOther ? h('div', { style: { marginTop: '6px' } }, pickOther) : null));
+  };
   const TYPE_NOTE = { 'llama.cpp': 'Mesin bawaan NeVa · berkas .gguf', ollama: 'Dikelola Ollama · berkas .gguf', api: 'Server online / jaringan' };
   const drawTypes = () => typeEl.replaceChildren(h('label', { class: 'lbl' }, 'Jalankan model dengan'), h('div', { class: 'types-row' }, RT_ORDER.map((k) => h('button', { class: `type ${via === k ? 'sel' : ''}`, type: 'button', onclick: () => { if (via !== k) { via = k; draw(); } } }, sign(RT[k], 'sm'), h('b', {}, RT[k].name), h('span', {}, TYPE_NOTE[k])))));
 
@@ -168,12 +192,13 @@ function addModelForm({ continuation = null, prefill = '', isModal = false, star
       info ? h('button', { class: 'btn pri', disabled: busy || (tab === 'link' ? !sel : !info.complete || (modeOf() === 'copy' && info.freeBytes != null && info.freeBytes < info.size * 1.05)), onclick: () => install(false) }, icon(tab === 'link' ? 'download' : 'check'), tab === 'link' ? 'Unduh & pasang' : via === 'ollama' ? 'Daftarkan ke Ollama' : modeOf() === 'link' ? 'Pasang (pakai di tempat)' : 'Salin & pasang') : h('button', { class: 'btn pri', onclick: go }, tab === 'link' ? 'Periksa tautan' : 'Periksa berkas'));
     if (!info) return;
     if (tab === 'link') {
-      const cur = info.variants.find((x) => x.key === sel); const free = info.freeBytes; const need = cur?.size || 0;
+      const cur = info.variants.find((x) => x.key === sel); const free = info.freeBytes; const need = (cur?.size || 0) + (mmUsed()?.size || 0);
       out.replaceChildren(
         h('div', { class: 'field' }, h('label', {}, info.repo ? `Repo: ${info.repo}` : 'Berkas langsung'), info.variants.length > 1 || info.needsPick ? h('span', { class: 'hl' }, 'Pilih kuantisasi (lebih kecil = lebih ringan, sedikit kurang akurat):') : null,
-          h('div', {}, info.variants.map((v) => h('div', { class: `variant ${v.key === sel ? 'sel' : ''}`, onclick: () => { sel = v.key; name.value = v.suggestedName; draw(); } },
+          h('div', {}, info.variants.map((v) => h('div', { class: `variant ${v.key === sel ? 'sel' : ''}`, onclick: () => { sel = v.key; mmSel = null; name.value = v.suggestedName; draw(); } },
             h('input', { type: 'radio', checked: v.key === sel, name: 'v' }), h('div', { class: 'nm' }, h('b', {}, v.quant || '—'), h('span', { class: 'muted' }, ` ${v.name}`), v.parts > 1 ? h('span', { class: 'tag', style: { marginLeft: '6px' } }, `${v.parts} pecahan`) : null), h('b', {}, v.sizePretty), !v.complete ? h('span', { class: 'tag' }, 'tidak lengkap') : null)))),
-        free != null && need ? h('div', { class: `callout ${free < need * 1.05 ? 'err' : ''}` }, `Ukuran ${cur.sizePretty} · ruang disk tersisa ${bytes(free)}${free < need * 1.05 ? ' — TIDAK CUKUP.' : '.'}`) : null,
+        mmBox(),
+        free != null && need ? h('div', { class: `callout ${free < need * 1.05 ? 'err' : ''}` }, `Ukuran ${bytes(need)}${mmUsed() ? ' (model + mmproj)' : ''} · ruang disk tersisa ${bytes(free)}${free < need * 1.05 ? ' — TIDAK CUKUP.' : '.'}`) : null,
         ...common(cur));
       return;
     }
@@ -182,6 +207,7 @@ function addModelForm({ continuation = null, prefill = '', isModal = false, star
       h('div', { class: 'callout' }, h('b', {}, info.name), ` · ${info.quant || 'kuantisasi tidak terdeteksi'} · ${info.sizePretty}${info.parts.length > 1 ? ` · ${info.parts.length} pecahan terdeteksi lengkap` : ''}`),
       !info.complete ? h('div', { class: 'callout err' }, `Pecahan belum lengkap, kurang: ${info.missing.join(', ')}. Letakkan semua pecahan di folder yang sama.`) : null,
       modeOf() === 'copy' && free != null ? h('div', { class: `callout ${free < info.size * 1.05 ? 'err' : ''}` }, `Menyalin memakai ${info.sizePretty} ruang disk (tersisa ${bytes(free)})${free < info.size * 1.05 ? ' — TIDAK CUKUP. Centang "Pakai di tempat" agar berkas tidak disalin.' : '.'}`) : null,
+      mmBox(),
       via === 'ollama' ? h('div', { class: 'callout warn' }, 'Jangan hapus atau pindahkan berkas aslinya sebelum model terdaftar di Ollama (proses berikut selesai).') : null,
       via !== 'ollama' ? h('label', { class: 'inline', style: { marginBottom: '10px' } }, inPlace, 'Pakai di tempat — jangan salin berkas (hemat disk). Berkas aslinya tidak boleh dipindah atau dihapus selama modelnya dipakai.') : null,
       ...common());
@@ -190,8 +216,9 @@ function addModelForm({ continuation = null, prefill = '', isModal = false, star
     busy = true; draw();
     try {
       const common = { via, name: name.value.trim(), ctx: Number(ctx.value), gpuLayers: gpu.value === '' ? null : Number(gpu.value), makeActive: makeActive.checked, continuation, force };
-      if (tab === 'link') await post('/api/models/install', { input: url.value.trim(), variantKey: sel, withMmproj: mm.checked, ...common });
-      else await post('/api/models/import-local', { path: info.path, mode: modeOf(), ...common });
+      const mmUse = mmUsed();
+      if (tab === 'link') await post('/api/models/install', { input: url.value.trim(), variantKey: sel, withMmproj: !!mmUse, mmprojKey: mmUse?.key || null, ...common });
+      else await post('/api/models/import-local', { path: info.path, mode: modeOf(), mmproj: mmUse?.path || null, ...common });
       busy = false; toast('Pemasangan dimulai — pantau di kolom Sedang berjalan', 'ok'); done(true);
     } catch (e) {
       busy = false; draw();
@@ -388,7 +415,7 @@ function modelCard(m, active) {
   const specs = isApi ? [spec('Server', m.apiHost || '—'), spec('Kunci', m.hasKey ? 'Tersimpan' : 'Tanpa kunci'), spec('Konteks', m.ctx.toLocaleString('id-ID'))]
     : [spec('Kuantisasi', m.quant || '—'), spec('Ukuran', m.size ? bytes(m.size) : '—'), spec('Konteks', m.ctx.toLocaleString('id-ID'))];
   const flags = [m.loaded ? h('span', { class: 'tag ok' }, 'di memori') : null, m.linked ? h('span', { class: 'tag' }, 'di lokasi asli') : null,
-    m.inOllama ? h('span', { class: 'tag ok' }, 'sudah di Ollama') : null, m.ollamaOnly && m.inOllama ? h('span', { class: 'tag' }, 'hanya di Ollama') : null, m.missing ? h('span', { class: 'tag bad' }, m.ollamaGone ? 'hilang dari Ollama' : 'berkas tidak ditemukan') : null];
+    m.inOllama ? h('span', { class: 'tag ok' }, 'sudah di Ollama') : null, m.ollamaOnly && m.inOllama ? h('span', { class: 'tag' }, 'hanya di Ollama') : null, m.vision && !m.mmprojMissing ? h('span', { class: 'tag ok', title: m.mmprojName || '' }, 'bisa lihat gambar') : null, m.mmprojMissing ? h('span', { class: 'tag bad', title: m.mmprojName || '' }, 'mmproj hilang') : null, m.missing ? h('span', { class: 'tag bad' }, m.ollamaGone ? 'hilang dari Ollama' : 'berkas tidak ditemukan') : null];
   return h('article', { class: `mcard ${rt.cls} ${isActive ? 'act' : ''} ${m.missing ? 'miss' : ''}` },
     h('div', { class: 'mc-head' }, sign(rt), h('div', { class: 'mc-t' }, h('div', { class: 'nm', title: m.name }, m.name), sub ? h('div', { class: `msub ${m.missing ? 'bad' : ''}`, title: sub }, sub) : null),
       isActive ? h('span', { class: 'badge solid' }, 'Aktif') : null),
@@ -396,6 +423,7 @@ function modelCard(m, active) {
     flags.some(Boolean) ? h('div', { class: 'mf' }, flags) : null,
     h('div', { class: 'mc-act' },
       m.missing ? tbtn(m.ollamaGone ? 'Pilih file GGUF…' : 'Cari berkas…', 'folder', () => pickPath('', async (p) => { try { await post(`/api/models/${m.id}/relink`, { path: p }); toast('Lokasi baru tersimpan', 'ok'); await refresh(); } catch (e) { toast(e.message, 'err'); } }), 'pri') : null,
+      m.mmprojMissing ? tbtn('Pilih mmproj…', 'folder', () => pickPath('', async (p) => { try { await patch(`/api/models/${m.id}`, { mmproj: p }); toast('mmproj tersimpan', 'ok'); await refresh(); } catch (e) { toast(e.message, 'err'); } }, { title: 'Pilih berkas mmproj (.gguf)' })) : null,
       !isActive ? tbtn('Jadikan aktif', 'check', async () => { await put('/api/settings', { activeModel: m.id }); await refresh(); }, 'pri') : null,
       isApi ? tbtn('Uji koneksi', 'bolt', async () => { const r = await postGuarded(`/api/models/${m.id}/test`); if (!r) return; toast(r.note || `Terhubung ke ${r.host}${r.listed === false ? ' — nama model tidak ada di daftar server' : ''}`, r.listed === false ? undefined : 'ok'); })
         : !m.loaded ? (m.missing ? null : tbtn('Muat', 'bolt', async () => { toast(`Memuat ${m.name}…`); await post(`/api/models/${m.id}/load`); toast(`${m.name} siap`, 'ok'); await refresh(); })) : tbtn('Bongkar', 'x', async () => { await post('/api/engine/unload'); await refresh(); }),
@@ -477,8 +505,6 @@ export function jobProgress(j) {
   if (j.kind === 'uninstall') return j.state === 'ready' ? 1 : (j.stage === 'berkas' || j.stage === 'ekstrak') && j.total ? j.done / j.total : null;
   if (j.stage === 'unduh' || j.stage === 'salin') return j.total ? j.done / j.total : null;
   if (j.stage === 'verifikasi') return j.verifyTotal ? Math.min(1, (j.verified || 0) / j.verifyTotal) : null;
-  // Tahap muat/daftar: persen NYATA dari backend (hash berkas, salin, titik progres llama.cpp, keluaran ollama create).
-  if (j.stage === 'muat' && j.phase) return j.phase.total ? Math.min(1, (j.phase.done || 0) / j.phase.total) : null;
   if (j.stage === 'mesin') return j.engineTotal ? j.engineDone / j.engineTotal : (j.kind === 'engine' && j.total ? j.done / j.total : null);
   return j.state === 'ready' ? 1 : null;
 }
@@ -534,32 +560,6 @@ function extractCard(j) {
     acts.length ? h('div', { class: 'acts' }, acts) : null);
 }
 
-// ---- progres nyata tahap muat: daftar langkah + waktu berjalan ----
-const mmss = (s) => { s = Math.max(0, Math.floor(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
-let tickerOn = false;
-function startTicker() {
-  if (tickerOn) return; tickerOn = true;
-  setInterval(() => { document.querySelectorAll('[data-since]').forEach((el) => { el.textContent = mmss((Date.now() - Number(el.dataset.since)) / 1000); }); }, 1000);
-}
-/** Kotak "sampai mana": tiap langkah backend, yang sedang jalan memuat persen / byte-nya sendiri. */
-function phaseBox(j) {
-  if (!j.subs?.length || j.stage !== 'muat') return null;
-  const ph = j.phase;
-  const idx = ph ? j.subs.findIndex(([k]) => k === ph.key) : -1;
-  const done = j.state === 'ready';
-  const pctOf = (x) => (x && x.total ? Math.min(100, (x.done / x.total) * 100) : null);
-  const rows = j.subs.map(([k, label], i) => {
-    const cur = !done && i === idx; const ok = done || i < idx;
-    const p = cur ? pctOf(ph) : null;
-    const right = cur ? (p != null ? `${p.toFixed(p < 10 ? 1 : 0)}%` : '…') : ok ? '✓' : '';
-    return h('div', { class: `pstep ${ok ? 'p-ok' : cur ? 'p-cur' : ''}` },
-      h('span', { class: 'p-dot' }), h('span', { class: 'p-lb' }, cur && ph.label ? ph.label : label), h('span', { class: 'p-rt' }, right));
-  });
-  startTicker();
-  return h('div', { class: 'phase' }, rows,
-    ph && ph.startedAt ? h('div', { class: 'ph-det' }, 'Langkah ini sudah berjalan ', h('b', { 'data-since': String(ph.startedAt) }, mmss((Date.now() - ph.startedAt) / 1000))) : null);
-}
-
 function jobCard(j) {
   if (j.kind === 'uninstall') return uninstallCard(j);
   if (j.kind === 'extract') return extractCard(j);
@@ -576,14 +576,8 @@ function jobCard(j) {
   return h('div', { class: `job st-${j.state} ${running ? 'run' : ''} ${j.state === 'error' ? 'err' : ''}` },
     h('div', { class: 'job-top' }, h('div', { class: 'job-ic' }, icon(j.kind === 'engine' ? 'bolt' : 'box')),
       h('div', { class: 'job-t' }, h('h3', { title: j.name }, j.name), h('div', { class: 'sub' }, sub),
-        h('span', { class: `tag st-${j.state} ${j.state === 'ready' ? 'ok' : ''}` }, (j.state === 'loading' && j.stateText) || STATE_TXT[j.state] || j.state))),
+        h('span', { class: `tag st-${j.state} ${j.state === 'ready' ? 'ok' : ''}` }, STATE_TXT[j.state] || j.state))),
     h('div', { class: `bar ${p == null && running ? 'indet' : ''}` }, h('i', { style: { width: `${Math.round((p ?? (j.state === 'ready' ? 1 : 0)) * 100)}%` } })),
-    j.stage === 'muat' && j.phase ? h('div', { class: 'job-nums' },
-      num(p != null ? `${(p * 100).toFixed(p < 0.1 ? 1 : 0)}%` : '…', 'Langkah ini'),
-      j.phase.bytes && j.phase.total ? num(`${bytes(j.phase.done)} / ${bytes(j.phase.total)}`, 'Diproses') : null,
-      running && j.speed ? num(`${bytes(j.speed)}/dtk`, 'Kecepatan') : null,
-      running && j.eta ? num(eta(j.eta), 'Sisa waktu') : null) : null,
-    phaseBox(j),
     j.stage === 'unduh' || j.stage === 'salin' || j.stage === 'mesin' ? h('div', { class: 'job-nums' },
       num(p != null ? `${(p * 100).toFixed(1)}%` : '—', 'Selesai'),
       num(j.stage === 'mesin' && j.kind !== 'engine' ? `${bytes(j.engineDone || 0)} / ${bytes(j.engineTotal || 0)}` : `${bytes(j.done)} / ${bytes(j.total)}`, j.stage === 'salin' ? 'Tersalin' : 'Terunduh'),
@@ -622,10 +616,17 @@ function editModel(m) {
   const gpu = h('input', { class: 'inp', type: 'number', min: 0, value: m.gpuLayers ?? '', placeholder: 'Otomatis' });
   const via = h('select', { class: 'inp' }, [['llama.cpp', 'llama.cpp (bawaan NeVa)'], ['ollama', 'Ollama']].map(([v, l]) => h('option', { value: v, selected: m.via === v }, l)));
   const extra = h('input', { class: 'inp mono', value: m.extraArgs || '', placeholder: 'mis. --n-cpu-moe 20 -fa on' });
+  let mmNew; // undefined = tidak diubah, teks = berkas baru, null = dilepas
+  const mmLabel = h('span', { class: 'mono grow' }, m.mmprojName || 'Tidak ada');
+  const mmField = m.source === 'local' ? h('div', { class: 'field' }, h('label', {}, 'Proyektor gambar (mmproj)'),
+    h('div', { class: 'inline' }, mmLabel,
+      h('button', { class: 'btn sm', type: 'button', onclick: () => pickPath('', (p) => { mmNew = p; mmLabel.textContent = p.split(/[\\/]/).pop(); }, { title: 'Pilih berkas mmproj (.gguf)', lead: 'Pilih berkas mmproj-….gguf (proyektor gambar) untuk model ini.' }) }, icon('folder'), 'Pilih…'),
+      h('button', { class: 'btn sm', type: 'button', onclick: () => { mmNew = null; mmLabel.textContent = 'Tidak ada'; } }, 'Lepas')),
+    h('span', { class: 'hl' }, 'Model vision butuh berkas mmproj-….gguf (satu paket dengan model) supaya bisa melihat gambar. Berlaku di llama.cpp; Ollama belum bisa memakainya.')) : null;
   const md = modal(h('div', {}, h('h2', {}, `Atur ${m.name}`), h('p', { class: 'lead' }, 'Perubahan konteks/GPU berlaku saat model dimuat ulang.'),
     h('div', { class: 'field' }, h('label', {}, 'Nama'), name), h('div', { class: 'field' }, h('label', {}, 'Jalankan dengan'), via, h('span', { class: 'hl' }, 'Ollama menyalin model ke penyimpanannya saat pertama dimuat; sesudah itu berkas .gguf asli boleh dihapus.')), h('div', { class: 'field' }, h('label', {}, 'Ukuran konteks (token)'), ctx),
     h('div', { class: 'field' }, h('label', {}, 'Layer di GPU'), gpu, h('span', { class: 'hl' }, 'Kosong = otomatis. Model MoE besar di GPU 4 GB: coba argumen --n-cpu-moe.')),
-    h('div', { class: 'field' }, h('label', {}, 'Argumen llama-server tambahan'), extra),
-    h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: () => md.close() }, 'Batal'), h('button', { class: 'btn pri', onclick: async () => { await patch(`/api/models/${m.id}`, { via: via.value, name: name.value.trim() || m.name, ctx: Number(ctx.value) || m.ctx, gpuLayers: gpu.value === '' ? null : Number(gpu.value), extraArgs: extra.value.trim() }); md.close(); await refresh(); } }, 'Simpan'))));
+    h('div', { class: 'field' }, h('label', {}, 'Argumen llama-server tambahan'), extra), mmField,
+    h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: () => md.close() }, 'Batal'), h('button', { class: 'btn pri', onclick: async () => { await patch(`/api/models/${m.id}`, { via: via.value, name: name.value.trim() || m.name, ctx: Number(ctx.value) || m.ctx, gpuLayers: gpu.value === '' ? null : Number(gpu.value), extraArgs: extra.value.trim(), ...(mmNew !== undefined ? { mmproj: mmNew } : {}) }); md.close(); await refresh(); } }, 'Simpan'))));
 }
 

@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
@@ -16,17 +16,15 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use regex::Regex;
 use serde_json::{json, Value};
-use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command};
 
 use crate::config::atomic_write;
-use crate::engine::{self, Phase, Target};
+use crate::engine::{self, Target};
 use crate::error::ApiError;
 use crate::home::s;
 use crate::models;
 use crate::registry;
 use crate::server::AppState;
-use crate::tidy::{Pre, PreProg};
 
 type Res = Result<Json<Value>, ApiError>;
 
@@ -255,88 +253,6 @@ fn confine(cmd: &mut Command, app: &AppState, url: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Pembersih saat `create` tidak selesai (dibatalkan/gagal): berhenti menghash/menyalin dan membuang sisa.
-struct CancelGuard {
-    pr: Arc<PreProg>,
-    data: PathBuf,
-    mf: PathBuf,
-    done: bool,
-}
-
-impl Drop for CancelGuard {
-    fn drop(&mut self) {
-        if self.done {
-            return;
-        }
-        self.pr.cancel.store(true, Ordering::Relaxed);
-        let _ = fs::remove_file(&self.mf);
-        let hex = self.pr.hex.lock().unwrap().clone();
-        crate::tidy::drop_blob_if_unreferenced(&self.data, &hex);
-    }
-}
-
-/// Teruskan keluaran proses (stdout/stderr) potongan demi potongan; progres Ollama memakai `\r` tanpa `\n`.
-fn feed<R: AsyncRead + Unpin + Send + 'static>(mut r: R, tx: tokio::sync::mpsc::UnboundedSender<String>) {
-    tokio::spawn(async move {
-        let mut buf = [0u8; 4096];
-        loop {
-            match r.read(&mut buf).await {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    if tx.send(String::from_utf8_lossy(&buf[..n]).into_owned()).is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    });
-}
-
-/// Buang kode warna/kursor ANSI lalu pecah jadi segmen (pemisah `\r` dan `\n`) yang tidak kosong.
-fn progress_segments(chunk: &str) -> Vec<String> {
-    static ANSI: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    let re = ANSI.get_or_init(|| Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").unwrap());
-    let clean = re.replace_all(chunk, "");
-    clean.split(['\r', '\n']).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
-}
-
-/// Baris keluaran `ollama create` → tahap yang sedang berjalan (persen hanya bila Ollama menyebutnya).
-pub fn parse_create_line(line: &str) -> Option<Phase> {
-    static PCT: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    let re = PCT.get_or_init(|| Regex::new(r"(\d{1,3})\s*%").unwrap());
-    let l = line.to_lowercase();
-    let pct = re.captures(&l).and_then(|c| c[1].parse::<u64>().ok());
-    let with = |p: Phase| Some(match pct {
-        Some(n) => p.pct(n),
-        None => p,
-    });
-    if l.contains("gathering model components") {
-        return Some(Phase::new("daftar", "Mengumpulkan komponen model"));
-    }
-    if l.contains("copying file") {
-        return with(Phase::new("daftar", "Ollama membaca & memverifikasi berkas"));
-    }
-    if l.contains("parsing gguf") {
-        return Some(Phase::new("daftar", "Membaca struktur GGUF"));
-    }
-    if l.contains("using existing layer") {
-        return Some(Phase::new("daftar", "Memakai lapisan yang sudah ada"));
-    }
-    if l.contains("creating new layer") || l.contains("creating") && l.contains("layer") {
-        return Some(Phase::new("daftar", "Membuat lapisan baru"));
-    }
-    if l.contains("quantizing") {
-        return with(Phase::new("daftar", "Kuantisasi model"));
-    }
-    if l.contains("writing manifest") {
-        return Some(Phase::new("daftar", "Menulis manifest model"));
-    }
-    if l.trim() == "success" {
-        return Some(Phase::new("daftar", "Terdaftar di Ollama").pct(100));
-    }
-    None
-}
-
 /// Nama model Ollama yang aman dari nama dasar (dipakai untuk varian `neva-ctx<N>-<nama>`).
 pub fn safe_name(base: &str) -> String {
     let safe: String = base.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '-' }).collect();
@@ -517,9 +433,8 @@ impl Ollama {
         Ok(derived)
     }
 
-    /// Daftarkan berkas GGUF ke Ollama (`ollama create`), melaporkan tahap NYATA lewat `on_phase`:
-    /// hash isi berkas (byte) → tautkan/salin ke folder blob (byte) → `ollama create` (keluarannya dibaca).
-    async fn create(&self, app: &AppState, name: &str, gguf: &str, on_stage: &(dyn Fn(&str) + Sync), on_phase: &(dyn Fn(Phase) + Sync)) -> Result<(), String> {
+    /// Daftarkan berkas GGUF ke Ollama (`ollama create`).
+    async fn create(&self, app: &AppState, name: &str, gguf: &str, on_stage: &(dyn Fn(&str) + Sync)) -> Result<(), String> {
         let eng = app.store.dir("engine");
         let bin = find_managed(eng.as_deref()).map(|f| f.bin).ok_or("Ollama NeVa belum terpasang. Pasang dari Pengaturan → Mesin & model.")?;
         let cur_url = url_of(&app.store.load_settings());
@@ -528,105 +443,34 @@ impl Ollama {
         fs::write(&mf, format!("FROM {gguf}\n")).map_err(|e| e.to_string())?;
         // `ollama create` menyalin seluruh GGUF ke folder blob → model tersimpan dua kali. Taruh dulu hard link di
         // folder blob (0 byte tambahan bila satu drive) supaya Ollama melihat blob sudah ada dan tidak menyalin.
-        // Beda drive → kita yang menyalin (dengan progres byte), bukan Ollama diam-diam.
         on_stage("Menautkan berkas ke Ollama tanpa menyalin (memeriksa isi berkas)…");
-        on_phase(Phase::new("periksa", "Memeriksa isi berkas (SHA-256)"));
         let data = data_dir(app)?;
         let src = PathBuf::from(gguf);
-        let pr = Arc::new(PreProg::default());
-        let pr2 = pr.clone();
-        // Dibatalkan (future ini dibuang): hentikan hash/salin, buang berkas sementara + blob yatim, hapus Modelfile.
-        let guard = CancelGuard { pr: pr.clone(), data: data.clone(), mf: mf.clone(), done: false };
-        let data_for_job = data.clone();
-        let mut job = tokio::task::spawn_blocking(move || crate::tidy::prelink_with(&data_for_job, &src, &pr2));
-        let pre = loop {
-            tokio::select! {
-                r = &mut job => break r,
-                _ = tokio::time::sleep(Duration::from_millis(250)) => {
-                    let (done, total) = (pr.done.load(Ordering::Relaxed), pr.total.load(Ordering::Relaxed));
-                    on_phase(match pr.step.load(Ordering::Relaxed) {
-                        0 => Phase::new("periksa", "Memeriksa isi berkas (SHA-256)").bytes(done, total),
-                        1 => Phase::new("tautan", "Menautkan berkas ke folder Ollama"),
-                        _ => Phase::new("tautan", "Menyalin berkas ke penyimpanan Ollama (beda drive)").bytes(done, total),
-                    });
-                }
-            }
-        };
-        match pre {
-            Ok(Ok(Pre::Copied)) => {
-                on_stage("Berkas ada di drive lain: disalin ke penyimpanan Ollama (butuh ruang sebesar model).");
-                on_phase(Phase::new("tautan", "Berkas tersalin ke penyimpanan Ollama").pct(100));
-            }
-            Ok(Ok(Pre::Linked)) => on_phase(Phase::new("tautan", "Berkas tertaut tanpa menyalin").pct(100)),
-            Ok(Ok(Pre::Exists)) => on_phase(Phase::new("tautan", "Isi berkas sudah ada di Ollama").pct(100)),
-            Ok(Err(e)) => on_stage(&format!("Tautan/salinan dilewati ({e}); Ollama akan menyalin berkas…")),
+        match tokio::task::spawn_blocking(move || crate::tidy::prelink(&data, &src)).await {
+            Ok(Ok(true)) => {}
+            Ok(Ok(false)) => on_stage("Berkas ada di drive lain: Ollama akan menyalinnya (butuh ruang sebesar model)…"),
+            Ok(Err(e)) => on_stage(&format!("Tautan dilewati ({e}); Ollama akan menyalin berkas…")),
             Err(_) => {}
         }
         on_stage("Mendaftarkan ke Ollama (ollama create)…");
-        let mut cur = Phase::new("daftar", "Mendaftarkan ke Ollama (ollama create)");
-        on_phase(cur.clone());
         let mut cmd = Command::new(&bin);
         confine(&mut cmd, app, &cur_url)?;
-        cmd.args(["create", name, "-f"]).arg(&mf).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        cmd.args(["create", name, "-f"]).arg(&mf).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000);
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                let _ = fs::remove_file(&mf);
-                return Err(e.to_string());
-            }
-        };
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-        if let Some(o) = child.stdout.take() {
-            feed(o, tx.clone());
-        }
-        if let Some(e) = child.stderr.take() {
-            feed(e, tx.clone());
-        }
-        drop(tx);
-        let mut lines: Vec<String> = Vec::new();
-        let status = loop {
-            tokio::select! {
-                m = rx.recv() => match m {
-                    Some(chunk) => {
-                        for seg in progress_segments(&chunk) {
-                            if let Some(p) = parse_create_line(&seg) {
-                                cur = p;
-                                on_phase(cur.clone());
-                            }
-                            lines.push(seg);
-                            if lines.len() > 12 {
-                                lines.remove(0);
-                            }
-                        }
-                    }
-                    None => break child.wait().await,
-                },
-                // Denyut: tahap yang diam lama (mis. menulis manifest) tetap terlihat hidup + waktu berjalan.
-                _ = tokio::time::sleep(Duration::from_secs(1)) => on_phase(cur.clone()),
-            }
-        };
+        let out = cmd.output().await.map_err(|e| e.to_string());
         let _ = fs::remove_file(&mf);
-        let status = status.map_err(|e| e.to_string())?;
-        if !status.success() {
-            let msg = lines.iter().rev().find(|l| l.to_lowercase().contains("error")).cloned().unwrap_or_else(|| lines.iter().rev().take(3).rev().cloned().collect::<Vec<_>>().join(" | "));
-            let tail: String = msg.chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
+        let out = out?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            let tail: String = err.chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
             return Err(format!("ollama create gagal: {tail}"));
         }
-        on_phase(Phase::new("daftar", "Terdaftar di Ollama").pct(100));
-        let mut guard = guard;
-        guard.done = true;
         Ok(())
     }
 
     /// Pastikan model siap dipakai lewat Ollama → alamat dasar API (setara cabang Ollama di `prepare` Node).
     pub async fn prepare(&self, app: &AppState, model: &Value, on_stage: &(dyn Fn(&str) + Sync)) -> Result<Target, String> {
-        self.prepare_with(app, model, on_stage, &|_| {}).await
-    }
-
-    /// Sama seperti `prepare`, tapi melaporkan tahap + persen NYATA lewat `on_phase`.
-    pub async fn prepare_with(&self, app: &AppState, model: &Value, on_stage: &(dyn Fn(&str) + Sync), on_phase: &(dyn Fn(Phase) + Sync)) -> Result<Target, String> {
         self.ensure_idle_watch(app);
         let settings = app.store.load_settings();
         let url = url_of(&settings);
@@ -635,7 +479,6 @@ impl Ollama {
         let name = if source == "ollama" { model["apiName"].as_str().unwrap_or("").to_string() } else { format!("neva-{id}") };
         // Jalankan `ollama serve` otomatis bila belum hidup (sebelumnya langsung gagal "tidak berjalan").
         on_stage("Menjalankan Ollama…");
-        on_phase(Phase::new("ollama", "Menjalankan Ollama"));
         self.start(app).await?;
         let tags = self.tags(&settings).await.map_err(|_| format!("Ollama tidak berjalan di {url}"))?;
         let have = tags.iter().any(|t| {
@@ -667,7 +510,7 @@ impl Ollama {
                 return Err(format!("{lead} Kalau dipindah atau hardisk terlepas, buka Model → “Cari berkas…” untuk menunjuk lokasi barunya; NeVa akan mendaftarkannya ke Ollama lagi."));
             }
             let first = paths.first().ok_or("Model ini tidak punya berkas.")?;
-            self.create(app, &name, first, on_stage, on_phase).await?;
+            self.create(app, &name, first, on_stage).await?;
             // Terdaftar ulang dari berkas yang ada: catatan "sudah di Ollama" dipulihkan (tadi dicabut karena basi).
             if let Some(mdir) = app.store.dir("models") {
                 let _ = registry::update(&mdir, &id, &json!({ "inOllama": true, "ollamaOnly": false }));
@@ -685,7 +528,6 @@ impl Ollama {
         let mut api_name = name.clone();
         if want_ctx > 0 {
             on_stage(&format!("Menyetel konteks {want_ctx} token…"));
-            on_phase(Phase::new("konteks", format!("Menyetel konteks {want_ctx} token")));
             match self.with_ctx(&url, &tags, &name, want_ctx).await {
                 Ok(n) => api_name = n,
                 Err(e) => on_stage(&format!("Konteks tidak bisa disetel otomatis ({e}); memakai bawaan Ollama.")),
@@ -795,21 +637,6 @@ pub fn routes() -> Router<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn baca_keluaran_ollama_create() {
-        let p = parse_create_line("copying file sha256:abcdef 42%").unwrap();
-        assert_eq!((p.done, p.total), (42, 100));
-        assert!(parse_create_line("writing manifest").unwrap().label.contains("manifest"));
-        assert_eq!(parse_create_line("success").unwrap().done, 100);
-        assert!(parse_create_line("sesuatu yang lain").is_none());
-    }
-
-    #[test]
-    fn pecah_potongan_progres_dan_buang_ansi() {
-        let segs = progress_segments("\x1b[?25l\x1b[2K\x1b[1Gcopying file sha256:ab 7%\r\x1b[2Kcopying file sha256:ab 8%\nsuccess\n");
-        assert_eq!(segs, vec!["copying file sha256:ab 7%", "copying file sha256:ab 8%", "success"]);
-    }
 
     fn a(name: &str) -> Value {
         json!({ "name": name, "browser_download_url": format!("http://x/{name}"), "size": 1 })
