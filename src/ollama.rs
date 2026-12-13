@@ -257,7 +257,7 @@ fn confine(cmd: &mut Command, app: &AppState, url: &str) -> Result<(), String> {
 
 /// Pembersih saat `create` tidak selesai (dibatalkan/gagal): berhenti menghash/menyalin dan membuang sisa.
 struct CancelGuard {
-    pr: Arc<PreProg>,
+    prs: Vec<Arc<PreProg>>,
     data: PathBuf,
     mf: PathBuf,
     done: bool,
@@ -268,10 +268,12 @@ impl Drop for CancelGuard {
         if self.done {
             return;
         }
-        self.pr.cancel.store(true, Ordering::Relaxed);
         let _ = fs::remove_file(&self.mf);
-        let hex = self.pr.hex.lock().unwrap().clone();
-        crate::tidy::drop_blob_if_unreferenced(&self.data, &hex);
+        for pr in &self.prs {
+            pr.cancel.store(true, Ordering::Relaxed);
+            let hex = pr.hex.lock().unwrap().clone();
+            crate::tidy::drop_blob_if_unreferenced(&self.data, &hex);
+        }
     }
 }
 
@@ -519,64 +521,101 @@ impl Ollama {
 
     /// Daftarkan berkas GGUF ke Ollama (`ollama create`), melaporkan tahap NYATA lewat `on_phase`:
     /// hash isi berkas (byte) → tautkan/salin ke folder blob (byte) → `ollama create` (keluarannya dibaca).
-    async fn create(&self, app: &AppState, name: &str, gguf: &str, on_stage: &(dyn Fn(&str) + Sync), on_phase: &(dyn Fn(Phase) + Sync)) -> Result<(), String> {
+    /// `mmproj`: proyektor gambar model vision (mis. Inkling) — didaftarkan BERSAMA modelnya (dua baris `FROM`).
+    /// Bila Ollama menolak kombinasi itu, model tetap didaftarkan tanpa proyektor (teks saja) dan pengguna diberi tahu.
+    async fn create(&self, app: &AppState, name: &str, gguf: &str, mmproj: Option<&str>, on_stage: &(dyn Fn(&str) + Sync), on_phase: &(dyn Fn(Phase) + Sync)) -> Result<(), String> {
         let eng = app.store.dir("engine");
         let bin = find_managed(eng.as_deref()).map(|f| f.bin).ok_or("Ollama NeVa belum terpasang. Pasang dari Pengaturan → Mesin & model.")?;
         let cur_url = url_of(&app.store.load_settings());
         let mdir = app.store.dir("models").ok_or("Pilih lokasi penyimpanan dulu.")?;
         let mf = mdir.join(format!(".Modelfile-{name}"));
-        fs::write(&mf, format!("FROM {gguf}\n")).map_err(|e| e.to_string())?;
+        let data = data_dir(app)?;
+        let mut guard = CancelGuard { prs: Vec::new(), data: data.clone(), mf: mf.clone(), done: false };
         // `ollama create` menyalin seluruh GGUF ke folder blob → model tersimpan dua kali. Taruh dulu hard link di
         // folder blob (0 byte tambahan bila satu drive) supaya Ollama melihat blob sudah ada dan tidak menyalin.
         // Beda drive → kita yang menyalin (dengan progres byte), bukan Ollama diam-diam.
-        on_stage("Menautkan berkas ke Ollama tanpa menyalin (memeriksa isi berkas)…");
-        on_phase(Phase::new("periksa", "Memeriksa isi berkas (SHA-256)"));
-        let data = data_dir(app)?;
-        let src = PathBuf::from(gguf);
-        let pr = Arc::new(PreProg::default());
-        let pr2 = pr.clone();
-        // Dibatalkan (future ini dibuang): hentikan hash/salin, buang berkas sementara + blob yatim, hapus Modelfile.
-        let guard = CancelGuard { pr: pr.clone(), data: data.clone(), mf: mf.clone(), done: false };
-        let data_for_job = data.clone();
-        let mut job = tokio::task::spawn_blocking(move || crate::tidy::prelink_with(&data_for_job, &src, &pr2));
-        let pre = loop {
-            tokio::select! {
-                r = &mut job => break r,
-                _ = tokio::time::sleep(Duration::from_millis(250)) => {
-                    let (done, total) = (pr.done.load(Ordering::Relaxed), pr.total.load(Ordering::Relaxed));
-                    on_phase(match pr.step.load(Ordering::Relaxed) {
-                        0 => Phase::new("periksa", "Memeriksa isi berkas (SHA-256)").bytes(done, total),
-                        1 => Phase::new("tautan", "Menautkan berkas ke folder Ollama"),
-                        _ => Phase::new("tautan", "Menyalin berkas ke penyimpanan Ollama (beda drive)").bytes(done, total),
-                    });
-                }
-            }
-        };
-        match pre {
-            Ok(Ok(Pre::Copied)) => {
-                on_stage("Berkas ada di drive lain: disalin ke penyimpanan Ollama (butuh ruang sebesar model).");
-                on_phase(Phase::new("tautan", "Berkas tersalin ke penyimpanan Ollama").pct(100));
-            }
-            Ok(Ok(Pre::Linked)) => on_phase(Phase::new("tautan", "Berkas tertaut tanpa menyalin").pct(100)),
-            Ok(Ok(Pre::Exists)) => on_phase(Phase::new("tautan", "Isi berkas sudah ada di Ollama").pct(100)),
-            Ok(Err(e)) => on_stage(&format!("Tautan/salinan dilewati ({e}); Ollama akan menyalin berkas…")),
-            Err(_) => {}
+        let mut todo: Vec<(&str, &str)> = vec![("model", gguf)];
+        if let Some(mm) = mmproj {
+            todo.push(("mmproj", mm));
         }
-        on_stage("Mendaftarkan ke Ollama (ollama create)…");
+        for (what, file) in &todo {
+            let tag = if todo.len() > 1 { format!(" · {what}") } else { String::new() };
+            on_stage(&format!("Menautkan {what} ke Ollama tanpa menyalin (memeriksa isi berkas)…"));
+            on_phase(Phase::new("periksa", format!("Memeriksa isi berkas (SHA-256){tag}")));
+            let pr = Arc::new(PreProg::default());
+            guard.prs.push(pr.clone());
+            let (pr2, data2, src) = (pr.clone(), data.clone(), PathBuf::from(file));
+            let mut job = tokio::task::spawn_blocking(move || crate::tidy::prelink_with(&data2, &src, &pr2));
+            let pre = loop {
+                tokio::select! {
+                    r = &mut job => break r,
+                    _ = tokio::time::sleep(Duration::from_millis(250)) => {
+                        let (done, total) = (pr.done.load(Ordering::Relaxed), pr.total.load(Ordering::Relaxed));
+                        on_phase(match pr.step.load(Ordering::Relaxed) {
+                            0 => Phase::new("periksa", format!("Memeriksa isi berkas (SHA-256){tag}")).bytes(done, total),
+                            1 => Phase::new("tautan", format!("Menautkan berkas ke folder Ollama{tag}")),
+                            _ => Phase::new("tautan", format!("Menyalin berkas ke penyimpanan Ollama (beda drive){tag}")).bytes(done, total),
+                        });
+                    }
+                }
+            };
+            match pre {
+                Ok(Ok(Pre::Copied)) => {
+                    on_stage("Berkas ada di drive lain: disalin ke penyimpanan Ollama (butuh ruang sebesar model).");
+                    on_phase(Phase::new("tautan", format!("Berkas tersalin ke penyimpanan Ollama{tag}")).pct(100));
+                }
+                Ok(Ok(Pre::Linked)) => on_phase(Phase::new("tautan", format!("Berkas tertaut tanpa menyalin{tag}")).pct(100)),
+                Ok(Ok(Pre::Exists)) => on_phase(Phase::new("tautan", format!("Isi berkas sudah ada di Ollama{tag}")).pct(100)),
+                Ok(Err(e)) => on_stage(&format!("Tautan/salinan dilewati ({e}); Ollama akan menyalin berkas…")),
+                Err(_) => {}
+            }
+        }
+        let with_proj = format!("FROM {gguf}\n{}", mmproj.map(|m| format!("FROM {m}\n")).unwrap_or_default());
+        fs::write(&mf, &with_proj).map_err(|e| e.to_string())?;
+        on_stage(if mmproj.is_some() { "Mendaftarkan model + proyektor gambar ke Ollama (ollama create)…" } else { "Mendaftarkan ke Ollama (ollama create)…" });
+        let first = self.run_create(app, &bin, &cur_url, name, &mf, on_stage, on_phase).await;
+        let res = match (first, mmproj) {
+            (Err(e), Some(_)) => {
+                // Ollama versi ini tidak menerima mmproj terpisah → daftarkan modelnya saja supaya tetap bisa dipakai.
+                on_stage(&format!("Ollama menolak berkas mmproj ({e}). Model didaftarkan tanpa proyektor gambar — chat gambar hanya lewat llama.cpp."));
+                fs::write(&mf, format!("FROM {gguf}\n")).map_err(|e| e.to_string())?;
+                let r = self.run_create(app, &bin, &cur_url, name, &mf, on_stage, on_phase).await;
+                if r.is_ok() {
+                    // blob mmproj tidak dipakai manifest mana pun → buang (hard link: 0 byte; salinan: ruang kembali)
+                    if let Some(pr) = guard.prs.get(1) {
+                        let hex = pr.hex.lock().unwrap().clone();
+                        crate::tidy::drop_blob_if_unreferenced(&data, &hex);
+                    }
+                }
+                r
+            }
+            (r, _) => r,
+        };
+        let _ = fs::remove_file(&mf);
+        res?;
+        // Pastikan proyektornya benar-benar terpasang (Ollama melaporkannya di /api/show → projector_info).
+        if mmproj.is_some() {
+            match self.has_projector(&cur_url, name).await {
+                Some(true) => on_stage("Proyektor gambar terdaftar di Ollama — model ini bisa melihat gambar."),
+                Some(false) => on_stage("Model terdaftar, tapi Ollama tidak mengenali mmproj sebagai proyektor — chat gambar hanya lewat llama.cpp."),
+                None => {}
+            }
+        }
+        on_phase(Phase::new("daftar", "Terdaftar di Ollama").pct(100));
+        guard.done = true;
+        Ok(())
+    }
+
+    /// Satu kali `ollama create`, keluarannya dibaca jadi tahap + persen. Dimatikan bila future-nya dibuang (dibatalkan).
+    async fn run_create(&self, app: &AppState, bin: &Path, cur_url: &str, name: &str, mf: &Path, _on_stage: &(dyn Fn(&str) + Sync), on_phase: &(dyn Fn(Phase) + Sync)) -> Result<(), String> {
         let mut cur = Phase::new("daftar", "Mendaftarkan ke Ollama (ollama create)");
         on_phase(cur.clone());
-        let mut cmd = Command::new(&bin);
-        confine(&mut cmd, app, &cur_url)?;
-        cmd.args(["create", name, "-f"]).arg(&mf).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        let mut cmd = Command::new(bin);
+        confine(&mut cmd, app, cur_url)?;
+        cmd.args(["create", name, "-f"]).arg(mf).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000);
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                let _ = fs::remove_file(&mf);
-                return Err(e.to_string());
-            }
-        };
+        let mut child = cmd.spawn().map_err(|e| e.to_string())?;
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
         if let Some(o) = child.stdout.take() {
             feed(o, tx.clone());
@@ -607,17 +646,25 @@ impl Ollama {
                 _ = tokio::time::sleep(Duration::from_secs(1)) => on_phase(cur.clone()),
             }
         };
-        let _ = fs::remove_file(&mf);
         let status = status.map_err(|e| e.to_string())?;
         if !status.success() {
             let msg = lines.iter().rev().find(|l| l.to_lowercase().contains("error")).cloned().unwrap_or_else(|| lines.iter().rev().take(3).rev().cloned().collect::<Vec<_>>().join(" | "));
             let tail: String = msg.chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
             return Err(format!("ollama create gagal: {tail}"));
         }
-        on_phase(Phase::new("daftar", "Terdaftar di Ollama").pct(100));
-        let mut guard = guard;
-        guard.done = true;
         Ok(())
+    }
+
+    /// Apakah model Ollama ini punya proyektor gambar? `None` bila Ollama tidak bisa ditanya.
+    async fn has_projector(&self, url: &str, name: &str) -> Option<bool> {
+        let r = reqwest::Client::new().post(format!("{url}/api/show")).timeout(Duration::from_secs(15)).json(&json!({ "model": name })).send().await.ok()?;
+        if !r.status().is_success() {
+            return None;
+        }
+        let v: Value = r.json().await.ok()?;
+        let has_info = v["projector_info"].as_object().map(|o| !o.is_empty()).unwrap_or(false);
+        let cap = v["capabilities"].as_array().map(|a| a.iter().any(|c| c.as_str() == Some("vision"))).unwrap_or(false);
+        Some(has_info || cap)
     }
 
     /// Pastikan model siap dipakai lewat Ollama → alamat dasar API (setara cabang Ollama di `prepare` Node).
@@ -667,7 +714,12 @@ impl Ollama {
                 return Err(format!("{lead} Kalau dipindah atau hardisk terlepas, buka Model → “Cari berkas…” untuk menunjuk lokasi barunya; NeVa akan mendaftarkannya ke Ollama lagi."));
             }
             let first = paths.first().ok_or("Model ini tidak punya berkas.")?;
-            self.create(app, &name, first, on_stage, on_phase).await?;
+            // Model vision (mis. Inkling): proyektor gambarnya ikut didaftarkan bersama modelnya.
+            let mm = model["mmprojPath"].as_str().filter(|p| !p.is_empty());
+            if let Some(m) = mm.filter(|m| !Path::new(m).exists()) {
+                return Err(format!("Berkas mmproj tidak ditemukan: {m}. Pindahkan kembali, atau lepas mmproj dari model ini (Model → Atur)."));
+            }
+            self.create(app, &name, first, mm, on_stage, on_phase).await?;
             // Terdaftar ulang dari berkas yang ada: catatan "sudah di Ollama" dipulihkan (tadi dicabut karena basi).
             if let Some(mdir) = app.store.dir("models") {
                 let _ = registry::update(&mdir, &id, &json!({ "inOllama": true, "ollamaOnly": false }));

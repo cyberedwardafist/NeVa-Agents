@@ -1,10 +1,21 @@
 # Changelog
 
-## 2.4.6 (gabungan dengan 2.6.0)
-- Gabungan: **v2.6.0 (mode dua laptop lewat LAN)** + **v2.4.6-comfyui (ComfyUI dipasang dari dalam NeVa)**.
+## 2.4.7 (gabungan dengan 2.6.0)
+- Gabungan: **v2.6.0 (mode dua laptop lewat LAN)** + **v2.4.6-comfyui (ComfyUI dipasang dari dalam NeVa)** + **dukungan mmproj untuk model vision (Inkling)**.
+- Baru: **model vision (mis. Inkling) = GGUF utama + proyektor gambar `mmproj-….gguf`.**
+  - "Dari file GGUF": NeVa mencari `mmproj*.gguf` di folder yang sama, mencocokkan namanya dengan model (F16 diutamakan, lalu BF16, Q8_0, F32), dan menawarkannya dengan satu centang. Tidak ada di folder itu? Ada tombol "Pilih berkas mmproj…". Memilih mmproj sebagai model utama ditolak dengan pesan yang jelas.
+  - Jalur Ollama: mmproj ikut di-hash, ditautkan/disalin, lalu didaftarkan BERSAMA modelnya (dua baris `FROM` di Modelfile), lalu diverifikasi lewat `/api/show`. Bila Ollama versi itu menolak mmproj terpisah, model tetap didaftarkan tanpa gambar dan kamu diberi tahu — tidak gagal total. Hasil unduhan tautan (centang "Unduh juga proyektor gambar") juga ikut didaftarkan sebelum file sementaranya dihapus.
+  - Jalur llama.cpp: mmproj dipasang sebagai `--mmproj` (sudah ada), kini juga untuk berkas lokal; mode "pakai di tempat" tidak menyalin berkasnya.
+  - Batalkan juga membersihkan blob mmproj.
 - Baru: **ComfyUI dipasang dari dalam NeVa** (Model → Gambar & video). Kode, Python, PyTorch, dan modelnya ada di folder “Mesin & alat/comfyui”; menyala otomatis saat diminta membuat gambar, `--lowvram` untuk GPU ≤ 6 GB.
 - Baru: daftar **model gambar** terpisah dari model chat: unduh dari tautan `.safetensors`, atau pindahkan/salin dari berkas. Ukuran gambar bawaan bisa dipilih (mis. 512).
 - Berubah: di mode dua laptop, laptop 2 ikut menyalakan ComfyUI bawaan NeVa sendiri sebelum membuat gambar/video, dan dianggap siap membuat gambar bila ComfyUI-nya sudah terpasang (tidak harus sedang menyala).
+- Perbaikan: di Pengaturan → Perangkat (LAN), **kode sambungan yang sudah diketik tidak lagi hilang** saat mengubah sakelar (Perintah / Gambar & video / Suara). Isi kotak kini disimpan dan hanya dikosongkan setelah berhasil tersambung.
+- Baru: **layar mode pembantu di laptop 2**: lingkaran status (kuning = menunggu laptop utama, hijau = terhubung & siap, biru berputar = sedang mengerjakan tugas, merah = gagal menyala), siapa yang terhubung dan kapan terakhir terdengar, jumlah tugas selesai/gagal, tugas yang sedang berjalan, serta daftar kesiapan (perintah, ComfyUI, suara) lengkap dengan alasan bila belum siap. Diperbarui otomatis tiap 3 detik.
+- Baru: **laptop utama di Mode 2** kini menampilkan kartu hijau “tersambung & siap bekerja” (alamat, waktu respons) dan daftar apa yang benar-benar dikerjakan laptop 2 atau jatuh kembali ke laptop ini.
+- Baru: laptop utama mengecek laptop 2 tiap ±8 detik di latar belakang, jadi laptop 2 tahu ia sedang terhubung dan perpindahan Mode 1/2 terdeteksi tanpa menunggu ada tugas.
+- Baru: selama mode pembantu menyala di Windows, NeVa mencegah laptop tidur sendiri (`SetThreadExecutionState`). Menutup penutup laptop tetap perlu diatur di Windows: “Saat saya menutup penutup” → Tidak melakukan apa-apa.
+- Berubah: tampilan Perangkat (LAN) didesain ulang: status berwarna (Mode 1 / Mode 2 / tidak terdeteksi) dengan kemampuan laptop 2, tombol Lihat dan Tempel untuk kode, Enter untuk menyambung, tiap sakelar punya keterangan, langkah singkat di kedua kartu. Berkas baru: `web/css/lan.css`.
 - Berubah: `src/comfy.rs` + `web/js/imgmodels.js` (baru), `src/agent.rs`, `src/connectors.rs`, `src/lan.rs`, `src/server.rs`, `src/main.rs`, `src/f5.rs`, `src/fsbrowse.rs`, `web/js/models.js`, `web/css/genstage.css`.
 
 ## 2.6.0

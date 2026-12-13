@@ -224,6 +224,91 @@ fn put_file(root: &Path, rel: &str, data: &[u8]) -> Result<(), String> {
 
 // ================================================================ LAPTOP 2 (pembantu)
 
+/// Catatan kegiatan di laptop 2: siapa terakhir terhubung dan tugas apa yang sedang/sudah dikerjakan.
+#[derive(Default)]
+struct Activity {
+    since: Option<Instant>,
+    seen: Option<(Instant, IpAddr)>,
+    running: Vec<(u64, &'static str, Instant)>,
+    done: u64,
+    failed: u64,
+    last: Option<(&'static str, Instant, bool)>,
+    next_id: u64,
+}
+
+fn activity() -> &'static Mutex<Activity> {
+    static A: OnceLock<Mutex<Activity>> = OnceLock::new();
+    A.get_or_init(Default::default)
+}
+
+/// Menandai satu tugas dari laptop utama; selesai (berhasil atau gagal) saat dilepas.
+struct Job {
+    id: u64,
+    kind: &'static str,
+    ok: bool,
+}
+
+impl Job {
+    fn begin(kind: &'static str) -> Job {
+        let mut a = activity().lock().unwrap();
+        a.next_id += 1;
+        let id = a.next_id;
+        a.running.push((id, kind, Instant::now()));
+        Job { id, kind, ok: false }
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        let mut a = activity().lock().unwrap();
+        a.running.retain(|r| r.0 != self.id);
+        if self.ok { a.done += 1 } else { a.failed += 1 }
+        a.last = Some((self.kind, Instant::now(), self.ok));
+    }
+}
+
+/// Selama mode pembantu menyala, cegah Windows tidur sendiri (layar boleh mati/ditutup bila
+/// pengaturan daya "saat penutup ditutup" = tidak melakukan apa-apa).
+#[cfg(windows)]
+mod awake {
+    use std::sync::{mpsc, Mutex, OnceLock};
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetThreadExecutionState(flags: u32) -> u32;
+    }
+    const CONTINUOUS: u32 = 0x8000_0000;
+    const SYSTEM_REQUIRED: u32 = 0x0000_0001;
+
+    fn slot() -> &'static Mutex<Option<mpsc::Sender<()>>> {
+        static S: OnceLock<Mutex<Option<mpsc::Sender<()>>>> = OnceLock::new();
+        S.get_or_init(Default::default)
+    }
+
+    pub fn set(on: bool) {
+        let mut g = slot().lock().unwrap();
+        if on && g.is_none() {
+            let (tx, rx) = mpsc::channel::<()>();
+            // Status ini melekat pada thread-nya, jadi memakai thread khusus yang menunggu sampai dimatikan.
+            std::thread::spawn(move || {
+                unsafe { SetThreadExecutionState(CONTINUOUS | SYSTEM_REQUIRED) };
+                let _ = rx.recv();
+                unsafe { SetThreadExecutionState(CONTINUOUS) };
+            });
+            *g = Some(tx);
+        } else if !on {
+            if let Some(tx) = g.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod awake {
+    pub fn set(_on: bool) {}
+}
+
 struct Door {
     stop: oneshot::Sender<()>,
     udp: tokio::task::JoinHandle<()>,
@@ -240,6 +325,8 @@ fn stop_door() {
         d.udp.abort();
         let _ = d.stop.send(());
     }
+    awake::set(false);
+    *activity().lock().unwrap() = Activity::default();
 }
 
 fn port_of(s: &Value) -> u16 {
@@ -291,10 +378,31 @@ async fn start_door(st: &AppState, port: u16) -> Result<(), String> {
             .await;
     });
     *door().lock().unwrap() = Some(Door { stop: tx, udp, port });
+    activity().lock().unwrap().since = Some(Instant::now());
+    awake::set(true);
     Ok(())
 }
 
+/// Laptop utama mengecek laptop 2 tiap beberapa detik, supaya laptop 2 tahu ia sedang terhubung
+/// dan perpindahan Mode 1 ⇄ Mode 2 terdeteksi tanpa menunggu ada tugas.
+fn start_heartbeat(st: &AppState) {
+    static ONCE: OnceLock<()> = OnceLock::new();
+    if ONCE.set(()).is_err() {
+        return;
+    }
+    let st = st.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            if st.store.is_configured() {
+                let _ = helper(&st).await;
+            }
+        }
+    });
+}
+
 pub async fn autostart(st: &AppState) {
+    start_heartbeat(st);
     if st.store.is_configured() && share_key(st).is_some() {
         if let Err(e) = start_door(st, port_of(&st.store.load_settings())).await {
             eprintln!("Mode pembantu gagal dinyalakan: {e}");
@@ -327,6 +435,7 @@ async fn guard(State(st): State<AppState>, ConnectInfo(peer): ConnectInfo<Socket
     if !same(&sig, &sign_req(&key, &method, &path, &ts, &nonce, &body)) || !nonce_fresh(&nonce) {
         return deny();
     }
+    activity().lock().unwrap().seen = Some((Instant::now(), peer.ip()));
     let res = next.run(Request::from_parts(parts, Body::from(body))).await;
     let (mut parts, body) = res.into_parts();
     let Ok(body) = axum::body::to_bytes(body, MAX_BODY).await else { return deny() };
@@ -337,6 +446,11 @@ async fn guard(State(st): State<AppState>, ConnectInfo(peer): ConnectInfo<Socket
 }
 
 async fn h_ping(State(st): State<AppState>) -> Json<Value> {
+    Json(caps(&st).await)
+}
+
+/// Apa saja yang siap dikerjakan laptop ini sebagai pembantu.
+async fn caps(st: &AppState) -> Value {
     let s = st.store.load_settings();
     let c = &s["connectors"]["comfyui"];
     // ComfyUI bawaan NeVa (dipasang dari Model → Gambar & video) menyala sendiri saat diminta, jadi cukup terpasang.
@@ -345,12 +459,12 @@ async fn h_ping(State(st): State<AppState>) -> Json<Value> {
         let cl = reqwest::Client::builder().no_proxy().timeout(Duration::from_millis(500)).build().unwrap_or_default();
         cl.get(format!("{url}/system_stats")).send().await.is_ok()
     });
-    Json(json!({
+    json!({
         "neva": true,
         "comfy": comfy,
         "stt": voice::stt_kind(&st.store) != "browser",
         "tts": s["voice"]["tts"]["kind"].as_str().unwrap_or("browser") != "browser",
-    }))
+    })
 }
 
 fn work_dir(st: &AppState, ws: &str) -> Result<PathBuf, String> {
@@ -461,6 +575,7 @@ async fn run_shell(cwd: &Path, shell: &str, command: &str, timeout_s: u64) -> Re
 async fn h_exec(State(st): State<AppState>, Json(b): Json<Value>) -> Response {
     static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one = ONE.lock().await;
+    let mut job = Job::begin("perintah");
     let run = async {
         let files = work_dir(&st, b["ws"].as_str().unwrap_or(""))?.join("files");
         let rel = b["cwd"].as_str().unwrap_or("");
@@ -482,12 +597,13 @@ async fn h_exec(State(st): State<AppState>, Json(b): Json<Value>) -> Response {
         zip_make(&entries)
     };
     match run.await {
-        Ok(z) => z.into_response(),
+        Ok(z) => { job.ok = true; z.into_response() }
         Err(e) => fail(e),
     }
 }
 
 async fn h_media(State(st): State<AppState>, Json(a): Json<Value>) -> Response {
+    let mut job = Job::begin("gambar/video");
     let run = async {
         let tmp = st.store.root().ok_or("Laptop 2 belum memilih lokasi penyimpanan.")?.join("lan-work").join("media").join(config::new_token());
         let (_keep, mut abort) = tokio::sync::watch::channel(false);
@@ -504,23 +620,25 @@ async fn h_media(State(st): State<AppState>, Json(a): Json<Value>) -> Response {
         zip_make(&entries)
     };
     match run.await {
-        Ok(z) => z.into_response(),
+        Ok(z) => { job.ok = true; z.into_response() }
         Err(e) => fail(e),
     }
 }
 
 async fn h_stt(State(st): State<AppState>, Query(q): Query<HashMap<String, String>>, body: Bytes) -> Response {
     let get = |k: &str| q.get(k).map_or("", String::as_str);
+    let mut job = Job::begin("mendengar (STT)");
     match voice::transcribe(&st, body, get("mime"), get("wake") == "1", get("engine")).await {
-        Ok(v) => Json(v).into_response(),
+        Ok(v) => { job.ok = true; Json(v).into_response() }
         Err(e) => fail(e.msg),
     }
 }
 
 async fn h_tts(State(st): State<AppState>, Json(b): Json<Value>) -> Response {
     // Suara (voiceId) milik laptop 1 belum tentu ada di sini, jadi dipakai suara pilihan laptop 2.
+    let mut job = Job::begin("berbicara (TTS)");
     match voice::synthesize(&st, b["text"].as_str().unwrap_or(""), None, b["speed"].as_f64(), b["engine"].as_str()).await {
-        Ok(t) => Json(json!({ "mime": t.mime, "ms": t.ms, "sec": t.audio_sec, "hex": hex(&t.audio) })).into_response(),
+        Ok(t) => { job.ok = true; Json(json!({ "mime": t.mime, "ms": t.ms, "sec": t.audio_sec, "hex": hex(&t.audio) })).into_response() }
         Err(e) => fail(e.msg),
     }
 }
@@ -532,6 +650,7 @@ struct Helper {
     addr: SocketAddr,
     key: String,
     caps: Value,
+    ms: u64,
 }
 
 fn cache() -> &'static Mutex<Option<(String, Instant, Option<Helper>)>> {
@@ -563,9 +682,11 @@ async fn call(addr: SocketAddr, key: &str, method: reqwest::Method, path: &str, 
 }
 
 async fn ping(addr: SocketAddr, key: &str) -> Result<Helper, String> {
+    let t0 = Instant::now();
     let data = call(addr, key, reqwest::Method::GET, "/lan/ping", Vec::new(), Duration::from_millis(2500)).await?;
+    let ms = t0.elapsed().as_millis() as u64;
     let caps: Value = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
-    Ok(Helper { addr, key: key.to_string(), caps })
+    Ok(Helper { addr, key: key.to_string(), caps, ms })
 }
 
 /// IP laptop 2 berubah → cari lewat siaran UDP di LAN.
@@ -758,6 +879,29 @@ pub async fn remote_tts(st: &AppState, text: &str, speed: Option<f64>, engine: O
 
 // ---------------------------------------------------------------- API halaman Pengaturan
 
+/// Keadaan laptop 2 untuk halaman Pengaturan: terhubung ke laptop utama atau belum, dan sedang mengerjakan apa.
+async fn host_view(st: &AppState, share: bool) -> Value {
+    if !share {
+        return Value::Null;
+    }
+    let ready = caps(st).await;
+    let a = activity().lock().unwrap();
+    let ago = |t: &Instant| t.elapsed().as_secs();
+    let seen = a.seen.as_ref().map(|(t, ip)| (ago(t), ip.to_string()));
+    json!({
+        // Laptop utama mengecek tiap ±8 detik; lebih dari 30 detik tanpa kabar dianggap putus.
+        "connected": seen.as_ref().is_some_and(|(s, _)| *s <= 30),
+        "seenAgo": seen.as_ref().map(|(s, _)| *s),
+        "from": seen.map(|(_, ip)| ip),
+        "uptime": a.since.as_ref().map(ago),
+        "busy": a.running.iter().map(|(_, k, t)| json!({ "kind": k, "secs": ago(t) })).collect::<Vec<_>>(),
+        "done": a.done, "failed": a.failed,
+        "last": a.last.as_ref().map(|(k, t, ok)| json!({ "kind": k, "ago": ago(t), "ok": ok })),
+        "awake": cfg!(windows),
+        "ready": { "comfy": ready["comfy"], "stt": ready["stt"], "tts": ready["tts"] },
+    })
+}
+
 async fn view(st: &AppState) -> Value {
     let s = st.store.load_settings();
     let port = port_of(&s);
@@ -769,7 +913,8 @@ async fn view(st: &AppState) -> Value {
     json!({
         "share": share, "port": port, "running": door().lock().unwrap().is_some(), "codes": codes,
         "paired": paired, "mode": if h.is_some() { 2 } else { 1 },
-        "helper": h.map(|h| json!({ "address": h.addr.to_string(), "comfy": h.caps["comfy"], "stt": h.caps["stt"], "tts": h.caps["tts"] })),
+        "helper": h.map(|h| json!({ "address": h.addr.to_string(), "ms": h.ms, "comfy": h.caps["comfy"], "stt": h.caps["stt"], "tts": h.caps["tts"] })),
+        "host": host_view(st, share).await,
         "exec": s["lan"]["exec"].as_bool() != Some(false),
         "media": s["lan"]["media"].as_bool() != Some(false),
         "voice": s["lan"]["voice"].as_bool() != Some(false),

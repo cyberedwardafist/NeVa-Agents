@@ -238,6 +238,8 @@ pub struct LocalOpts {
     pub make_active: bool,
     pub continuation: Option<(String, String)>,
     pub via: String,
+    /// Proyektor gambar (mmproj) untuk model vision: (path, ukuran). Ikut disalin/ditautkan dan didaftarkan bersama modelnya.
+    pub mmproj: Option<(String, u64)>,
 }
 
 pub fn create_local_job(app: &AppState, info: &Value, o: LocalOpts) -> Result<Value, ApiError> {
@@ -249,7 +251,7 @@ pub fn create_local_job(app: &AppState, info: &Value, o: LocalOpts) -> Result<Va
         .flatten()
         .map(|p| (p["path"].as_str().unwrap_or("").to_string(), p["size"].as_u64().unwrap_or(0)))
         .collect();
-    let total: u64 = parts.iter().map(|p| p.1).sum();
+    let total: u64 = parts.iter().map(|p| p.1).sum::<u64>() + o.mmproj.as_ref().map(|m| m.1).unwrap_or(0);
     if o.mode == "copy" {
         check_free(&root, total).map_err(|e| ApiError::bad(format!("{} Pilih \"Pakai di tempat\".", e.error)))?;
     }
@@ -259,9 +261,10 @@ pub fn create_local_job(app: &AppState, info: &Value, o: LocalOpts) -> Result<Va
         .collect();
     let link = o.mode == "link";
     let opts = ModelOpts { name: None, repo: None, ctx: o.ctx, gpu_layers: o.gpu_layers, make_active: o.make_active, mmproj: None, continuation: o.continuation.clone(), via: o.via.clone() };
+    let mm = o.mmproj.as_ref().map(|(p, sz)| json!({ "name": Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), "src": p, "size": sz, "sha256": null, "done": 0 })).unwrap_or(Value::Null);
     let job = json!({
         "id": uid("j_"), "kind": "model", "name": name, "repo": null, "quant": info["quant"],
-        "files": files, "mmproj": null, "local": { "mode": o.mode },
+        "files": files, "mmproj": mm, "local": { "mode": o.mode },
         "dir": if link { Value::Null } else { json!(registry::slug(&name)) }, "root": s(&root),
         "total": total, "done": 0, "speed": 0, "eta": null,
         "stages": if link { json!(["verifikasi", "siapkan", "muat", "siap"]) } else { json!(["salin", "verifikasi", "siapkan", "muat", "siap"]) },

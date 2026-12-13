@@ -1276,6 +1276,26 @@ async fn models_import_local(State(st): State<AppState>, body: Bytes) -> Res {
         _ => "copy".to_string(),
     };
     let cont = cont_of(&st, &b);
+    // Proyektor gambar (mmproj) pilihan pengguna — wajib berkas GGUF yang ada, dan bukan model utamanya sendiri.
+    let mmproj: Option<(String, u64)> = match b["mmproj"].as_str().map(str::trim).filter(|x| !x.is_empty()) {
+        None => None,
+        Some(p) => {
+            let abs = resolve(p);
+            let md = std::fs::metadata(&abs).map_err(|_| ApiError::bad(format!("Berkas mmproj tidak ditemukan: {}", abs.display())))?;
+            if !md.is_file() || !abs.to_string_lossy().to_lowercase().ends_with(".gguf") {
+                return Err(ApiError::bad("Berkas mmproj harus berupa file .gguf."));
+            }
+            let mut head = [0u8; 4];
+            let ok = std::fs::File::open(&abs).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok() && &head == b"GGUF";
+            if !ok {
+                return Err(ApiError::bad("Berkas mmproj bukan GGUF yang valid (header \"GGUF\" tidak ada)."));
+            }
+            if names.contains(&base_name(&abs.to_string_lossy())) {
+                return Err(ApiError::bad("Berkas mmproj sama dengan berkas modelnya."));
+            }
+            Some((s(&abs), md.len()))
+        }
+    };
     let job = jobs::create_local_job(
         &st,
         &info,
@@ -1287,6 +1307,7 @@ async fn models_import_local(State(st): State<AppState>, body: Bytes) -> Res {
             make_active: b["makeActive"].as_bool() != Some(false),
             continuation: cont.clone(),
             via: via.to_string(),
+            mmproj,
         },
     )?;
     set_pending(&st, &cont, &job);

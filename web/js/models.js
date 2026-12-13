@@ -61,6 +61,7 @@ function addModelForm({ continuation = null, prefill = '', isModal = false, star
   const gpu = h('input', { class: 'inp', type: 'number', min: 0, placeholder: 'Otomatis' });
   const makeActive = h('input', { type: 'checkbox', checked: true });
   const mm = h('input', { type: 'checkbox' });
+  let mmChk = null; let mmSel = null; let mmManual = ''; // proyektor gambar (mmproj) untuk berkas lokal
   const linkField = h('div', { class: 'field' }, h('label', {}, 'Tautan model'), url, h('span', { class: 'hl' }, `Contoh: huihui-ai/…/resolve/main/….gguf — model besar yang dipecah beberapa berkas pun didukung. Tujuan penyimpanan mengikuti tipe model di atas.`));
   const browseBtn = h('button', { class: 'btn', onclick: () => pickPath(filePath.value, (p) => { filePath.value = p; checkFile(); }) }, icon('folder'), 'Telusuri…');
   const fileField = h('div', { class: 'field' }, h('label', {}, 'Berkas GGUF di komputer / hardisk'), h('div', { class: 'inline' }, filePath, browseBtn),
@@ -86,7 +87,13 @@ function addModelForm({ continuation = null, prefill = '', isModal = false, star
   const checkFile = async () => {
     const v = filePath.value.trim(); if (!v || checking) return; checking = true;
     out.replaceChildren(h('div', { class: 'status-line' }, h('span', { class: 'spin' }), 'Memeriksa berkas…')); info = null; draw();
-    try { info = await post('/api/models/inspect-local', { path: v }); name.value = info.suggestedName; filePath.value = info.path; draw(); }
+    try {
+      info = await post('/api/models/inspect-local', { path: v }); name.value = info.suggestedName; filePath.value = info.path;
+      mmManual = ''; const cands = info.mmprojCandidates || [];
+      mmChk = h('input', { type: 'checkbox', checked: cands.length > 0, onchange: () => draw(true) });
+      mmSel = h('select', { class: 'inp' }, cands.map((c, i) => h('option', { value: c.path, selected: i === 0 }, `${c.name} · ${bytes(c.size)}`)));
+      draw();
+    }
     catch (e) { out.replaceChildren(h('div', { class: 'callout err' }, e.message)); draw(); }
     checking = false;
   };
@@ -184,15 +191,33 @@ function addModelForm({ continuation = null, prefill = '', isModal = false, star
       !info.complete ? h('div', { class: 'callout err' }, `Pecahan belum lengkap, kurang: ${info.missing.join(', ')}. Letakkan semua pecahan di folder yang sama.`) : null,
       modeOf() === 'copy' && free != null ? h('div', { class: `callout ${free < info.size * 1.05 ? 'err' : ''}` }, `Menyalin memakai ${info.sizePretty} ruang disk (tersisa ${bytes(free)})${free < info.size * 1.05 ? ' — TIDAK CUKUP. Centang "Pakai di tempat" agar berkas tidak disalin.' : '.'}`) : null,
       via === 'ollama' ? h('div', { class: 'callout warn' }, 'Jangan hapus atau pindahkan berkas aslinya sebelum model terdaftar di Ollama (proses berikut selesai).') : null,
+      mmBox(),
       via !== 'ollama' ? h('label', { class: 'inline', style: { marginBottom: '10px' } }, inPlace, 'Pakai di tempat — jangan salin berkas (hemat disk). Berkas aslinya tidak boleh dipindah atau dihapus selama modelnya dipakai.') : null,
       ...common());
+  };
+  // Model vision (mis. Inkling) = GGUF utama + proyektor gambar (mmproj) di berkas terpisah.
+  const mmChosen = () => (tab !== 'file' || !info ? null : mmManual || (mmChk?.checked && mmSel?.value) || null);
+  const mmBox = () => {
+    const cands = info?.mmprojCandidates || [];
+    if (!cands.length && !mmManual) {
+      return h('div', { class: 'field' }, h('label', {}, 'Proyektor gambar (mmproj) — opsional'),
+        h('button', { class: 'btn', type: 'button', onclick: () => pickPath(info.path, (p) => { mmManual = p; draw(true); }) }, icon('folder'), 'Pilih berkas mmproj…'),
+        h('span', { class: 'hl' }, 'Hanya untuk model vision (bisa melihat gambar). Tidak ada berkas “mmproj…gguf” di folder yang sama, jadi pilih manual kalau modelmu butuh.'));
+    }
+    if (mmManual) {
+      return h('div', { class: 'callout' }, h('b', {}, 'Proyektor gambar: '), mmManual.split(/[\\/]/).pop(), ' ', h('button', { class: 'btn', type: 'button', onclick: () => { mmManual = ''; draw(true); } }, 'Lepas'));
+    }
+    return h('div', { class: 'field' },
+      h('label', { class: 'inline' }, mmChk, h('span', {}, h('b', {}, 'Sertakan proyektor gambar (mmproj)'), ' — ditemukan di folder yang sama; dibutuhkan agar model bisa melihat gambar.')),
+      cands.length > 1 && mmChk.checked ? mmSel : null,
+      via === 'ollama' && mmChk.checked ? h('span', { class: 'hl' }, 'Didaftarkan bersama modelnya ke Ollama. Kalau Ollama versi ini menolak mmproj terpisah, model tetap terdaftar tanpa gambar dan kamu diberi tahu (gambar tetap bisa lewat llama.cpp).') : null);
   };
   const install = async (force) => {
     busy = true; draw();
     try {
       const common = { via, name: name.value.trim(), ctx: Number(ctx.value), gpuLayers: gpu.value === '' ? null : Number(gpu.value), makeActive: makeActive.checked, continuation, force };
       if (tab === 'link') await post('/api/models/install', { input: url.value.trim(), variantKey: sel, withMmproj: mm.checked, ...common });
-      else await post('/api/models/import-local', { path: info.path, mode: modeOf(), ...common });
+      else await post('/api/models/import-local', { path: info.path, mode: modeOf(), mmproj: mmChosen(), ...common });
       busy = false; toast('Pemasangan dimulai — pantau di kolom Sedang berjalan', 'ok'); done(true);
     } catch (e) {
       busy = false; draw();

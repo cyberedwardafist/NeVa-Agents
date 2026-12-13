@@ -57,6 +57,9 @@ pub fn inspect_local(input: &str) -> Result<Value, String> {
     if !fname.to_lowercase().ends_with(".gguf") {
         return Err("Berkas harus berekstensi .gguf.".into());
     }
+    if fname.to_lowercase().contains("mmproj") {
+        return Err("Ini berkas proyektor gambar (mmproj), bukan modelnya. Pilih GGUF utamanya — mmproj di folder yang sama ditemukan otomatis.".into());
+    }
     if !is_gguf(&p) {
         return Err("Berkas ini bukan GGUF yang valid (header \"GGUF\" tidak ada). Mungkin unduhannya belum selesai atau rusak.".into());
     }
@@ -83,11 +86,50 @@ pub fn inspect_local(input: &str) -> Result<Value, String> {
     let size: u64 = parts.iter().map(|x| x.1).sum();
     let first = parts.first().map(|x| s(&x.0)).unwrap_or_else(|| s(&p));
     let partial = Regex::new(r"(?i)\.(part|crdownload)$").unwrap().is_match(&s(&p));
+    let dir = p.parent().map(Path::to_path_buf).unwrap_or_default();
+    let cands = find_mmproj(&dir, &name);
     Ok(json!({
         "path": first, "name": name, "quant": detect_quant(&fname), "size": size,
         "parts": parts.iter().map(|(f, sz)| json!({ "path": s(f), "size": sz })).collect::<Vec<_>>(),
         "complete": missing.is_empty(), "missing": missing, "partial": partial,
+        "mmprojCandidates": cands, "mmproj": cands.first().map(|c| c["path"].clone()).unwrap_or(Value::Null),
     }))
+}
+
+/// Kata-kata bermakna dari nama model (tanpa penanda kuantisasi), untuk mencocokkan mmproj-nya.
+fn name_tokens(name: &str) -> Vec<String> {
+    let quant = Regex::new(r"(?i)^(i?q\d.*|f16|f32|bf16|gguf|it|instruct|k|m|s|l|xl|xs)$").unwrap();
+    name.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|t| t.len() >= 2 && !quant.is_match(t)).map(String::from).collect()
+}
+
+/// Urutan pilihan mmproj: F16 paling umum dipakai, lalu BF16, Q8_0, F32, sisanya.
+fn mmproj_precision(file: &str) -> u8 {
+    let f = file.to_lowercase();
+    if f.contains("bf16") { 1 } else if f.contains("f16") { 0 } else if f.contains("q8") { 2 } else if f.contains("f32") { 3 } else { 4 }
+}
+
+/// Cari berkas proyektor gambar (`*mmproj*.gguf`) di folder yang sama dengan model. Terbaik lebih dulu:
+/// yang namanya paling mirip dengan model, lalu presisi (F16 > BF16 > Q8_0 > F32), lalu nama.
+pub fn find_mmproj(dir: &Path, model_name: &str) -> Vec<Value> {
+    let toks = name_tokens(model_name);
+    let Ok(rd) = fs::read_dir(dir) else { return vec![] };
+    let mut found: Vec<(usize, u8, String, PathBuf, u64)> = Vec::new();
+    for e in rd.flatten() {
+        let f = e.file_name().to_string_lossy().into_owned();
+        let low = f.to_lowercase();
+        if !low.contains("mmproj") || !low.ends_with(".gguf") {
+            continue;
+        }
+        let path = e.path();
+        let Ok(md) = e.metadata() else { continue };
+        if !md.is_file() || !is_gguf(&path) {
+            continue;
+        }
+        let score = toks.iter().filter(|t| low.contains(t.as_str())).count();
+        found.push((score, mmproj_precision(&f), f, path, md.len()));
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    found.into_iter().map(|(score, _, name, path, size)| json!({ "path": s(&path), "name": name, "size": size, "score": score })).collect()
 }
 
 fn host_of(u: &str) -> String {
@@ -150,4 +192,48 @@ pub fn public_model(m: &Value, settings: &Value, loaded: bool) -> Value {
         out["hasKey"] = json!(has_key);
     }
     out
+}
+
+#[cfg(test)]
+mod mmproj_tests {
+    use super::*;
+
+    fn fake_gguf(p: &Path) {
+        let mut b = b"GGUF".to_vec();
+        b.extend_from_slice(&[0u8; 64]);
+        fs::write(p, b).unwrap();
+    }
+
+    #[test]
+    fn mmproj_di_folder_yang_sama_dipilih_yang_paling_cocok() {
+        let d = std::env::temp_dir().join(format!("neva-mmproj-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        fake_gguf(&d.join("Inkling-2-Mini-Q4_K_M.gguf"));
+        fake_gguf(&d.join("mmproj-Inkling-2-Mini-F32.gguf"));
+        fake_gguf(&d.join("mmproj-Inkling-2-Mini-F16.gguf"));
+        fake_gguf(&d.join("mmproj-lain-model-F16.gguf"));
+        fs::write(d.join("mmproj-rusak.gguf"), b"bukan gguf").unwrap();
+        let info = inspect_local(&s(&d.join("Inkling-2-Mini-Q4_K_M.gguf"))).unwrap();
+        let c = info["mmprojCandidates"].as_array().unwrap();
+        assert_eq!(c.len(), 3, "berkas rusak harus diabaikan");
+        assert!(info["mmproj"].as_str().unwrap().ends_with("mmproj-Inkling-2-Mini-F16.gguf"));
+        assert!(c[1]["name"].as_str().unwrap().contains("F32"));
+        // memilih mmproj sebagai model utama → pesan jelas, bukan lanjut diam-diam
+        let e = inspect_local(&s(&d.join("mmproj-Inkling-2-Mini-F16.gguf"))).unwrap_err();
+        assert!(e.contains("proyektor gambar"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn model_tanpa_mmproj_tidak_berubah() {
+        let d = std::env::temp_dir().join(format!("neva-nommproj-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        fake_gguf(&d.join("Teks-Saja-Q4_K_M.gguf"));
+        let info = inspect_local(&s(&d.join("Teks-Saja-Q4_K_M.gguf"))).unwrap();
+        assert!(info["mmprojCandidates"].as_array().unwrap().is_empty());
+        assert!(info["mmproj"].is_null());
+        let _ = fs::remove_dir_all(&d);
+    }
 }
