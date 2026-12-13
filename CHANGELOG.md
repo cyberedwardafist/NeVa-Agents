@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.4.8
+- Perbaikan: **"TypeError: open() got an unexpected keyword argument 'metadata_errors'"** saat mentranskrip ucapan (membuat suara F5-TTS dan "Uji pendengaran"). Penyebabnya faster-whisper memanggil `av.open(..., metadata_errors=...)` dan PyAV versi lama di venv suara tidak mengenal argumen itu. Kini audio didekode sendiri oleh sidecar (16 kHz mono) dan diberikan ke model sebagai array, jadi jalur bermasalah itu tidak terpakai dan **tidak perlu memasang ulang mesin suara**. Rekaman kosong/format rusak kini memberi pesan yang jelas, dan galat sejenis dijelaskan dengan langkah perbaikan. Berlaku untuk pendengaran di laptop ini maupun di laptop 2.
+- Berubah: **Pengaturan → Perangkat (LAN) didesain ulang.** Mode biasa (1 laptop) hanya menampilkan dua pilihan: Laptop utama atau Laptop pembantu.
+  - *Utama*: tampil seperti halaman Pengaturan lainnya (tab tetap ada, isi berupa tile bento). Isinya IP, port, dan kunci (atau tempel kode lengkap, tiga kotak terisi sendiri) → Hubungkan → proses sambung yang terlihat (dijangkau, kunci cocok, kesiapan tiap mesin) → halaman penuh "tersambung" dengan pembagian tugas yang bisa diubah, uji sambungan, ganti kode, dan Putuskan.
+  - *Pembantu*: seluruh aplikasi (termasuk sidebar) berganti layar penuh berisi IP, port, kunci, dan kode lengkap untuk diisi di laptop utama. Setelah tersambung berubah jadi layar proses: status, statistik, kesiapan, dan **log proses** (tugas mulai/selesai/gagal beserta alasannya). Laptop ini hanya jadi mesin.
+  - Setiap langkah punya tombol Kembali/Batalkan/Putuskan yang mengembalikan ke mode biasa, jadi salah pilih peran tidak mengunci.
+  - Sambungan terputus: laptop utama menampilkan halaman "Hubungkan ulang" (Coba lagi / Putuskan & kembali); laptop pembantu menampilkan "Sambungan terputus" dan tetap menunggu sampai tersambung lagi atau dibatalkan.
+- Perbaikan: tugas suara yang gagal di laptop 2 tidak lagi pindah ke laptop utama tanpa kabar. Alasannya kini ditampilkan di halaman tersambung ("Ada tugas yang jatuh kembali ke laptop ini").
+- Baru: `web/js/lan-screen.js` (layar penuh pembantu). Berubah: `web/js/settings-lan.js`, `web/css/lan.css`, `web/js/main.js`, `src/lan.rs`, `src/voice_assets/neva_voice.py`.
+
 ## 2.4.7 (gabungan dengan 2.6.0)
 - Gabungan: **v2.6.0 (mode dua laptop lewat LAN)** + **v2.4.6-comfyui (ComfyUI dipasang dari dalam NeVa)** + **dukungan mmproj untuk model vision (Inkling)**.
 - Baru: **model vision (mis. Inkling) = GGUF utama + proyektor gambar `mmproj-….gguf`.**

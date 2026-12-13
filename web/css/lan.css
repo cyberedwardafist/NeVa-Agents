@@ -1,39 +1,80 @@
-/* Pengaturan → Perangkat (LAN) */
-.lan-tile h3{margin-bottom:6px}
+/* Pengaturan → Perangkat (LAN) dan layar penuh mode pembantu */
 .lan-busy{opacity:.85;pointer-events:none}
-.lan-status{display:flex;gap:12px;align-items:center;flex-wrap:wrap;border:1px solid var(--line);background:var(--surface2);border-radius:12px;padding:12px 14px;margin:10px 0 12px}
-.lan-status b{display:block;font-weight:600}
-.lan-status small{display:block;color:var(--muted);margin-top:2px;font-size:12.5px;word-break:break-all}
-.lan-status.ok{border-color:var(--ok);background:var(--accent-soft)}
-.lan-status.warn{border-color:var(--warn);background:var(--warn-soft)}
-.lan-dot{width:10px;height:10px;border-radius:50%;background:var(--faint);flex:none}
-.lan-status.ok .lan-dot{background:var(--ok);box-shadow:0 0 0 4px color-mix(in srgb,var(--ok) 25%,transparent)}
-.lan-status.warn .lan-dot{background:var(--warn)}
-.lan-caps{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto}
-.lan-cap{font-size:11.5px;padding:2px 9px;border-radius:99px;border:1px solid var(--line2);color:var(--faint);text-decoration:line-through}
-.lan-cap.on{color:var(--ok);border-color:var(--ok);text-decoration:none}
-.lan-steps{margin:4px 0 12px;padding-left:20px;color:var(--muted);font-size:12.5px;line-height:1.6}
+.lan-root{width:100%}
+.lan-page{display:block;max-width:880px;margin:0 auto;padding:6px 4px 40px}
+.lan-top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;flex-wrap:wrap}
+.lan-brand{display:flex;align-items:center;gap:10px}
+.lan-brand b{font-size:17px;letter-spacing:.01em}
+.lan-brand small{color:var(--muted)}
+.lan-mark{width:30px;height:30px;object-fit:contain}
+.lan-pagehead{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin:4px 0 14px;flex-wrap:wrap}
+.lan-pagehead h2{margin:0 0 4px;font-size:24px;line-height:1.2}
+.lan-lead{margin:2px 0 8px;color:var(--muted);font-size:13.5px;line-height:1.6;max-width:62ch}
+.lan-foot{grid-column:1/-1;margin:2px 0 0;color:var(--muted);font-size:12.5px;text-align:center}
+.lan-tag{font-size:10.5px;letter-spacing:.14em;font-weight:700;color:var(--muted);border:1px solid var(--line2);border-radius:99px;padding:3px 10px;white-space:nowrap}
+.lan-tag.ok{color:var(--ok);border-color:var(--ok)}
+.lan-actions{gap:8px;margin-top:12px;flex-wrap:wrap;align-items:center}
+
+/* ---- pilihan peran ---- */
+.lan-t{display:block}
+.lan-h3{margin:0!important}
+button.lan-choice{text-align:left;display:flex;flex-direction:column;gap:8px;cursor:pointer;color:inherit;font:inherit;transition:transform .15s,border-color .15s}
+button.lan-choice:hover{transform:translateY(-2px);border-color:var(--accent2)}
+button.lan-choice:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.lan-choice b{font-size:18px;line-height:1.2}
+.lan-choice p{margin:0;color:var(--muted);font-size:13.5px;line-height:1.6}
+.lan-choice ul{margin:4px 0 0;padding-left:18px;color:var(--muted);font-size:12.5px;line-height:1.7}
+.lan-choice-n{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;font-weight:700;font-size:18px;background:var(--accent-soft);color:var(--accent)}
+.lan-choice.helper .lan-choice-n{background:color-mix(in srgb,var(--warn) 18%,var(--surface));color:var(--warn)}
+.lan-choice-go{margin-top:auto;padding-top:12px;font-weight:600;color:var(--accent)}
+
+/* ---- isian & proses sambung ---- */
+.lan-grid{display:grid;grid-template-columns:minmax(0,1fr) 140px;gap:14px}
 .lan-inrow{display:flex;gap:6px;align-items:stretch}
 .lan-inrow .inp{flex:1;min-width:0}
-.lan-eye{min-width:84px}
-.lan-actions{gap:8px;margin-top:10px;flex-wrap:wrap}
-.lan-sub{margin:20px 0 4px;font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);font-weight:600}
-.lan-opt{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:11px 0;border-top:1px solid var(--line);cursor:pointer}
-.lan-sub + .lan-opt{border-top:0}
-.lan-opt-txt{display:flex;flex-direction:column;gap:2px;min-width:0}
-.lan-opt-txt small{color:var(--muted);font-size:12px}
-.lan-code{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:12px;padding:12px 14px;border:1px dashed var(--line2);border-radius:12px;background:var(--surface2)}
-.lan-code small{display:block;color:var(--muted);font-size:11.5px;margin-bottom:2px}
-.lan-code .mono{word-break:break-all}
+.lan-go{min-width:140px;justify-content:center}
+.lan-banner{margin-bottom:14px}
+.lan-msg{border:1px solid var(--danger);background:var(--danger-soft);border-radius:12px;padding:12px 14px;margin:4px 0 8px;font-size:13px}
+.lan-msg p{margin:4px 0}
+.lan-msg ul{margin:4px 0 0;padding-left:18px;color:var(--muted);line-height:1.6}
+.lan-link{margin-top:14px;border:1px solid var(--accent2);background:var(--accent-soft);border-radius:16px;padding:14px 18px 16px}
+.lan-link-t{display:block;margin-bottom:4px}
+.lan-bar{height:4px;border-radius:99px;background:var(--line);overflow:hidden;margin-top:10px}
+.lan-bar i{display:block;height:100%;width:35%;border-radius:99px;background:var(--accent);animation:lanbar 1.2s ease-in-out infinite}
+@keyframes lanbar{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}
 
-/* ---- kartu status besar (laptop utama Mode 2 dan laptop 2 pembantu) ---- */
-.lan-wide{display:block;max-width:760px;margin:0 auto}
-.lan-host-page{display:block}
-.lan-host{display:block;position:relative;padding:22px 24px 24px;border-radius:18px;border:1px solid var(--line);background:var(--surface)}
-.lan-tag{position:absolute;top:16px;right:18px;font-size:10.5px;letter-spacing:.14em;font-weight:700;color:var(--muted);border:1px solid var(--line2);border-radius:99px;padding:3px 10px}
-.lan-tag.ok{color:var(--ok);border-color:var(--ok)}
-.lan-hero{display:flex;align-items:center;gap:18px;padding:16px 18px;border-radius:14px;border:1px solid var(--line);background:var(--surface2);margin:8px 0 14px}
-.lan-hero b{display:block;font-size:19px;font-weight:650;line-height:1.25}
+/* ---- bagian ---- */
+.lan-sec{margin-top:22px}
+.lan-sub{margin:0 0 6px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:700}
+.lan-steps{margin:10px 0 4px;padding-left:20px;color:var(--muted);font-size:13px;line-height:1.7}
+.lan-opts{padding:0}
+.lan-stats.lan-stats-col{grid-template-columns:1fr}
+.lan-stat b.mono{font-size:14px;word-break:normal;white-space:nowrap}
+.lan-top .lan-h3{font:600 15px var(--sans)}
+.lan-opt{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 0;border-top:1px solid var(--line);cursor:pointer}
+.lan-opt:first-child{border-top:0}
+.lan-opt-txt{display:flex;flex-direction:column;gap:3px;min-width:0}
+.lan-opt-txt b{font-size:14.5px}
+.lan-opt-txt small{color:var(--muted);font-size:12.5px;line-height:1.5}
+.lan-chip{align-self:flex-start;font-style:normal;font-size:11.5px;font-weight:600;padding:2px 9px;border-radius:99px;margin-top:3px;border:1px solid var(--line2);color:var(--muted)}
+.lan-chip.ok{color:var(--ok);border-color:var(--ok)}
+.lan-chip.warn{color:var(--warn);border-color:var(--warn)}
+
+/* ---- data untuk laptop utama (layar pembantu) ---- */
+.lan-give{border:1px solid var(--line);background:var(--surface);border-radius:18px;padding:16px 18px 18px}
+.lan-ips{margin-bottom:12px}
+.lan-kvs{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px}
+.lan-kv{border:1px solid var(--line);background:var(--surface2);border-radius:12px;padding:10px 12px}
+.lan-kv small{display:block;color:var(--muted);font-size:11.5px;margin-bottom:6px}
+.lan-kv-row{display:flex;align-items:center;gap:6px}
+.lan-kv-v{flex:1;min-width:0;font-size:15px;font-weight:600;word-break:break-all}
+.lan-give-all{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:14px}
+.lan-give-all small{color:var(--muted);font-size:12.5px;flex:1;min-width:200px}
+
+/* ---- kartu status besar ---- */
+.lan-hero{display:flex;align-items:center;gap:18px;padding:18px 20px;border-radius:16px;border:1px solid var(--line);background:var(--surface2);margin:6px 0 14px}
+.lan-hero-txt{flex:1;min-width:0}
+.lan-hero b{display:block;font-size:20px;font-weight:650;line-height:1.25}
 .lan-hero small{display:block;margin-top:4px;color:var(--muted);font-size:13px;word-break:break-word}
 .lan-hero.ok{border-color:var(--ok);background:color-mix(in srgb,var(--ok) 12%,var(--surface))}
 .lan-hero.busy{border-color:var(--accent);background:var(--accent-soft)}
@@ -48,12 +89,14 @@
 .lan-orb.busy span{animation:lanspin 1.6s linear infinite}
 @keyframes lanping{0%{transform:scale(1);opacity:.55}100%{transform:scale(1.9);opacity:0}}
 @keyframes lanspin{to{transform:rotate(360deg)}}
-@media (prefers-reduced-motion:reduce){.lan-orb i,.lan-orb span{animation:none!important}}
-.lan-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:6px}
+@media (prefers-reduced-motion:reduce){.lan-orb i,.lan-orb span,.lan-bar i{animation:none!important}}
+.lan-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:6px 0}
 .lan-stat{border:1px solid var(--line);background:var(--surface2);border-radius:12px;padding:10px 12px}
 .lan-stat b{display:block;font-size:15px;font-weight:650;word-break:break-word}
 .lan-stat small{display:block;color:var(--muted);font-size:11.5px;margin-top:2px}
-.lan-checks{list-style:none;margin:6px 0 4px;padding:0;display:flex;flex-direction:column;gap:2px}
+
+/* ---- daftar kesiapan ---- */
+.lan-checks{list-style:none;margin:6px 0 4px;padding:0;display:flex;flex-direction:column}
 .lan-ck{display:flex;gap:12px;align-items:flex-start;padding:9px 0;border-top:1px solid var(--line)}
 .lan-ck:first-child{border-top:0}
 .lan-ck b{display:block;font-weight:600}
@@ -61,12 +104,27 @@
 .lan-ck-ic{flex:none;width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-style:normal;font-size:13px;font-weight:700;background:var(--line);color:var(--muted)}
 .lan-ck.ok .lan-ck-ic{background:var(--ok);color:var(--accent-ink)}
 .lan-ck.warn .lan-ck-ic{background:var(--warn);color:var(--accent-ink)}
-.lan-lid{margin:14px 0;padding:12px 14px;border-radius:12px;border:1px solid var(--line2);background:var(--surface2)}
-.lan-lid b{display:block}
-.lan-lid small{display:block;color:var(--muted);font-size:12.5px;margin-top:4px;line-height:1.55}
-.lan-more{margin-top:14px;border-top:1px solid var(--line);padding-top:10px}
+.lan-ck.run .lan-ck-ic{background:var(--accent);color:var(--accent-ink);animation:lanspin 1.4s linear infinite}
+
+/* ---- log proses ---- */
+.lan-more{margin-top:16px;border-top:1px solid var(--line);padding-top:10px}
 .lan-more summary{cursor:pointer;font-weight:600;padding:4px 0;color:var(--muted)}
-.lan-more[open] summary{color:var(--text)}
-.lan-toggles{margin-top:6px}
-.lan-hero.idle{border-style:dashed}
-.lan-hero.idle .lan-orb span{font-size:30px}
+.lan-more[open] summary{color:inherit}
+.lan-log{list-style:none;margin:8px 0 0;padding:0;max-height:340px;overflow:auto;border:1px solid var(--line);border-radius:12px;background:var(--surface2);font-size:12.5px}
+.lan-log li{display:flex;gap:12px;padding:7px 12px;border-top:1px solid var(--line);line-height:1.5}
+.lan-log li:first-child{border-top:0}
+.lan-log time{flex:none;width:74px;color:var(--faint);font-variant-numeric:tabular-nums}
+.lan-log li.ok span{color:var(--ok)}
+.lan-log li.err span{color:var(--danger)}
+.lan-log li span{min-width:0;word-break:break-word}
+
+/* ---- layar penuh pembantu ---- */
+.lan-overlay{position:fixed;inset:0;z-index:5000;overflow:auto;background:var(--bg2);
+  background-image:radial-gradient(40% 36% at 12% 6%,var(--blob1,transparent),transparent 70%),radial-gradient(38% 40% at 92% 14%,var(--blob2,transparent),transparent 70%)}
+.lan-overlay-in{min-height:100%;padding:28px 24px 48px}
+.lan-overlay .lan-page{max-width:820px}
+
+@media (max-width:760px){
+  .lan-grid{grid-template-columns:1fr}
+  .lan-hero{flex-wrap:wrap}
+}

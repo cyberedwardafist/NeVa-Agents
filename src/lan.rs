@@ -234,6 +234,25 @@ struct Activity {
     failed: u64,
     last: Option<(&'static str, Instant, bool)>,
     next_id: u64,
+    /// Catatan proses terbaru (paling lama di depan), ditampilkan di layar mode pembantu.
+    log: std::collections::VecDeque<LogLine>,
+    /// Sudah dicatat bahwa sambungan terputus (supaya tidak berulang tiap polling).
+    lost_logged: bool,
+}
+
+struct LogLine {
+    at: Instant,
+    level: &'static str, // "info" | "ok" | "err"
+    text: String,
+}
+
+impl Activity {
+    fn note(&mut self, level: &'static str, text: impl Into<String>) {
+        if self.log.len() >= 60 {
+            self.log.pop_front();
+        }
+        self.log.push_back(LogLine { at: Instant::now(), level, text: text.into() });
+    }
 }
 
 fn activity() -> &'static Mutex<Activity> {
@@ -246,6 +265,9 @@ struct Job {
     id: u64,
     kind: &'static str,
     ok: bool,
+    started: Instant,
+    /// Alasan gagal (bila ada), ikut dicatat di log.
+    note: Option<String>,
 }
 
 impl Job {
@@ -254,7 +276,8 @@ impl Job {
         a.next_id += 1;
         let id = a.next_id;
         a.running.push((id, kind, Instant::now()));
-        Job { id, kind, ok: false }
+        a.note("info", format!("Mulai: {kind}"));
+        Job { id, kind, ok: false, started: Instant::now(), note: None }
     }
 }
 
@@ -264,6 +287,13 @@ impl Drop for Job {
         a.running.retain(|r| r.0 != self.id);
         if self.ok { a.done += 1 } else { a.failed += 1 }
         a.last = Some((self.kind, Instant::now(), self.ok));
+        let secs = self.started.elapsed().as_secs_f32();
+        if self.ok {
+            a.note("ok", format!("Selesai: {} ({secs:.1} dtk)", self.kind));
+        } else {
+            let why = self.note.take().map(|n| format!(" — {}", n.chars().take(160).collect::<String>())).unwrap_or_default();
+            a.note("err", format!("Gagal: {} ({secs:.1} dtk){why}", self.kind));
+        }
     }
 }
 
@@ -435,7 +465,15 @@ async fn guard(State(st): State<AppState>, ConnectInfo(peer): ConnectInfo<Socket
     if !same(&sig, &sign_req(&key, &method, &path, &ts, &nonce, &body)) || !nonce_fresh(&nonce) {
         return deny();
     }
-    activity().lock().unwrap().seen = Some((Instant::now(), peer.ip()));
+    {
+        let mut a = activity().lock().unwrap();
+        let was_live = a.seen.as_ref().is_some_and(|(t, ip)| t.elapsed().as_secs() <= 30 && *ip == peer.ip());
+        if !was_live {
+            a.note("ok", format!("Laptop utama tersambung ({})", peer.ip()));
+        }
+        a.lost_logged = false;
+        a.seen = Some((Instant::now(), peer.ip()));
+    }
     let res = next.run(Request::from_parts(parts, Body::from(body))).await;
     let (mut parts, body) = res.into_parts();
     let Ok(body) = axum::body::to_bytes(body, MAX_BODY).await else { return deny() };
@@ -598,7 +636,7 @@ async fn h_exec(State(st): State<AppState>, Json(b): Json<Value>) -> Response {
     };
     match run.await {
         Ok(z) => { job.ok = true; z.into_response() }
-        Err(e) => fail(e),
+        Err(e) => { job.note = Some(e.clone()); fail(e) }
     }
 }
 
@@ -621,7 +659,7 @@ async fn h_media(State(st): State<AppState>, Json(a): Json<Value>) -> Response {
     };
     match run.await {
         Ok(z) => { job.ok = true; z.into_response() }
-        Err(e) => fail(e),
+        Err(e) => { job.note = Some(e.clone()); fail(e) }
     }
 }
 
@@ -630,7 +668,7 @@ async fn h_stt(State(st): State<AppState>, Query(q): Query<HashMap<String, Strin
     let mut job = Job::begin("mendengar (STT)");
     match voice::transcribe(&st, body, get("mime"), get("wake") == "1", get("engine")).await {
         Ok(v) => { job.ok = true; Json(v).into_response() }
-        Err(e) => fail(e.msg),
+        Err(e) => { job.note = Some(e.msg.clone()); fail(e.msg) }
     }
 }
 
@@ -639,7 +677,7 @@ async fn h_tts(State(st): State<AppState>, Json(b): Json<Value>) -> Response {
     let mut job = Job::begin("berbicara (TTS)");
     match voice::synthesize(&st, b["text"].as_str().unwrap_or(""), None, b["speed"].as_f64(), b["engine"].as_str()).await {
         Ok(t) => { job.ok = true; Json(json!({ "mime": t.mime, "ms": t.ms, "sec": t.audio_sec, "hex": hex(&t.audio) })).into_response() }
-        Err(e) => fail(e.msg),
+        Err(e) => { job.note = Some(e.msg.clone()); fail(e.msg) }
     }
 }
 
@@ -651,6 +689,16 @@ struct Helper {
     key: String,
     caps: Value,
     ms: u64,
+}
+
+/// Alasan terakhir sebuah tugas suara dari laptop utama gagal di laptop 2 lalu dikerjakan di laptop ini.
+fn fallback() -> &'static Mutex<Option<(String, Instant)>> {
+    static F: OnceLock<Mutex<Option<(String, Instant)>>> = OnceLock::new();
+    F.get_or_init(Default::default)
+}
+
+fn note_fallback(what: &str, why: &str) {
+    *fallback().lock().unwrap() = Some((format!("{what}: {why}"), Instant::now()));
 }
 
 fn cache() -> &'static Mutex<Option<(String, Instant, Option<Helper>)>> {
@@ -860,8 +908,13 @@ pub async fn remote_stt(st: &AppState, audio: &[u8], mime: &str, wake: bool, eng
     let h = helper(st).await.filter(|h| h.caps["stt"].as_bool() == Some(true))?;
     let url = reqwest::Url::parse_with_params("http://x/lan/stt", [("mime", mime), ("wake", if wake { "1" } else { "0" }), ("engine", engine)]).ok()?;
     let path = format!("{}?{}", url.path(), url.query().unwrap_or(""));
-    let r = call(h.addr, &h.key, reqwest::Method::POST, &path, audio.to_vec(), Duration::from_secs(90)).await.ok()?;
-    serde_json::from_slice(&r).ok()
+    match call(h.addr, &h.key, reqwest::Method::POST, &path, audio.to_vec(), Duration::from_secs(90)).await {
+        Ok(r) => serde_json::from_slice(&r).ok(),
+        Err(e) => {
+            note_fallback("Mendengar (STT) di laptop 2 gagal, dikerjakan di laptop ini", &e);
+            None
+        }
+    }
 }
 
 pub async fn remote_tts(st: &AppState, text: &str, speed: Option<f64>, engine: Option<&str>) -> Option<voice::Tts> {
@@ -870,7 +923,13 @@ pub async fn remote_tts(st: &AppState, text: &str, speed: Option<f64>, engine: O
     }
     let h = helper(st).await.filter(|h| h.caps["tts"].as_bool() == Some(true))?;
     let body = serde_json::to_vec(&json!({ "text": text, "speed": speed, "engine": engine })).ok()?;
-    let r = call(h.addr, &h.key, reqwest::Method::POST, "/lan/tts", body, Duration::from_secs(120)).await.ok()?;
+    let r = match call(h.addr, &h.key, reqwest::Method::POST, "/lan/tts", body, Duration::from_secs(120)).await {
+        Ok(r) => r,
+        Err(e) => {
+            note_fallback("Berbicara (TTS) di laptop 2 gagal, dikerjakan di laptop ini", &e);
+            return None;
+        }
+    };
     let j: Value = serde_json::from_slice(&r).ok()?;
     let hx = j["hex"].as_str()?;
     let audio = (0..hx.len() / 2).map(|i| u8::from_str_radix(hx.get(i * 2..i * 2 + 2)?, 16).ok()).collect::<Option<Vec<u8>>>()?;
@@ -885,7 +944,11 @@ async fn host_view(st: &AppState, share: bool) -> Value {
         return Value::Null;
     }
     let ready = caps(st).await;
-    let a = activity().lock().unwrap();
+    let mut a = activity().lock().unwrap();
+    if !a.lost_logged && a.seen.as_ref().is_some_and(|(t, _)| t.elapsed().as_secs() > 30) {
+        a.lost_logged = true;
+        a.note("err", "Sambungan dengan laptop utama terputus");
+    }
     let ago = |t: &Instant| t.elapsed().as_secs();
     let seen = a.seen.as_ref().map(|(t, ip)| (ago(t), ip.to_string()));
     json!({
@@ -899,6 +962,7 @@ async fn host_view(st: &AppState, share: bool) -> Value {
         "last": a.last.as_ref().map(|(k, t, ok)| json!({ "kind": k, "ago": ago(t), "ok": ok })),
         "awake": cfg!(windows),
         "ready": { "comfy": ready["comfy"], "stt": ready["stt"], "tts": ready["tts"] },
+        "log": a.log.iter().rev().take(40).map(|l| json!({ "ago": ago(&l.at), "level": l.level, "text": l.text })).collect::<Vec<_>>(),
     })
 }
 
@@ -912,6 +976,9 @@ async fn view(st: &AppState) -> Value {
     let h = helper(st).await;
     json!({
         "share": share, "port": port, "running": door().lock().unwrap().is_some(), "codes": codes,
+        "key": if share { key } else { "" },
+        "fallback": fallback().lock().unwrap().as_ref().map(|(m, t)| json!({ "msg": m, "ago": t.elapsed().as_secs() })),
+        "helperAddr": if paired { s["lan"]["helper"].as_str().and_then(|c| c.split_once('#')).map(|(a, _)| a.to_string()) } else { None },
         "paired": paired, "mode": if h.is_some() { 2 } else { 1 },
         "helper": h.map(|h| json!({ "address": h.addr.to_string(), "ms": h.ms, "comfy": h.caps["comfy"], "stt": h.caps["stt"], "tts": h.caps["tts"] })),
         "host": host_view(st, share).await,

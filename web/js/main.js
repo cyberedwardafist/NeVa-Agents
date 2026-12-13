@@ -11,6 +11,7 @@ import { mountToken } from './token.js';
 import { runSetup } from './setup.js';
 import { applyLook, toggleTheme, isDark } from './look.js';
 import { toggleSidebar } from './sidebar.js';
+import { startLanGuard } from './lan-screen.js';
 import './scenes.js';
 applyLook();
 
@@ -46,6 +47,7 @@ async function boot() {
   }
   S.chats = await get('/api/chats');
   listenGlobal();
+  startLanGuard();
   on('chats', async () => { S.chats = await get('/api/chats'); drawSidebar(); emit('chatlist'); });
   on('state', () => drawSidebar());
   on('runmark', () => drawList());

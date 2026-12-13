@@ -183,6 +183,9 @@ def fetch_tts(preset, cache=None):
 
 def explain(e):
     n = type(e).__name__; m = str(e)
+    if n == 'TypeError' and 'metadata_errors' in m:
+        return ('Paket PyAV (av) di mesin suara ini terlalu lama untuk faster-whisper. Perbarui lewat Pengaturan → Suara → pasang ulang mesin suara, '
+                'atau jalankan: pip install -U av. Detail: ' + m)
     if n in ('RepositoryNotFoundError', 'GatedRepoError') or '401 Client Error' in m:
         return 'Repo model di Hugging Face tidak bisa diakses (dihapus, privat, atau token salah). Pilih model lain di Model & kualitas.'
     if n == 'EntryNotFoundError': return 'Berkas model tidak ada lagi di repo. Pilih model lain di Model & kualitas.'
@@ -256,20 +259,32 @@ def load_stt(name, device_pref='auto', compute='auto'):
 def transcribe(data, name, lang, prompt='', device='auto', compute='auto'):
     m = load_stt(name, device, compute)
     only_en = name.endswith('.en')
-    segs, info = m.transcribe(io.BytesIO(data), language=('en' if only_en else (lang or None)), beam_size=1, temperature=0.0,
+    # Audio didekode sendiri (16 kHz mono) lalu diberikan sebagai array. faster-whisper memanggil av.open(..., metadata_errors=...)
+    # untuk berkas/BytesIO; argumen itu tidak dikenal PyAV versi lama dan menghasilkan
+    # "TypeError: open() got an unexpected keyword argument 'metadata_errors'". Jalur array tidak memakainya sama sekali.
+    audio = decode_audio(data, 16000)
+    if audio.size < 1600:                                   # < 0,1 dtk: tidak ada yang bisa didengar
+        return '', lang
+    segs, info = m.transcribe(audio, language=('en' if only_en else (lang or None)), beam_size=1, temperature=0.0,
                               vad_filter=False, condition_on_previous_text=False, initial_prompt=(prompt or None))
     return ' '.join(s.text.strip() for s in segs).strip(), getattr(info, 'language', lang)
 
 # ---- siapkan suara referensi -------------------------------------------------------------
 def decode_audio(data, rate=24000):
     import av, numpy as np
-    c = av.open(io.BytesIO(data))
+    if not data: raise RuntimeError('Rekaman kosong. Coba rekam lagi dan pastikan mikrofon menangkap suara.')
+    try:
+        c = av.open(io.BytesIO(data))
+    except Exception as e:
+        raise RuntimeError(f'Format audio tidak bisa dibaca ({type(e).__name__}: {e}). Coba rekam ulang atau pakai wav/mp3.')
     rs = av.AudioResampler(format='s16', layout='mono', rate=rate)
     out = []
-    for fr in c.decode(audio=0):
-        for r in rs.resample(fr): out.append(r.to_ndarray().reshape(-1))
-    for r in rs.resample(None): out.append(r.to_ndarray().reshape(-1))
-    c.close()
+    try:
+        for fr in c.decode(audio=0):
+            for r in rs.resample(fr): out.append(r.to_ndarray().reshape(-1))
+        for r in rs.resample(None): out.append(r.to_ndarray().reshape(-1))
+    finally:
+        c.close()
     if not out: raise RuntimeError('Tidak ada audio yang bisa dibaca dari berkas itu.')
     return np.concatenate(out).astype('float32') / 32768.0
 
