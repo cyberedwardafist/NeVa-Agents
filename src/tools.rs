@@ -149,8 +149,8 @@ pub fn definitions() -> Vec<ToolDef> {
         ToolDef {
             name: "run_command",
             risk: "exec",
-            description: format!("Jalankan perintah shell di komputer pengguna ({shell_desc}). Beri timeout_s untuk perintah lama. background=true untuk server/proses yang tidak selesai (mengembalikan PID + berkas log)."),
-            schema: json!({ "type": "object", "properties": { "command": { "type": "string" }, "cwd": { "type": "string" }, "shell": { "type": "string", "enum": ["powershell", "cmd", "bash", "sh"] }, "timeout_s": { "type": "integer" }, "background": { "type": "boolean" } }, "required": ["command"] }),
+            description: format!("Jalankan perintah shell di komputer pengguna ({shell_desc}). Beri timeout_s untuk perintah lama. background=true untuk server/proses yang tidak selesai (mengembalikan PID + berkas log). Bila laptop pembantu terhubung, perintah dijalankan di sana; isi on=\"local\" bila harus di laptop ini."),
+            schema: json!({ "type": "object", "properties": { "command": { "type": "string" }, "cwd": { "type": "string" }, "shell": { "type": "string", "enum": ["powershell", "cmd", "bash", "sh"] }, "timeout_s": { "type": "integer" }, "background": { "type": "boolean" }, "on": { "type": "string", "enum": ["local"] } }, "required": ["command"] }),
         },
         ToolDef {
             name: "web_search",
@@ -471,7 +471,7 @@ fn ps_chain(command: &str) -> String {
     build(&parts)
 }
 
-fn shell_for(kind: &str, command: &str) -> (&'static str, Vec<String>) {
+pub(crate) fn shell_for(kind: &str, command: &str) -> (&'static str, Vec<String>) {
     if cfg!(windows) {
         match kind {
             "cmd" => ("cmd.exe", vec!["/d".into(), "/s".into(), "/c".into(), command.into()]),

@@ -179,6 +179,12 @@ pub fn start_run(app: &AppState, chat_id: &str, args: StartArgs) -> Result<Value
         _ => "chat".to_string(),
     };
     let text = args.text.unwrap_or_default();
+    // Daftar tugas yang sudah selesai semua tidak dibawa ke pesan berikutnya; yang belum selesai tetap tampil.
+    let tasks_done = !text.trim().is_empty()
+        && chat["tasks"].as_array().is_some_and(|t| !t.is_empty() && t.iter().all(|x| x["status"] == "completed"));
+    if tasks_done {
+        chat["tasks"] = json!([]);
+    }
     // Skill yang disematkan: hanya yang ada dan aktif; disimpan di pesan ({id, name}) supaya tampil sebagai chip dan ikut terkirim ke model.
     let mut pins: Vec<Value> = Vec::new();
     if let (Some(ids), Some(base)) = (args.skills.as_ref(), app.store.dir("skills")) {
@@ -222,6 +228,9 @@ pub fn start_run(app: &AppState, chat_id: &str, args: StartArgs) -> Result<Value
     });
     app.runs.map.lock().unwrap().insert(chat_id.to_string(), run.clone());
     run.push(json!({ "type": "run_start", "model": model["id"] }));
+    if tasks_done {
+        run.push(json!({ "type": "tasks", "tasks": [] }));
+    }
     let out = json!({ "runId": run.id, "modelId": model["id"] });
     tokio::spawn(execute(app.clone(), run, chat, model, mode));
     Ok(out)

@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.4.6 (gabungan dengan 2.6.0)
+- Gabungan: **v2.6.0 (mode dua laptop lewat LAN)** + **v2.4.6-comfyui (ComfyUI dipasang dari dalam NeVa)**.
+- Baru: **ComfyUI dipasang dari dalam NeVa** (Model → Gambar & video). Kode, Python, PyTorch, dan modelnya ada di folder “Mesin & alat/comfyui”; menyala otomatis saat diminta membuat gambar, `--lowvram` untuk GPU ≤ 6 GB.
+- Baru: daftar **model gambar** terpisah dari model chat: unduh dari tautan `.safetensors`, atau pindahkan/salin dari berkas. Ukuran gambar bawaan bisa dipilih (mis. 512).
+- Berubah: di mode dua laptop, laptop 2 ikut menyalakan ComfyUI bawaan NeVa sendiri sebelum membuat gambar/video, dan dianggap siap membuat gambar bila ComfyUI-nya sudah terpasang (tidak harus sedang menyala).
+- Berubah: `src/comfy.rs` + `web/js/imgmodels.js` (baru), `src/agent.rs`, `src/connectors.rs`, `src/lan.rs`, `src/server.rs`, `src/main.rs`, `src/f5.rs`, `src/fsbrowse.rs`, `web/js/models.js`, `web/css/genstage.css`.
+
+## 2.6.0
+- Baru: **mode dua laptop lewat LAN** (Pengaturan → Perangkat). Mode 1: semua di laptop utama. Mode 2 (otomatis saat laptop 2 terdeteksi): perintah/build/skrip agen, ComfyUI, dan suara dikerjakan laptop 2; model tetap di laptop utama.
+- Perintah di laptop 2 memakai salinan folder kerja (tanpa .git, node_modules, target, venv, __pycache__; maks 300 MB) dan hasilnya disalin balik.
+- Keamanan: mati secara bawaan, hanya alamat pribadi, permintaan dan balasan ditandatangani HMAC. Server utama tetap 127.0.0.1.
+
+## 2.4.6
+- Baru: **animasi saat membuat gambar/video** di chat: awan titik bergerak (video ditambah deretan frame), waktu berjalan, lalu hasilnya muncul dari buram ke tajam, lengkap dengan tombol Unduh. Tanpa persen karangan. Mengikuti tema dan setelan kurangi gerak.
+- Baru: hasil **video** (mp4/webm) dari workflow video ComfyUI kini diambil dan diputar di chat.
+- Berubah: kotak **Daftar tugas** yang sudah selesai semua (mis. 3/3) kini hilang begitu pesan berikutnya dikirim. Kalau pesan itu butuh tugas baru, daftar baru muncul menggantikannya. Daftar yang belum selesai tetap tampil.
+
 ## 2.4.5
 - Baru: **progres NYATA di kartu "Sedang diunduh, dipasang & dihapus"** untuk tahap Memuat. Backend kini melaporkan langkah demi langkah, bukan animasi statis:
   - Ollama: Menjalankan Ollama → Memeriksa isi berkas (SHA-256, persen + byte) → Menautkan / **menyalin** (beda drive, persen + byte + kecepatan + sisa waktu) → Mendaftarkan (`ollama create`, keluarannya dibaca) → Menyetel konteks.

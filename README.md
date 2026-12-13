@@ -35,3 +35,12 @@ web/        UI (HTML/CSS/JS), ditanam ke .exe saat build
 installer/  skrip Inno Setup
 legacy/     acuan Node (hanya `desktop/main.cjs`; server Node asli ada di `base/` pada zip sumber)
 ```
+
+## Dua laptop (LAN)
+
+1. Pasang versi yang sama di kedua laptop, satu jaringan Wi-Fi/kabel.
+2. Laptop 2: **Pengaturan → Perangkat (LAN)** → nyalakan **Jadikan laptop ini pembantu** → **Salin kode**. Izinkan di Windows Firewall (Private).
+3. Laptop utama: menu yang sama → tempel kode → **Sambungkan**. Model tetap dipilih di laptop utama.
+4. Laptop 2 perlu punya alatnya sendiri: Node/Python/dll. untuk perintah, ComfyUI (konektor dinyalakan) untuk gambar/video, mesin suara untuk STT/TTS. Yang belum ada tetap dikerjakan laptop utama.
+
+Jangan port-forward 8899 dan jangan nyalakan di Wi-Fi umum: tanda tangan mencegah perintah palsu, tetapi isi tidak dienkripsi.

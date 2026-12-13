@@ -34,7 +34,9 @@ const MASK: &str = "••••••••";
 const CSP: &str = "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'";
 const FILE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:";
 const FILE_EXT: [&str; 15] = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "mp3", "wav", "ogg", "mp4", "webm", "txt", "md", "json"];
-const SECRETS: [&[&str]; 5] = [
+const SECRETS: [&[&str]; 7] = [
+    &["lan", "key"],
+    &["lan", "helper"],
     &["hfToken"],
     &["engine", "openaiKey"],
     &["connectors", "anythingllm", "apiKey"],
@@ -493,7 +495,16 @@ async fn fs_mkdir(body: Bytes) -> Res {
 
 async fn fs_browse(Query(q): Query<HashMap<String, String>>) -> Res {
     let p = q.get("path").cloned().unwrap_or_default();
-    Ok(Json(fsbrowse::browse(&p)?))
+    let exts = q.get("ext").map(String::as_str).unwrap_or("gguf");
+    Ok(Json(fsbrowse::browse(&p, &exts.split(',').collect::<Vec<_>>())?))
+}
+
+async fn comfy_status(State(st): State<AppState>) -> Res {
+    Ok(Json(crate::comfy::status(&st.store).await?))
+}
+
+async fn comfy_action(State(st): State<AppState>, Path(action): Path<String>, body: Bytes) -> Res {
+    Ok(Json(crate::comfy::action(&st, &action, &parse(&body)).await?))
 }
 
 async fn open_dir(State(st): State<AppState>, body: Bytes) -> Res {
@@ -1685,6 +1696,7 @@ pub async fn shutdown(app: &AppState) {
     app.skills.discard_all();
     app.llama.stop().await;
     app.voice.shutdown().await;
+    crate::comfy::global().stop().await;
 }
 
 fn mcp_dir(st: &AppState) -> Result<PathBuf, ApiError> {
@@ -1835,6 +1847,8 @@ pub async fn start() -> io::Result<Running> {
         .route("/api/setup/storage", post(setup_storage))
         .route("/api/fs/mkdir", post(fs_mkdir))
         .route("/api/fs/browse", get(fs_browse))
+        .route("/api/comfy", get(comfy_status))
+        .route("/api/comfy/:action", post(comfy_action))
         .route("/api/open-dir", post(open_dir))
         .route("/api/open-home", post(open_home))
         .route("/api/events", get(events))
@@ -1917,6 +1931,7 @@ pub async fn start() -> io::Result<Running> {
         .merge(crate::ollama::routes())
         .merge(crate::tidy::routes())
         .merge(crate::pets::routes())
+        .merge(crate::lan::routes())
         .merge(crate::graphify::routes())
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(320 * 1024 * 1024))
@@ -1927,6 +1942,8 @@ pub async fn start() -> io::Result<Running> {
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
+
+    crate::lan::autostart(&st).await;
 
     // Sambungkan server MCP di latar belakang (lambat bila perlu mengunduh paket).
     if let Some(dir) = st.store.dir("mcp") {

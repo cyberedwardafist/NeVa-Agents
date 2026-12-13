@@ -78,7 +78,7 @@ pub fn engine_installed(st: &Store) -> bool {
     venv_python(st).exists() && voice_dir_or_empty(st).join(".f5-ok").exists()
 }
 
-async fn try_run(cmd: &str, args: &[&str]) -> Option<String> {
+pub(crate) async fn try_run(cmd: &str, args: &[&str]) -> Option<String> {
     let mut c = tokio::process::Command::new(cmd);
     c.args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
     quiet(&mut c);
@@ -770,7 +770,7 @@ pub fn start_install(app: &AppState) -> Result<Value, ApiError> {
 }
 
 /// Jalankan perintah dengan keluaran per baris; bisa dibatalkan (proses dihentikan).
-async fn exec(cmd: &str, args: &[String], env: &[(&str, String)], on_line: Arc<dyn Fn(String) + Send + Sync>, cancel: &mut watch::Receiver<bool>) -> Result<(), String> {
+pub(crate) async fn exec(cmd: &str, args: &[String], env: &[(&str, String)], on_line: Arc<dyn Fn(String) + Send + Sync>, cancel: &mut watch::Receiver<bool>) -> Result<(), String> {
     let mut c = tokio::process::Command::new(cmd);
     c.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
     c.env("PYTHONUNBUFFERED", "1").env("PIP_DISABLE_PIP_VERSION_CHECK", "1").env("PYTHONIOENCODING", "utf-8");

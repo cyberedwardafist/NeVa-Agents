@@ -544,6 +544,9 @@ async fn h_stt(State(app): State<AppState>, Query(q): Query<HashMap<String, Stri
     let mime = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("audio/wav").to_string();
     let wake = q.get("wake").map(String::as_str) == Some("1");
     let engine = q.get("engine").cloned().unwrap_or_default();
+    if let Some(v) = crate::lan::remote_stt(&app, &body, &mime, wake, &engine).await {
+        return Ok(Json(v));
+    }
     transcribe(&app, body, &mime, wake, &engine).await.map(Json).map_err(|e| e_response(e, &["NO_STT", "NO_F5"]))
 }
 
@@ -557,7 +560,10 @@ async fn h_tts(State(app): State<AppState>, body: Bytes) -> Result<Response, Api
     let voice_id = b["voiceId"].as_str().filter(|s| !s.is_empty()).map(String::from);
     let speed = b["speed"].as_f64().or_else(|| b["speed"].as_str().and_then(|s| s.parse().ok())).filter(|s| *s != 0.0);
     let engine = if b["engine"].as_str() == Some("f5tts") { Some("f5tts") } else { None };
-    let r = synthesize(&app, &text, voice_id.as_deref(), speed, engine).await.map_err(|e| e_response(e, &["BROWSER_TTS", "NO_F5"]))?;
+    let r = match crate::lan::remote_tts(&app, &text, speed, engine).await {
+        Some(r) => r,
+        None => synthesize(&app, &text, voice_id.as_deref(), speed, engine).await.map_err(|e| e_response(e, &["BROWSER_TTS", "NO_F5"]))?,
+    };
     let mut res = Response::new(axum::body::Body::from(r.audio));
     let h = res.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_str(&r.mime).unwrap_or_else(|_| HeaderValue::from_static("audio/wav")));

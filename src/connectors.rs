@@ -94,8 +94,8 @@ pub fn tools(settings: &Value) -> Vec<ToolDef> {
         out.push(ToolDef {
             name: "comfyui_generate",
             risk: "net",
-            description: "Buat gambar lewat ComfyUI lokal (workflow teks→gambar). Gambar disimpan di folder kerja dan ditampilkan.".into(),
-            schema: json!({ "type": "object", "properties": { "prompt": { "type": "string" }, "negative": { "type": "string" }, "width": { "type": "integer" }, "height": { "type": "integer" }, "steps": { "type": "integer" }, "seed": { "type": "integer" } }, "required": ["prompt"] }),
+            description: "Buat gambar atau video lewat ComfyUI lokal. Workflow bawaan hanya teks→gambar; video butuh workflow video milik pengguna di Pengaturan → Konektor. Hasil disimpan di folder kerja dan ditampilkan.".into(),
+            schema: json!({ "type": "object", "properties": { "prompt": { "type": "string" }, "kind": { "type": "string", "enum": ["image", "video"], "description": "isi video bila yang diminta video" }, "negative": { "type": "string" }, "width": { "type": "integer" }, "height": { "type": "integer" }, "steps": { "type": "integer" }, "seed": { "type": "integer" }, "on": { "type": "string", "enum": ["local"] } }, "required": ["prompt"] }),
         });
     }
     if cfg(settings, "upscayl").is_some() {
@@ -249,6 +249,11 @@ pub async fn run(settings: &Value, workspace: Option<&Path>, name: &str, a: &Val
     }
 }
 
+/// Semua berkas keluaran ComfyUI: gambar, plus video dari node video (kuncinya `gifs`/`videos` pada sebagian node).
+fn output_media(outs: &Map<String, Value>) -> Vec<&Value> {
+    outs.values().flat_map(|o| ["images", "gifs", "videos"].into_iter().flat_map(move |k| o[k].as_array().into_iter().flatten())).collect()
+}
+
 /// `.txt` terbaru di samping berkas (nama diawali nama berkas), hanya bila dibuat dalam 1 jam terakhir.
 fn newest_transcript(f: &Path) -> Option<PathBuf> {
     let dir = f.parent()?;
@@ -268,10 +273,21 @@ fn newest_transcript(f: &Path) -> Option<PathBuf> {
     if fresh { Some(p) } else { None }
 }
 
-async fn comfy_generate(settings: &Value, workspace: Option<&Path>, a: &Value, abort: &mut watch::Receiver<bool>, images: &mut Vec<String>) -> Result<ToolOut, String> {
+pub(crate) async fn comfy_generate(settings: &Value, workspace: Option<&Path>, a: &Value, abort: &mut watch::Receiver<bool>, images: &mut Vec<String>) -> Result<ToolOut, String> {
     let c = cfg(settings, "comfyui").ok_or("Konektor ComfyUI belum dinyalakan.")?;
     let url = base(&c["url"]);
     let client = reqwest::Client::new();
+    let video = a["kind"].as_str() == Some("video");
+    if video && txt(&c["workflowPath"]).is_empty() {
+        return Err("Video butuh workflow video milikmu. Pilih berkas workflow API di Pengaturan → Konektor → ComfyUI.".into());
+    }
+    // Ukuran bawaan dari halaman Model → Gambar & video (GPU kecil lebih cocok 512).
+    let mut a = a.clone();
+    if let (Some(size), Some(o)) = (c["size"].as_i64().filter(|n| *n > 0), a.as_object_mut()) {
+        o.entry("width").or_insert(json!(size));
+        o.entry("height").or_insert(json!(size));
+    }
+    let a = &a;
     let graph = if !txt(&c["workflowPath"]).is_empty() {
         let raw = std::fs::read_to_string(txt(&c["workflowPath"])).map_err(|e| format!("Workflow tidak terbaca: {e}"))?;
         let tpl: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}')).map_err(|e| format!("Workflow bukan JSON yang valid: {e}"))?;
@@ -293,7 +309,7 @@ async fn comfy_generate(settings: &Value, workspace: Option<&Path>, a: &Value, a
             ckpt = oi.as_ref().and_then(|o| o["CheckpointLoaderSimple"]["input"]["required"]["ckpt_name"][0][0].as_str()).unwrap_or("").to_string();
         }
         if ckpt.is_empty() {
-            return Err("ComfyUI tidak punya checkpoint. Taruh model di ComfyUI/models/checkpoints atau isi workflow sendiri di Pengaturan → Konektor.".into());
+            return Err("ComfyUI tidak punya checkpoint. Tambahkan model di halaman Model → Gambar & video, atau isi workflow sendiri di Pengaturan → Konektor.".into());
         }
         comfy_workflow(a, &ckpt)
     };
@@ -305,7 +321,7 @@ async fn comfy_generate(settings: &Value, workspace: Option<&Path>, a: &Value, a
     }
     let qj: Value = q.json().await.map_err(|e| e.to_string())?;
     let pid = qj["prompt_id"].as_str().ok_or("ComfyUI tidak mengembalikan prompt_id.")?.to_string();
-    let deadline = std::time::Instant::now() + Duration::from_secs(15 * 60);
+    let deadline = std::time::Instant::now() + Duration::from_secs(if video { 60 * 60 } else { 15 * 60 });
     while std::time::Instant::now() < deadline {
         if *abort.borrow() {
             return Err("Dibatalkan".into());
@@ -321,30 +337,28 @@ async fn comfy_generate(settings: &Value, workspace: Option<&Path>, a: &Value, a
         }
         if let Some(outs) = rec["outputs"].as_object() {
             let mut files: Vec<String> = Vec::new();
-            for o in outs.values() {
-                for im in o["images"].as_array().into_iter().flatten() {
-                    let fname = txt(&im["filename"]);
-                    let img = send(
-                        client.get(format!("{url}/view")).query(&[("filename", fname), ("subfolder", txt(&im["subfolder"])), ("type", im["type"].as_str().filter(|t| !t.is_empty()).unwrap_or("output"))]),
-                        abort,
-                    )
-                    .await?;
-                    let bytes = img.bytes().await.map_err(|e| e.to_string())?;
-                    let ws = workspace.ok_or("Pilih lokasi penyimpanan dulu.")?;
-                    // nama berkas dari server tidak dipercaya: ambil bagian akhirnya saja (cegah path traversal)
-                    let safe = Path::new(fname).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "gambar.png".into());
-                    let ms = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-                    let dest = ws.join("gambar").join(format!("{ms}-{safe}"));
-                    if let Some(p) = dest.parent() {
-                        std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
-                    }
-                    std::fs::write(&dest, &bytes).map_err(|e| e.to_string())?;
-                    files.push(s(&dest));
+            for im in output_media(outs) {
+                let fname = txt(&im["filename"]);
+                let img = send(
+                    client.get(format!("{url}/view")).query(&[("filename", fname), ("subfolder", txt(&im["subfolder"])), ("type", im["type"].as_str().filter(|t| !t.is_empty()).unwrap_or("output"))]),
+                    abort,
+                )
+                .await?;
+                let bytes = img.bytes().await.map_err(|e| e.to_string())?;
+                let ws = workspace.ok_or("Pilih lokasi penyimpanan dulu.")?;
+                // nama berkas dari server tidak dipercaya: ambil bagian akhirnya saja (cegah path traversal)
+                let safe = Path::new(fname).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "gambar.png".into());
+                let ms = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+                let dest = ws.join("gambar").join(format!("{ms}-{safe}"));
+                if let Some(p) = dest.parent() {
+                    std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
                 }
+                std::fs::write(&dest, &bytes).map_err(|e| e.to_string())?;
+                files.push(s(&dest));
             }
             if !files.is_empty() {
                 images.extend(files.iter().cloned()); // ditampilkan UI lewat result.images (bagian 2)
-                return ok(format!("Gambar dibuat:\n{}", files.join("\n")));
+                return ok(format!("{} dibuat:\n{}", if video { "Video" } else { "Gambar" }, files.join("\n")));
             }
         }
         pause(1500, abort).await?;
@@ -355,6 +369,13 @@ async fn comfy_generate(settings: &Value, workspace: Option<&Path>, a: &Value, a
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keluaran_video_ikut_diambil() {
+        let o = json!({ "1": { "images": [{ "filename": "a.png" }] }, "2": { "gifs": [{ "filename": "b.mp4" }] }, "3": { "videos": [{ "filename": "c.webm" }] } });
+        let n: Vec<&str> = output_media(o.as_object().unwrap()).iter().filter_map(|x| x["filename"].as_str()).collect();
+        assert_eq!(n, ["a.png", "b.mp4", "c.webm"]);
+    }
 
     #[test]
     fn tools_hanya_untuk_konektor_yang_menyala() {

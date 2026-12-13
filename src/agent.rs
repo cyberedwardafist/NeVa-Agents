@@ -797,10 +797,18 @@ async fn exec_call(cx: &mut AgentCtx<'_>, env: &Env, chat: &mut Value, mi: usize
         set_result_files(&run, chat, mi, ci, &id, st, text, started, &files);
         return;
     }
-    let result = if crate::wslbox::is_tool(&name) {
+    // Mode 2: laptop 2 terdeteksi → pekerjaan berat dikirim ke sana. Izin sudah diperiksa di atas.
+    let result = if let Some(r) = crate::lan::offload(&cx.app, &name, &args_obj, &mut tctx).await {
+        r
+    } else if crate::wslbox::is_tool(&name) {
         crate::wslbox::run(loc.root.as_deref(), env.workspace_dir.as_deref(), &name, &args_obj, &mut tctx).await
     } else if crate::connectors::is_connector(&name) {
-        crate::connectors::run(&cx.app.store.load_settings(), env.workspace_dir.as_deref(), &name, &args_obj, &mut tctx).await
+        // ComfyUI pasangan NeVa dinyalakan sendiri saat dibutuhkan.
+        let ready = if name == "comfyui_generate" { crate::comfy::global().ensure_running(&cx.app.store, &mut tctx.abort.clone()).await } else { Ok(()) };
+        match ready {
+            Ok(()) => crate::connectors::run(&cx.app.store.load_settings(), env.workspace_dir.as_deref(), &name, &args_obj, &mut tctx).await,
+            Err(e) => Err(e),
+        }
     } else {
         tools::run(&name, &args_obj, &mut tctx).await
     };

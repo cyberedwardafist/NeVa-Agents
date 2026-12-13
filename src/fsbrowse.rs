@@ -43,7 +43,7 @@ pub fn roots() -> Vec<Value> {
     out
 }
 
-pub fn browse(dir: &str) -> Result<Value, String> {
+pub fn browse(dir: &str, exts: &[&str]) -> Result<Value, String> {
     if dir.is_empty() {
         return Ok(json!({ "path": "", "parent": null, "roots": roots(), "entries": [] }));
     }
@@ -60,7 +60,7 @@ pub fn browse(dir: &str) -> Result<Value, String> {
         let Ok(ft) = e.file_type() else { continue };
         if ft.is_dir() {
             dirs_.push((name, p));
-        } else if name.to_lowercase().ends_with(".gguf") {
+        } else if exts.iter().any(|x| name.to_lowercase().ends_with(&format!(".{x}"))) {
             let size = e.metadata().map(|m| m.len()).unwrap_or(0);
             files.push((name, p, size));
         }

@@ -598,3 +598,31 @@ async fn mode_skill_tidak_valid_ditolak_dan_default_otomatis() {
     assert_eq!(st, 200);
     assert_eq!(s["skillMode"], "tanya");
 }
+
+#[tokio::test]
+async fn daftar_tugas_selesai_dibersihkan_di_pesan_berikutnya() {
+    let done = json!({ "tasks": [{ "text": "a", "status": "completed" }] });
+    let open = json!({ "tasks": [{ "text": "b", "status": "pending" }] });
+    let (base, _) = start_llm(vec![Reply::Tool("update_tasks", done), Reply::Text("ok"), Reply::Tool("update_tasks", open), Reply::Text("ok"), Reply::Text("ok")]).await;
+    let app = App::start(&[]);
+    seed_model(&app, &base);
+    let (id, _) = run_chat(&app, "satu", "chat", &|_| "allow").await;
+    let tasks = || async { app.api("GET", &format!("/api/chats/{id}"), None).await.1["tasks"].clone() };
+    let send = |text: &'static str| {
+        let (app, id) = (&app, &id);
+        async move {
+            let (st, r) = app.api("POST", &format!("/api/chats/{id}/run"), Some(json!({ "text": text, "modelId": "fake" }))).await;
+            assert_eq!(st, 202, "{r}");
+            let t0 = Instant::now();
+            while app.api("GET", &format!("/api/chats/{id}"), None).await.1["run"] != Value::Null {
+                assert!(t0.elapsed() < Duration::from_secs(20));
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    };
+    assert_eq!(tasks().await.as_array().unwrap().len(), 1);
+    send("dua").await; // daftar selesai dibuang, model membuat daftar baru
+    assert_eq!(tasks().await[0]["text"], "b");
+    send("tiga").await; // belum selesai: tetap ada
+    assert_eq!(tasks().await[0]["text"], "b");
+}

@@ -4,6 +4,7 @@ import { get, post, put, patch, del } from './api.js';
 import { S, on, emit } from './store.js';
 import { postGuarded, patchGuarded } from './safety.js';
 import { changeLocation } from './storage-ui.js';
+import { mountImageModels } from './imgmodels.js';
 
 const STAGE = { bongkar: 'Membongkar dari memori', ekstrak: 'Menyimpan GGUF', daftar: 'Menghapus dari daftar', berkas: 'Menghapus berkas', selesai: 'Selesai', salin: 'Menyalin', unduh: 'Mengunduh', verifikasi: 'Memverifikasi', mesin: 'Memasang mesin', siapkan: 'Menyiapkan', muat: 'Memuat', siap: 'Siap' };
 const STATE_TXT = { queued: 'Mengantre…', downloading: 'Mengunduh', verifying: 'Memverifikasi berkas', preparing: 'Menyiapkan', loading: 'Memuat model ke memori', paused: 'Dijeda', error: 'Gagal', ready: 'Siap dipakai', canceled: 'Dibatalkan' };
@@ -212,7 +213,7 @@ function addModelForm({ continuation = null, prefill = '', isModal = false, star
 }
 
 // Penelusur berkas GGUF di komputer (jalan di sisi server, jadi bisa melihat semua drive/hardisk).
-export function pickPath(start, onPick, { folder = false, title = null, lead = null } = {}) {
+export function pickPath(start, onPick, { folder = false, title = null, lead = null, ext = '' } = {}) {
   const pathIn = h('input', { class: 'inp mono', placeholder: 'ketik path folder lalu Enter' });
   const list = h('div', { class: 'list', style: { maxHeight: '46vh', overflow: 'auto' } });
   const sel = { file: null };
@@ -226,12 +227,12 @@ export function pickPath(start, onPick, { folder = false, title = null, lead = n
     sel.file = null; pickBtn.disabled = !folder;
     list.replaceChildren(h('div', { class: 'li muted' }, 'Memuat…'));
     try {
-      cur = await get(`/api/fs/browse?path=${encodeURIComponent(p || '')}`);
+      cur = await get(`/api/fs/browse?path=${encodeURIComponent(p || '')}${ext ? `&ext=${ext}` : ''}`);
       pathIn.value = cur.path; upBtn.disabled = cur.parent == null; if (folder) pickBtn.disabled = !cur.path;
       const items = cur.path === '' ? cur.roots.map((r) => row(r.kind === 'drive' ? 'box' : 'folder', r.name, r.path, () => go(r.path))) :
         cur.entries.filter((e) => !folder || e.type === 'dir').map((e) => e.type === 'dir' ? row('folder', e.name, '', () => go(e.path)) :
           row('file', e.name, bytes(e.size), (ev) => { list.querySelectorAll('.li').forEach((x) => (x.style.background = '')); ev.currentTarget.style.background = 'var(--accent-soft)'; sel.file = e.path; pickBtn.disabled = false; }, () => { md.close(); onPick(e.path); }));
-      list.replaceChildren(...(items.length ? items : [h('div', { class: 'li muted' }, cur.path === '' ? 'Tidak ada lokasi.' : 'Tidak ada folder atau berkas .gguf di sini.')]));
+      list.replaceChildren(...(items.length ? items : [h('div', { class: 'li muted' }, cur.path === '' ? 'Tidak ada lokasi.' : ext ? 'Tidak ada folder atau berkas model di sini.' : 'Tidak ada folder atau berkas .gguf di sini.')]));
     } catch (e) { list.replaceChildren(h('div', { class: 'li', style: { color: 'var(--danger)' } }, e.message)); }
   }
   pathIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(pathIn.value.trim()); });
@@ -244,22 +245,24 @@ export function pickPath(start, onPick, { folder = false, title = null, lead = n
 
 // ---------- halaman Model: dua halaman — Terpasang | Tambah & unduhan ----------
 export function mountModels(main, sub = 'terpasang') {
-  const page = sub === 'tambah' ? 'tambah' : 'terpasang';
+  const page = sub === 'tambah' || sub === 'gambar' ? sub : 'terpasang';
   const tabsBox = h('div'); const body = h('div');
   const root = h('div', { class: 'page' }, h('div', { class: 'page-in' },
     h('h1', {}, 'Model'),
-    h('p', { class: 'lead' }, page === 'tambah' ? 'Tambahkan model baru dan pantau yang sedang diunduh atau dipasang.' : 'Model AI yang dipakai NeVa, dipisah menurut cara menjalankannya: llama.cpp, Ollama, atau API.'),
+    h('p', { class: 'lead' }, page === 'gambar' ? 'Mesin dan model untuk membuat gambar atau video. Terpisah dari model chat.' : page === 'tambah' ? 'Tambahkan model baru dan pantau yang sedang diunduh atau dipasang.' : 'Model AI yang dipakai NeVa, dipisah menurut cara menjalankannya: llama.cpp, Ollama, atau API.'),
     tabsBox, body));
   main.replaceChildren(h('div', { class: 'topbar' }, h('button', { class: 'ic-btn burger', onclick: toggleSidebar, 'aria-label': 'Buka/tutup sidebar', title: 'Buka/tutup sidebar (Ctrl B)' }, icon('menu')), h('h1', {}, '')), root);
 
   const drawTabs = () => {
     const running = S.state.jobs.filter((j) => ACTIVE.includes(j.state)).length;
-    const t = (k, label, n, hl) => h('button', { class: page === k ? 'on' : '', onclick: () => { location.hash = k === 'tambah' ? '#/model/tambah' : '#/model'; } }, label, n ? h('span', { class: `cnt ${hl ? 'live' : ''}` }, n) : null);
-    tabsBox.replaceChildren(h('div', { class: 'tabs' }, t('terpasang', 'Terpasang', S.state.models.length), t('tambah', 'Tambah & unduhan', running, true)));
+    const t = (k, label, n, hl) => h('button', { class: page === k ? 'on' : '', onclick: () => { location.hash = k === 'terpasang' ? '#/model' : `#/model/${k}`; } }, label, n ? h('span', { class: `cnt ${hl ? 'live' : ''}` }, n) : null);
+    tabsBox.replaceChildren(h('div', { class: 'tabs' }, t('terpasang', 'Terpasang', S.state.models.length), t('tambah', 'Tambah & unduhan', running, true), t('gambar', 'Gambar & video')));
   };
   drawTabs();
   const offs = [];
-  if (page === 'terpasang') {
+  if (page === 'gambar') {
+    offs.push(mountImageModels(body), on('state', drawTabs));
+  } else if (page === 'terpasang') {
     const ui = installedView(body);
     offs.push(on('state', () => { drawTabs(); ui.draw(); }), on('engine', () => ui.draw()));
   } else {

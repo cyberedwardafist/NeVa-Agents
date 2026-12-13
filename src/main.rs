@@ -34,6 +34,8 @@ mod graphify;
 mod hf;
 mod home;
 mod jobs;
+mod comfy;
+mod lan;
 mod ollama;
 mod pets;
 mod pyportable;

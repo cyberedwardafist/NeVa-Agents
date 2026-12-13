@@ -94,6 +94,7 @@ pub fn default_settings(workspace: Option<&Path>) -> Value {
                      "f5": { "voiceId": "", "preset": "indof5", "ckpt": "", "vocab": "", "nfe": 32, "speed": 1, "device": "auto" } }
         },
         "pythonOwn": true,
+        "lan": { "share": false, "port": 8899, "key": "", "helper": "", "exec": true, "media": true, "voice": true },
         "hfToken": "",
         "systemPrompt": "",
         "connectors": {

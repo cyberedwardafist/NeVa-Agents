@@ -10,13 +10,14 @@ import { extOf, fmtBytes } from './fputil.js';
 import { createSlash, renderPins, skillChips, skillPickCard } from './skillpick.js';
 import { approvalPanel } from './approval.js';
 import { parseAttachments, withMarkers, paintAttachRow, sentRow } from './attach.js';
+import { createStage, mediaKind } from './genstage.js';
 
 const TOOL_LABEL = {
   read_file: 'Baca berkas', write_file: 'Tulis berkas', edit_file: 'Ubah berkas', list_dir: 'Lihat folder', search_files: 'Cari di berkas',
   run_command: 'Jalankan perintah', web_search: 'Cari di web', web_fetch: 'Buka halaman', open_path: 'Buka', launch_app: 'Jalankan aplikasi',
   screenshot: 'Tangkapan layar', send_keys: 'Kirim tombol', use_skill: 'Pakai skill', suggest_skills: 'Saran skill',
   update_tasks: 'Perbarui tugas', present_files: 'Serahkan berkas', memory_save: 'Simpan memori', memory_read: 'Baca memori', anythingllm_ask: 'Tanya AnythingLLM',
-  comfyui_generate: 'Buat gambar (ComfyUI)', upscayl_run: 'Upscayl', buzz_transcribe: 'Transkripsi (Buzz)',
+  comfyui_generate: 'Buat gambar/video (ComfyUI)', upscayl_run: 'Upscayl', buzz_transcribe: 'Transkripsi (Buzz)',
 };
 const TOOL_ICON = { read_file: 'file', write_file: 'file', edit_file: 'edit', search_files: 'search', run_command: 'term', web_search: 'globe', web_fetch: 'globe', screenshot: 'image', comfyui_generate: 'image', upscayl_run: 'image', list_dir: 'folder', use_skill: 'bolt', suggest_skills: 'bolt', update_tasks: 'menu', present_files: 'download' };
 const MODE_LABEL = { sandbox: 'Ruang aman', tanya: 'Tanya dulu', 'auto-edit': 'Edit otomatis', penuh: 'Akses penuh' };
@@ -324,7 +325,7 @@ function imagesOf(name, args, result) {
   if (['read_file', 'write_file', 'edit_file'].includes(name) && typeof args?.path === 'string' && IMG_RE.test(args.path)) out.push(absPath(args.path));
   for (const f of result?.images || []) out.push(f);
   for (const f of result?.files || []) if (!f.dir && IMG_RE.test(f.name || f.path || '')) out.push(f.path);
-  return [...new Set(out)];
+  return [...new Set(out)].filter((p) => IMG_RE.test(p)); // video hasil tidak bisa dijadikan thumbnail
 }
 
 const CAT = { run_command: 'run', read_file: 'read', list_dir: 'read', search_files: 'read', write_file: 'write', edit_file: 'write', web_search: 'web', web_fetch: 'web', present_files: 'share' };
@@ -384,6 +385,7 @@ function consolidate() {
     const host = hasFinal ? last : turn.at(-1);
     const g = makeGroup();
     const mrefs = { calls: new Map(), group: g };
+    const stages = turn.flatMap((r) => [...r.root.querySelectorAll('.gen')]); // jangan ikut terbuang bersama pesan antara
     for (const r of inter) {
       if (r.think) g.list.append(r.think.el);
       if (r.msg.content) { r.text.classList.remove('cursor'); g.list.append(h('div', { class: 'narr' }, r.text)); }
@@ -395,6 +397,7 @@ function consolidate() {
     updateGroup(mrefs);
     if (g.list.querySelector('img.shot')) g.el.open = true;
     host.root.querySelector('.body').prepend(g.el);
+    g.el.after(...stages);
   }
 }
 
@@ -448,6 +451,12 @@ function addCall(refs, c) {
   refs.calls.set(c.callId, ref);
   V.callIndex ||= new Map(); V.callIndex.set(c.callId, ref);
   groupOf(refs).list.append(el);
+  const kind = mediaKind(c.name, c.args);
+  if (kind) { // di luar kelompok alat, supaya animasi dan hasilnya langsung terlihat
+    ref.stage = createStage(kind, c.args, { live: !c.result, fileUrl: imgUrl, open: (p) => lightbox(p, baseName(p)) });
+    refs.root.querySelector('.body').append(ref.stage.el);
+    if (c.status === 'waiting') ref.stage.wait();
+  }
   if (c.result) fillResult(ref, c.status, c.result);
   updateGroup(refs);
 }
@@ -473,10 +482,11 @@ function fillResult(ref, status, r) {
   ref.resBox.replaceChildren(h('div', { class: 'lbl' }, status === 'done' ? 'Hasil' : 'Hasil / galat'), h('pre', {}, r.text || '(kosong)'));
   // Berkas yang diserahkan tampil sebagai kartu di akhir jawaban (lihat showShared), bukan di dalam alat.
   if (ref.name !== 'present_files') for (const f of r.files || []) ref.resBox.append(fileCard(f));
-  for (const f of r.images || []) ref.resBox.append(h('img', { class: 'shot', src: imgUrl(f), alt: 'gambar hasil', style: { cursor: 'zoom-in' }, onclick: () => lightbox(f, baseName(f)) }));
+  ref.stage?.finish(status, r);
+  if (!ref.stage) for (const f of r.images || []) ref.resBox.append(h('img', { class: 'shot', src: imgUrl(f), alt: 'gambar hasil', style: { cursor: 'zoom-in' }, onclick: () => lightbox(f, baseName(f)) }));
   setImgs(ref, imagesOf(ref.name, ref.args, r));
   if (r.ms != null) ref.sum.querySelector(':scope > .faint')?.remove();
-  if (r.images?.length) { ref.el.open = true; if (ref.refs?.group) ref.refs.group.el.open = true; }
+  if (r.images?.length && !ref.stage) { ref.el.open = true; if (ref.refs?.group) ref.refs.group.el.open = true; }
   if (r.ms != null) ref.sum.append(h('span', { class: 'faint small' }, r.ms < 1000 ? `${r.ms} ms` : `${(r.ms / 1000).toFixed(1)} dtk`));
   if (ref.refs) updateGroup(ref.refs);
 }
@@ -493,6 +503,7 @@ const rel = (ts) => {
 function finalize(msgs) {
   if (!V) return;
   consolidate();
+  for (const c of V.callIndex?.values() || []) c.stage?.finish('stopped'); // yang sudah selesai tidak terpengaruh
   V.list.querySelectorAll('.acts, .shared-files').forEach((e) => e.remove());
   const byRoot = new Map([...V.refs.values()].map((r) => [r.root, r]));
   const roots = [...V.list.children].filter((e) => e.classList.contains('msg'));
@@ -712,8 +723,8 @@ function handle(ev) {
     case 'tool_call': quietActivity(); chatBus.emit({ type: 'tool', label: toolLabel(ev.name) }); { const r = V.refs.get(V.lastAssistant); if (r) addCall(r, { callId: ev.callId, name: ev.name, args: ev.args, desc: ev.desc, status: 'running' }); scrollEnd(); break; }
     case 'approval': quietActivity(); showApproval(ev); chatBus.emit({ type: 'approval', label: toolLabel(ev.name), danger: !!ev.danger, detail: argSummary(ev.name, ev.args), answer: (d) => post(`/api/chats/${V.chat.id}/approve`, { id: ev.id, decision: d }).then(() => dropApproval(ev.callId)) }); break;
     case 'skill_pick': showSkillPick(ev); break;
-    case 'tool_waiting': { const c = V.callIndex?.get(ev.callId); if (c) { c.status = 'waiting'; c.sum.firstChild.replaceWith(statusIcon('waiting')); updateGroup(c.refs); } break; }
-    case 'tool_running': { const c = V.callIndex?.get(ev.callId); if (c) { quietActivity(); c.status = 'running'; c.sum.firstChild.replaceWith(statusIcon('running')); updateGroup(c.refs); } break; }
+    case 'tool_waiting': { const c = V.callIndex?.get(ev.callId); if (c) { c.status = 'waiting'; c.sum.firstChild.replaceWith(statusIcon('waiting')); c.stage?.wait(); updateGroup(c.refs); } break; }
+    case 'tool_running': { const c = V.callIndex?.get(ev.callId); if (c) { quietActivity(); c.status = 'running'; c.sum.firstChild.replaceWith(statusIcon('running')); c.stage?.run(); updateGroup(c.refs); } break; }
     case 'tool_output': { quietActivity(); const c = V.callIndex?.get(ev.callId); if (c) { if (!c.live) { c.live = h('pre', {}); c.resBox.append(h('div', { class: 'lbl' }, 'Keluaran langsung'), c.live); } c.live.textContent = (c.live.textContent + ev.delta).slice(-6000); } break; }
     case 'tool_result': { const c = V.callIndex?.get(ev.callId); if (c) { fillResult(c, ev.status, ev.result); setActivity('Menunggu langkah berikutnya…'); if (ev.result.files?.length) { if (c.name === 'present_files') V.runFiles.push(...ev.result.files); openFile(ev.result.files[0]); } } dropApproval(ev.callId); break; }
     case 'tasks': renderTasks(ev.tasks); break;
@@ -797,7 +808,10 @@ function clearApprovals() {
   V.dock?.replaceChildren();
 }
 
+const allDone = (tasks) => !!tasks?.length && tasks.every((t) => t.status === 'completed');
+
 function renderTasks(tasks) {
+  V.tasks = tasks;
   V.tasksBox.replaceChildren();
   if (!tasks?.length) return;
   const done = tasks.filter((t) => t.status === 'completed').length;
@@ -917,6 +931,8 @@ async function submit() {
     const sentPins = V.pins.splice(0); V.paintPins();
     if (V.list.querySelector('.hero2')) V.list.replaceChildren();
     V.list.append(userBubble(text, [], Date.now(), '', null, sentPins));
+    const doneTasks = allDone(V.tasks) ? V.tasks : null;
+    if (doneTasks) renderTasks([]); // tugas lama sudah selesai; daftar baru muncul kalau model membuatnya
     if (models.length) showActivity();
     scrollEnd(true);
     if (!models.length) { // belum ada model → pasang dulu, perintah ini otomatis jalan setelahnya
@@ -926,6 +942,7 @@ async function submit() {
     }
     try { await post(`/api/chats/${V.chat.id}/run`, { text, modelId: V.modelId, skills: sentPins.map((p) => p.id) }); } catch (e) {
       if (e.code === 'NO_MODEL') { hideActivity(); openAddModel({ continuation: { chatId: V.chat.id, text } }); return; }
+      if (doneTasks) renderTasks(doneTasks);
       V.ta.value = shown; V.files = sentFiles; renderAttach(); V.pins.push(...sentPins); V.paintPins(); throw e;
     }
     subscribe(); emit('chats');
