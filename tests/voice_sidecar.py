@@ -227,5 +227,37 @@ class DirectFetchTest(unittest.TestCase):
         self.assertIn('koneksi', self.m.explain(cx.exception).lower())
 
 
+class TidakSalingBlokir(unittest.TestCase):
+    """Regresi (diperbaiki di v2.5.4): /prep ikut antre di kunci global saat /warm mengunduh model 1 GB+, lalu kena batas 120 dtk
+    ("Sidecar suara galat: error sending request for url .../prep"). Kini /prep dan unduhan model tidak saling menunggu."""
+    def test_prep_jalan_selagi_model_diunduh(self):
+        import http.client, json, threading, time
+        from http.server import ThreadingHTTPServer
+        m = load_module()
+        started, release = threading.Event(), threading.Event()
+        def slow_fetch(preset, cache=None):
+            started.set(); release.wait(30); raise RuntimeError('unduhan dihentikan tes')
+        m.fetch_tts = slow_fetch
+        install_fakes(FakeTorch())
+        srv = ThreadingHTTPServer(('127.0.0.1', 0), m.H); srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        port = srv.server_address[1]
+        def post(path, body):
+            c = http.client.HTTPConnection('127.0.0.1', port, timeout=20); c.request('POST', path, body); r = c.getresponse(); return r.status, r.read()
+        w = threading.Thread(target=lambda: post('/warm', json.dumps({'what': 'tts', 'preset': 'indof5'}).encode()), daemon=True); w.start()
+        self.assertTrue(started.wait(10), 'unduhan harus sudah berjalan')
+        t = np.linspace(0, 3, 72000, endpoint=False); pcm = (np.sin(2 * np.pi * 220 * t) * 0.3 * 32767).astype('<i2')
+        buf = io.BytesIO()
+        with wave.open(buf, 'wb') as f: f.setnchannels(1); f.setsampwidth(2); f.setframerate(24000); f.writeframes(pcm.tobytes())
+        try:
+            import av  # noqa
+        except ImportError:
+            release.set(); srv.shutdown(); self.skipTest('PyAV tidak terpasang')
+        out = os.path.join(tempfile.mkdtemp(), 'ref.wav')
+        t0 = time.time(); code, body = post('/prep?out=' + out.replace('\\', '%5C'), buf.getvalue())
+        release.set(); srv.shutdown()
+        self.assertEqual(code, 200, body); self.assertLess(time.time() - t0, 5, '/prep menunggu unduhan model')
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

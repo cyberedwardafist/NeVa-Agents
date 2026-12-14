@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.5.4
+- **Perbaikan: "Sidecar suara galat: error sending request for url (…/prep?out=…ref.wav)" di langkah *Membersihkan & memotong suara*.** Penyebab: sidecar hanya punya satu kunci global untuk semua pekerjaan. Selagi model F5-TTS (±1 GB, di internet lambat bisa 15+ menit) diunduh, `/prep` (yang hanya memotong rekaman dengan numpy dan tidak butuh model) ikut antre di belakang kunci itu sampai kena batas 120 dtk, lalu NeVa melaporkan "error sending request". Unduhan sendiri tetap jalan di latar, jadi percobaan ulang menumpuk.
+  - `/prep` tidak lagi memakai kunci inferensi. Kunci inferensi kini hanya dipegang saat benar-benar menjalankan model.
+  - Unduh/muat model F5-TTS dan model pendengaran dipindah ke kunci pemuatan sendiri (satu unduhan per model; permintaan kedua menunggu lalu memakai hasilnya, tidak mengunduh dua kali).
+  - Langkah *Mentranskripsi ucapan* kini memuat/mengunduh model pendengaran lebih dulu dengan batas waktu panjang (sebelumnya `/stt` dibatasi 180 dtk, tidak cukup bila model belum ada).
+  - Pesan galat batas waktu kini jelas: "Sidecar suara tidak menjawab dalam N dtk (kemungkinan sedang mengunduh/memuat model)…", bukan "error sending request".
+  - Tes regresi: `tests/voice_sidecar.py` → `TidakSalingBlokir` (gagal di kode lama, lolos sekarang).
+- Berubah: `src/voice_assets/neva_voice.py`, `src/f5.rs`, `tests/voice_sidecar.py`, `Cargo.toml`, `Cargo.lock`.
+
 ## 2.5.3
 - **Perbaikan: "Berkas model hilang dari cache dan unduhan ulang otomatis belum berhasil" (F5-TTS).** Model F5-TTS dan vocoder kini diunduh langsung lewat HTTP sebagai berkas biasa di folder cache (tanpa tautan simbolik/blobs Hugging Face yang sering rusak di Windows). Unduhan bisa dilanjutkan dari byte terakhir, ukurannya diperiksa, dan berkas rusak/terpotong diunduh ulang otomatis. Vocoder dimuat dari folder lokal. `HF_ENDPOINT` (cermin) dihormati. Bila berkas hilang setelah diunduh, pesan galat menyebut kemungkinan antivirus dan folder yang perlu dikecualikan. Tanpa terminal: cukup tekan Periksa model.
 - **Log nyata di layar unggah suara.** Panel log berwaktu (langkah NeVa + baris sidecar + log laptop 2) dan bar unduhan model dengan MB/dtk, bukan hanya animasi. Log pemasangan mesin menampilkan 10 baris.

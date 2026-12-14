@@ -7,7 +7,10 @@ import argparse, io, json, os, re, sys, threading, time, wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-LOCK = threading.Lock()          # satu inferensi pada satu waktu (GPU/CPU)
+LOCK = threading.Lock()          # satu inferensi pada satu waktu (GPU/CPU). HANYA inferensi: unduh/muat model dan /prep tidak boleh memegangnya,
+                                 # kalau tidak, unduhan model 1 GB+ membuat /prep, /stt, /tts menunggu sampai kena batas waktu.
+LOAD_TTS = threading.RLock()     # satu pemuatan/unduhan model F5-TTS pada satu waktu (permintaan kedua menunggu, lalu memakai hasilnya)
+LOAD_STT = threading.RLock()     # idem untuk model pendengaran
 STATE = {'stt': {'model': None, 'name': None, 'loading': False, 'error': None},
          'tts': {'model': None, 'key': None, 'loading': False, 'error': None}, 'device': None}
 
@@ -471,6 +474,9 @@ def fetch_stt(name, cache=None, force=False):
 
 # ---- STT --------------------------------------------------------------------------------
 def load_stt(name, device_pref='auto', compute='auto'):
+    with LOAD_STT: return _load_stt(name, device_pref, compute)
+
+def _load_stt(name, device_pref='auto', compute='auto'):
     cur = STATE['stt']
     if cur['model'] is not None and cur['name'] == name: return cur['model']
     cur['loading'] = True; cur['error'] = None
@@ -550,6 +556,9 @@ def prep_reference(data, out_path, max_s=12.0, rate=24000):
 
 # ---- TTS --------------------------------------------------------------------------------
 def load_tts(preset, ckpt='', vocab='', device_pref='auto', precision='auto', arch=''):
+    with LOAD_TTS: return _load_tts(preset, ckpt, vocab, device_pref, precision, arch)
+
+def _load_tts(preset, ckpt='', vocab='', device_pref='auto', precision='auto', arch=''):
     cur = STATE['tts']
     dev = device_of(device_pref)
     prec = 'fp32' if cur.get('force32') else pick_precision(dev, precision)     # force32: fp16 sempat menghasilkan NaN di mesin ini
@@ -657,20 +666,21 @@ class H(BaseHTTPRequestHandler):
             body = self._body()
             if u.path == '/stt':
                 t0 = time.time()
+                load_stt(q.get('model', 'distil-large-v3'), q.get('device', 'auto'), q.get('compute', 'auto'))   # unduh/muat DI LUAR kunci inferensi
                 with LOCK: text, lang = transcribe(body, q.get('model', 'distil-large-v3'), q.get('lang', ''), q.get('prompt', ''), q.get('device', 'auto'), q.get('compute', 'auto'))
                 return self._json(200, {'text': text, 'lang': lang, 'ms': int((time.time() - t0) * 1000)})
             if u.path == '/prep':
                 out = q['out']
-                with LOCK: info = prep_reference(body, out)
+                info = prep_reference(body, out)       # murni numpy, tanpa model: tidak perlu kunci inferensi (dulu ikut antre di belakang unduhan model)
                 return self._json(200, info)
             if u.path == '/warm':
                 r = json.loads(body or b'{}'); t0 = time.time()
-                with LOCK:
-                    if r.get('what') == 'stt': load_stt(r.get('model', 'distil-large-v3'), r.get('device', 'auto'), r.get('compute', 'auto'))
-                    else: _load_for(r)
+                if r.get('what') == 'stt': load_stt(r.get('model', 'distil-large-v3'), r.get('device', 'auto'), r.get('compute', 'auto'))
+                else: _load_for(r)
                 return self._json(200, {'ok': True, 'ms': int((time.time() - t0) * 1000)})
             if u.path == '/tts':
                 r = json.loads(body); t0 = time.time()
+                _load_for(r)                           # unduh/muat DI LUAR kunci inferensi
                 with LOCK: audio, sec = synth(r)
                 ms = int((time.time() - t0) * 1000)
                 self.send_response(200); self.send_header('Content-Type', 'audio/wav'); self.send_header('Content-Length', str(len(audio)))

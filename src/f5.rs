@@ -400,7 +400,13 @@ impl F5 {
         let url = format!("http://127.0.0.1:{port}{path}");
         let c = local_client();
         let rb = if let Some(b) = body { c.post(url).header("Content-Type", ctype).body(b) } else { c.get(url) };
-        let r = rb.timeout(timeout).send().await.map_err(|e| E::msg(format!("Sidecar suara galat: {e}")))?;
+        let r = rb.timeout(timeout).send().await.map_err(|e| {
+            if e.is_timeout() {
+                E::msg(format!("Sidecar suara tidak menjawab dalam {} dtk (kemungkinan sedang mengunduh/memuat model). Tunggu sampai unduhan selesai lalu coba lagi.", timeout.as_secs()))
+            } else {
+                E::msg(format!("Sidecar suara galat: {e}"))
+            }
+        })?;
         if !r.status().is_success() {
             let code = r.status().as_u16();
             let m = r.json::<Value>().await.ok().and_then(|j| j["error"].as_str().map(String::from));
@@ -766,6 +772,8 @@ async fn run_job_inner(app: &AppState, id: &str, buf: Bytes, given_text: &str, f
     } else {
         let wav = std::fs::read(dir.join("ref.wav")).map_err(|e| e.to_string())?;
         let c = vcfg(st);
+        // Model pendengaran (±1,5 GB) bisa diunduh dulu: panggilan /stt hanya 180 dtk, tidak cukup di internet lambat.
+        warm_stt(app).await.map_err(|e| e.msg)?;
         let r = f5.call(st, &format!("/stt?{}", stt_query(&c, &[])), Some(wav), "application/octet-stream", Duration::from_secs(180)).await.map_err(|e| e.msg)?;
         let j: Value = r.json().await.map_err(|e| e.to_string())?;
         ref_text = j["text"].as_str().unwrap_or("").trim().to_string();
