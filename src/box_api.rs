@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use crate::error::ApiError;
 use crate::server::AppState;
-use crate::{repos, safety, wslbox};
+use crate::{lan_box, repos, safety, wslbox};
 
 type Res = Result<Json<Value>, ApiError>;
 
@@ -30,11 +30,41 @@ fn need_ready(st: &AppState) -> Result<PathBuf, ApiError> {
     Ok(r)
 }
 
+/// Pesan bila operasi hanya berlaku untuk ruang kerja laptop ini sementara ruang kerja dipindah ke laptop 2.
+const ONLY_LOCAL: &str = "Hanya berlaku untuk ruang kerja di laptop ini. Ruang kerja sedang berjalan di laptop 2: ubah dulu ke \"Laptop ini\" di tab Repo.";
+
+async fn refuse_if_remote(st: &AppState) -> Result<(), ApiError> {
+    if lan_box::box_target(st).await.is_some() {
+        return Err(ApiError::bad(ONLY_LOCAL));
+    }
+    Ok(())
+}
+
 pub async fn status(State(st): State<AppState>) -> Res {
+    let want = st.store.load_settings()["lan"]["box"].as_bool() == Some(true);
+    // Sakelar menyala dan laptop 2 (v2.5.0+) terhubung: tampilkan status ruang kerja DI SANA, juga saat belum terpasang
+    // (supaya pemasangan di laptop 2 bisa diikuti). Registri repo tetap di laptop ini.
+    if want {
+        if let Some(h) = crate::lan::helper(&st).await.filter(|h| h.caps["v"].as_u64().unwrap_or(0) >= 2) {
+            let mut v = lan_box::proxy_status(&h).await.map_err(ApiError::bad)?;
+            v["settings"] = st.store.load_settings()["box"].clone();
+            v["where"] = json!("helper");
+            v["lanBox"] = json!(true);
+            v["helperDown"] = json!(false);
+            if let Some(r) = st.store.root() {
+                v["paths"]["registry"] = json!(crate::home::s(&r.join("repos.json")));
+            }
+            return Ok(Json(v));
+        }
+    }
     let r = st.store.root();
     let logs = st.store.dir("logs");
     let mut v = wslbox::status(r.as_deref(), logs.as_deref()).await;
     v["settings"] = st.store.load_settings()["box"].clone();
+    v["where"] = json!("local");
+    // lan.box menyala tetapi laptop 2 tidak terhubung / belum punya ruang kerja siap: dipakai ruang kerja laptop ini.
+    v["lanBox"] = json!(want);
+    v["helperDown"] = json!(want);
     Ok(Json(v))
 }
 
@@ -56,16 +86,26 @@ pub async fn install(State(st): State<AppState>, body: Bytes) -> Res {
         limit_ram: cfg["limitRam"].as_bool() != Some(false),
         ram_gb: cfg["ramGb"].as_u64().unwrap_or(8) as u32,
     };
+    // Ruang kerja di laptop 2 yang BELUM terpasang belum punya caps.box, jadi `box_target` bisa kosong padahal lan.box menyala:
+    // untuk pemasangan, cukup laptop 2 terdeteksi dan sakelar menyala.
+    if st.store.load_settings()["lan"]["box"].as_bool() == Some(true) {
+        if let Some(h) = crate::lan::helper(&st).await.filter(|h| h.caps["v"].as_u64().unwrap_or(0) >= 2) {
+            lan_box::proxy_install(&h, &cfg).await.map_err(ApiError::bad)?;
+            return Ok(Json(json!({ "ok": true, "where": "helper" })));
+        }
+    }
     wslbox::start_install(opts).map_err(ApiError::bad)?;
-    Ok(Json(json!({ "ok": true })))
+    Ok(Json(json!({ "ok": true, "where": "local" })))
 }
 
-pub async fn stop(State(_st): State<AppState>) -> Res {
+pub async fn stop(State(st): State<AppState>) -> Res {
+    refuse_if_remote(&st).await?;
     wslbox::stop().await.map_err(ApiError::bad)?;
     Ok(Json(json!({ "ok": true })))
 }
 
 pub async fn remove(State(st): State<AppState>, body: Bytes) -> Res {
+    refuse_if_remote(&st).await?;
     let r = root(&st)?;
     let mut saved = Value::Null;
     if parse(&body)["backup"].as_bool() == Some(true) {
@@ -82,11 +122,13 @@ pub async fn backups(State(st): State<AppState>) -> Res {
 }
 
 pub async fn backup(State(st): State<AppState>) -> Res {
+    refuse_if_remote(&st).await?;
     let r = root(&st)?;
     Ok(Json(wslbox::backup(&wslbox::box_dir(&r)).await.map_err(ApiError::bad)?))
 }
 
 pub async fn restore(State(st): State<AppState>, body: Bytes) -> Res {
+    refuse_if_remote(&st).await?;
     let r = root(&st)?;
     let b = parse(&body);
     let safety = wslbox::restore(&wslbox::box_dir(&r), b["name"].as_str().unwrap_or("")).await.map_err(ApiError::bad)?;
@@ -100,12 +142,49 @@ pub async fn log(State(st): State<AppState>) -> Res {
 
 pub async fn repos_list(State(st): State<AppState>) -> Res {
     let r = root(&st)?;
-    Ok(Json(json!({ "repos": repos::load(&r), "ready": wslbox::ready(Some(&r)) })))
+    if lan_box::box_target(&st).await.is_some() {
+        // box_target hanya ada bila laptop 2 melaporkan ruang kerjanya siap
+        return Ok(Json(json!({ "repos": repos::load(&r), "ready": true, "where": "helper" })));
+    }
+    Ok(Json(json!({ "repos": repos::load(&r), "ready": wslbox::ready(Some(&r)), "where": "local" })))
+}
+
+/// Tambah repo ketika ruang kerja ada di laptop 2: ambil/pindai di sana, registri ditulis di sini.
+async fn repos_add_remote(st: &AppState, h: &crate::lan::Helper, b: &Value) -> Res {
+    let r = root(st)?;
+    let force = b["force"].as_bool() == Some(true);
+    let (token, report) = match b["token"].as_str().filter(|t| !t.is_empty()) {
+        Some(t) => (t.to_string(), lan_box::pending_report(t).ok_or_else(|| ApiError::new(axum::http::StatusCode::GONE, "Pemeriksaan sudah kedaluwarsa. Ulangi menambah repo."))?),
+        None => {
+            let src = b["source"].as_str().unwrap_or("").trim().to_string();
+            if src.is_empty() {
+                return Err(ApiError::bad("Isi alamat repo atau lokasi folder/zip."));
+            }
+            let (tk, report) = lan_box::repo_stage(h, &src).await.map_err(ApiError::bad)?;
+            let (st2, tk2) = (st.clone(), tk.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                if lan_box::pending_report(&tk2).is_some() {
+                    if let Some(h) = lan_box::box_target(&st2).await {
+                        lan_box::repo_discard(&h, &tk2).await;
+                    }
+                }
+            });
+            (tk, report)
+        }
+    };
+    safety::gate(&report, force, Some(&token))?;
+    let mut e = lan_box::repo_finalize(&r, h, &token).await.map_err(ApiError::bad)?;
+    e["where"] = json!("helper");
+    Ok(Json(e))
 }
 
 pub async fn repos_add(State(st): State<AppState>, body: Bytes) -> Res {
-    let r = need_ready(&st)?;
     let b = parse(&body);
+    if let Some(h) = lan_box::box_target(&st).await {
+        return repos_add_remote(&st, &h, &b).await;
+    }
+    let r = need_ready(&st)?;
     let force = b["force"].as_bool() == Some(true);
     let staged = match b["token"].as_str().filter(|t| !t.is_empty()) {
         Some(t) => repos::staged_get(t).ok_or_else(|| ApiError::new(axum::http::StatusCode::GONE, "Pemeriksaan sudah kedaluwarsa. Ulangi menambah repo."))?,
@@ -129,29 +208,49 @@ pub async fn repos_add(State(st): State<AppState>, body: Bytes) -> Res {
     Ok(Json(e))
 }
 
-pub async fn repos_discard(State(_st): State<AppState>, body: Bytes) -> Res {
-    repos::discard(parse(&body)["token"].as_str().unwrap_or("")).await;
+pub async fn repos_discard(State(st): State<AppState>, body: Bytes) -> Res {
+    let b = parse(&body);
+    let token = b["token"].as_str().unwrap_or("");
+    if lan_box::pending_report(token).is_some() {
+        if let Some(h) = lan_box::box_target(&st).await {
+            lan_box::repo_discard(&h, token).await;
+            return Ok(Json(json!({ "ok": true })));
+        }
+    }
+    repos::discard(token).await;
     Ok(Json(json!({ "ok": true })))
 }
 
 pub async fn repos_remove(State(st): State<AppState>, AxPath(id): AxPath<String>) -> Res {
+    if let Some(h) = lan_box::box_target(&st).await {
+        lan_box::repo_remove(&root(&st)?, &h, &id).await.map_err(ApiError::bad)?;
+        return Ok(Json(json!({ "ok": true })));
+    }
     let r = need_ready(&st)?;
     repos::remove(&r, &id).await.map_err(ApiError::bad)?;
     Ok(Json(json!({ "ok": true })))
 }
 
 pub async fn repos_strip(State(st): State<AppState>, AxPath(id): AxPath<String>) -> Res {
+    if let Some(h) = lan_box::box_target(&st).await {
+        let n = lan_box::repo_strip(&root(&st)?, &h, &id).await.map_err(ApiError::bad)?;
+        return Ok(Json(json!({ "removed": n })));
+    }
     let r = need_ready(&st)?;
     let n = repos::strip(&r, &id).await.map_err(ApiError::bad)?;
     Ok(Json(json!({ "removed": n })))
 }
 
 pub async fn repos_rescan(State(st): State<AppState>, AxPath(id): AxPath<String>) -> Res {
+    if let Some(h) = lan_box::box_target(&st).await {
+        return Ok(Json(lan_box::repo_rescan(&root(&st)?, &h, &id).await.map_err(ApiError::bad)?));
+    }
     let r = need_ready(&st)?;
     Ok(Json(repos::rescan(&r, &id).await.map_err(ApiError::bad)?))
 }
 
 pub async fn adopt(State(st): State<AppState>) -> Res {
+    refuse_if_remote(&st).await?;
     let r = root(&st)?;
     if !wslbox::installed().await {
         return Err(ApiError::bad("Tidak ada ruang kerja neva-box di WSL untuk dipakai."));

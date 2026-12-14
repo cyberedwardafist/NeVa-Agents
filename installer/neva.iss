@@ -94,3 +94,17 @@ begin
   else
     Result := ExpandConstant('{autopf}');
 end;
+
+// Saat uninstall: tawarkan menghapus ruang kerja neva-box. Tanpa ini, folder data ikut terhapus tetapi distro tetap terdaftar di WSL
+// ("yatim"), dan pemasangan ulang gagal dengan ERROR_PATH_NOT_FOUND.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Code: Integer;
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    if not UninstallSilent then
+      if MsgBox('Hapus juga ruang kerja neva-box? Isinya (repo dan berkas di dalamnya) ikut hilang.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+        Exec(ExpandConstant('{sys}\wsl.exe'), '--unregister neva-box', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  end;
+end;

@@ -1,5 +1,41 @@
 # Changelog
 
+## 2.5.0
+<!-- BAGIAN-1:MCP-BEGIN -->
+- **Server MCP bisa berjalan di laptop 2.** Tiap server stdio punya pilihan **Jalankan di: Laptop ini / Laptop 2 (LAN)**, di formulir Tambah server dan di daftar server. Konfigurasi, izin, dan daftar tool tetap di laptop utama; hanya prosesnya yang pindah. Bawaan: laptop ini.
+- Laptop 2 tidak terhubung atau kabel putus → status galat dengan pesan jelas. NeVa tidak diam-diam menjalankan server di laptop utama, dan panggilan tool tidak diulang otomatis.
+- Server bawaan (Cursor) dan server alamat URL selalu di laptop ini. Sakelar `lan.mcp` mati = semua server di laptop ini.
+- Proses di laptop 2 dimatikan saat server diputus, saat mode pembantu dimatikan, atau setelah lama tidak ada kabar dari laptop utama.
+<!-- BAGIAN-1:MCP-END -->
+<!-- BAGIAN-2:BOX-BEGIN -->
+- **Ruang kerja WSL (`neva-box`) bisa berjalan di laptop 2.** Sakelar `lan.box` (bawaan mati). Bila menyala dan laptop 2 punya ruang kerja siap, tool `box_exec`, `box_import`, `box_export` dan operasi repo (ambil, pindai, buang berkas berisiko, pindai ulang, hapus) dikerjakan di laptop 2. Daftar repo dan cadangan tetap di laptop utama. Repo yang sudah ada tidak ikut pindah.
+- **Aman gagal:** laptop 2 tidak siap sebelum perintah terkirim = laptop ini yang mengerjakan. Setelah terkirim, perintah tidak diulang otomatis.
+- **Perbaikan distro yatim:** `neva-box` yang masih terdaftar di WSL padahal `ext4.vhdx` hilang (setelah uninstall) kini terdeteksi (`status.stale`), dibersihkan otomatis saat pasang ulang, dan ada tombol "Bersihkan & pasang ulang". Pemasang menanyakan apakah ruang kerja ikut dihapus saat uninstall.
+- Tab Repo: pilihan "Ruang kerja berjalan di: Laptop ini / Laptop 2".
+<!-- BAGIAN-2:BOX-END -->
+<!-- BAGIAN-3:INTI-BEGIN -->
+- Fondasi LAN penuh: modul `lan_mcp.rs`, `lan_box.rs`, `lan_net.rs`; protokol laptop 2 v2 (`caps.v`, `caps.mcp`, `caps.box`); pengaturan `lan.mcp` dan `lan.box`.
+- Baru (Bagian 3, inti jaringan): **kabel LAN langsung** jadi jalur utama.
+  - Deteksi adaptor (`src/lan_net.rs`): PowerShell tersembunyi (batas 4 dtk, cache 10 dtk) mengklasifikasi kabel / WiFi / lain (virtual, VPN, Hyper-V, WSL); cadangan cara lama + alamat 169.254.x.x. Kode sambungan memakai urutan `lan.prefer` (`kabel` bawaan atau `auto`), diberi label adaptor dan tanda "disarankan" untuk kabel.
+  - Penemuan UDP kini siaran terarah per adaptor (soket diikat ke IP adaptor, alamat siaran subnet), jadi laptop 2 ketemu lewat kabel walau WiFi aktif; siaran 255.255.255.255 tetap jadi cadangan.
+  - Wizard "Sambung dengan kabel LAN": langkah ringkas, perintah `netsh` IP manual yang bisa disalin (192.168.1.10 / .20), peringatan bila kode berisi IP WiFi padahal kabel tersedia, deteksi jaringan kabel bertipe Public + perintah mengubah ke Private. Rute `GET /api/lan/net`.
+  - Firewall laptop 2: saat mode pembantu menyala NeVa menambahkan aturan masuk "NeVa LAN" (TCP + UDP); tanpa Administrator → status `manual` dan perintah siap salin, bukan galat.
+  - Uji kecepatan (`POST /api/lan/net/speed`, rute laptop 2 `/lan/net/speed`): 1–64 MB, satu uji sekaligus, hanya jalur jaringan yang diukur; peringatan bila < 100 Mbps.
+  - Kesiapan laptop 2 (`caps.ready`: python, node, uv, git, wsl, box, ollama, llama, suara, comfyui) dan tombol **Pasang kelengkapan di laptop 2** dari laptop utama (`/api/lan/helper/provision`, rute laptop 2 `/lan/prov/*`) memakai orkestrator instalasi tahap 2 yang sama, lengkap dengan progres dan Batalkan.
+  - UI Perangkat: sakelar MCP dan Ruang kerja WSL, lencana kemampuan, panel adaptor/kecepatan/firewall/kesiapan; layar laptop 2 menampilkan jalur sambungan (kabel/WiFi) dan kegiatan MCP/ruang kerja.
+  - Berubah: `src/lan_net.rs`, `src/lan.rs`, `src/provision.rs`, `web/js/settings-lan.js`, `web/js/provision.js`, `web/css/lan.css`. Baru: `PANDUAN-LAN.md`, `tests/lan_net.rs`.
+<!-- BAGIAN-3:INTI-END -->
+
+## 2.4.9
+- Baru: **Instalasi tahap 2.** Setelah memilih lokasi data (pemasangan pertama), NeVa menampilkan layar pilihan kelengkapan dan memasang semuanya otomatis sebelum aplikasi dipakai, sehingga tidak perlu "pasang ini, pasang itu" lagi.
+  - **Alat dasar (wajib, tidak bisa dilepas):** Python portabel, **Node.js + npm/npx**, **uv/uvx**, dan **Git portabel**. Semuanya masuk ke folder "Mesin & alat" di dalam lokasi data NeVa (`engine/node`, `engine/uv`, `engine/git`, `engine/python`), SHA-256 diperiksa bila rilisnya menyediakan, dan otomatis berada di depan PATH sehingga langsung dikenali agen, server MCP (npx/uvx), dan perintah di laptop 2 (LAN).
+  - **Mesin & model (tercentang bawaan, boleh dilepas):** llama.cpp, Ollama, Suara (F5-TTS + pendengaran distil-whisper, lengkap dengan PyTorch dan modelnya), ComfyUI, dan ruang kerja terisolasi WSL2. Yang dilepas tidak dijalankan dan tetap dipasang manual seperti sebelumnya. Tersedia tombol Centang semua / Lepas semua, perkiraan ukuran per komponen, dan peringatan bila ruang disk tidak cukup.
+  - Progres nyata per komponen (langkah, persen, waktu berjalan), tombol Batalkan, dan satu komponen yang gagal tidak menghentikan yang lain: ada tombol "Coba lagi yang gagal". Komponen yang sudah terpasang otomatis dilewati. Bila NeVa ditutup di tengah jalan, layar muncul lagi saat dibuka dan melanjutkan.
+  - **Pembaruan dari versi lama:** layar yang sama muncul sekali setelah pembaruan selama masih ada komponen yang belum terpasang. Yang sudah terpasang ditandai hijau tanpa kotak centang (hanya yang belum terpasang yang bisa dipilih), dan alat dasar yang belum ada otomatis dicek. Bila semuanya sudah lengkap, layar tidak muncul. Komponen baru di rilis berikutnya memunculkannya lagi (`REV` di `src/provision.rs`).
+  - "Lewati, pasang manual nanti" menutup layar tanpa memasang apa pun. Layar yang sama bisa dibuka kapan saja lewat **Pengaturan → Mesin & model → Instalasi kelengkapan…**.
+  - Backend: `src/runtimes.rs` (Node.js/uv/Git), `src/provision.rs` (orkestrator + rute `/api/provision`, `/start`, `/cancel`, `/skip`). Frontend: `web/js/provision.js`, `web/css/provision.css`. Berubah: `src/server.rs` (`needsProvision`), `src/config.rs` (PATH), `src/main.rs`, `src/pyportable.rs`, `web/js/main.js`, `web/js/settings.js`, `web/index.html`.
+  - Catatan: pemasangan otomatis Node.js, uv, dan Git hanya untuk Windows. Belum dikompilasi/diuji di Windows asli; jalankan `cargo test` dan coba alurnya sebelum dirilis.
+
 ## 2.4.8
 - Perbaikan: **"TypeError: open() got an unexpected keyword argument 'metadata_errors'"** saat mentranskrip ucapan (membuat suara F5-TTS dan "Uji pendengaran"). Penyebabnya faster-whisper memanggil `av.open(..., metadata_errors=...)` dan PyAV versi lama di venv suara tidak mengenal argumen itu. Kini audio didekode sendiri oleh sidecar (16 kHz mono) dan diberikan ke model sebagai array, jadi jalur bermasalah itu tidak terpakai dan **tidak perlu memasang ulang mesin suara**. Rekaman kosong/format rusak kini memberi pesan yang jelas, dan galat sejenis dijelaskan dengan langkah perbaikan. Berlaku untuk pendengaran di laptop ini maupun di laptop 2.
 - Berubah: **Pengaturan → Perangkat (LAN) didesain ulang.** Mode biasa (1 laptop) hanya menampilkan dua pilihan: Laptop utama atau Laptop pembantu.

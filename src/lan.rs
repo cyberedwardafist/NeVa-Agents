@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
-use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -29,6 +29,7 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
 use crate::error::{json_error, ApiError};
+use crate::lan_net::{self, Adapter};
 use crate::server::AppState;
 use crate::tools::{ToolCtx, ToolOut};
 use crate::{config, connectors, voice};
@@ -49,11 +50,16 @@ pub fn routes() -> Router<AppState> {
         .route("/api/lan", get(status).post(set_share))
         .route("/api/lan/reset-key", post(reset_key))
         .route("/api/lan/helper", post(set_helper).delete(remove_helper))
+        // v2.5.0 (Bagian 3): jaringan kabel, uji kecepatan, dan pemasangan kelengkapan di laptop 2.
+        .route("/api/lan/net", get(lan_net::api_net))
+        .route("/api/lan/net/speed", post(lan_net::api_speed))
+        .route("/api/lan/helper/provision", get(lan_net::api_prov_status).post(lan_net::api_prov_start))
+        .route("/api/lan/helper/provision/cancel", post(lan_net::api_prov_cancel))
 }
 
 // ---------------------------------------------------------------- alamat & tanda tangan
 
-fn private_ip(ip: IpAddr) -> bool {
+pub(crate) fn private_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => {
             let o = v.octets();
@@ -129,21 +135,12 @@ fn sign_res(key: &str, nonce: &str, status: u16, body: &[u8]) -> String {
     hmac(key, &[format!("res\n{nonce}\n{status}\n").as_bytes(), body])
 }
 
-/// IP LAN laptop ini. UDP `connect` tidak mengirim paket; hanya memilih kartu jaringan.
-fn addresses() -> Vec<IpAddr> {
-    let mut out = Vec::new();
-    for probe in ["192.168.1.1:53", "10.0.0.1:53", "8.8.8.8:53"] {
-        let ip = UdpSocket::bind("0.0.0.0:0").and_then(|s| {
-            s.connect(probe)?;
-            s.local_addr()
-        });
-        if let Ok(a) = ip {
-            if private_ip(a.ip()) && !a.ip().is_loopback() && !out.contains(&a.ip()) {
-                out.push(a.ip());
-            }
-        }
-    }
-    out
+/// Alamat LAN laptop ini yang bisa dipakai di kode sambungan, diurutkan menurut `lan.prefer`
+/// (bawaan kabel dulu, lalu WiFi, lalu lain). Hanya adaptor `up` dengan IPv4 pribadi/link-local.
+/// Memblokir saat cache adaptor kosong (PowerShell), jadi dari kode async panggil lewat `spawn_blocking`.
+fn addresses(prefer: &str) -> Vec<Adapter> {
+    let default = if prefer == "auto" { lan_net::default_ip() } else { None };
+    lan_net::order_adapters(lan_net::adapters(), prefer, default)
 }
 
 // ---------------------------------------------------------------- berkas
@@ -260,18 +257,24 @@ fn activity() -> &'static Mutex<Activity> {
     A.get_or_init(Default::default)
 }
 
+/// Tulis satu baris ke catatan proses yang tampil di layar mode pembantu (level: "info" | "ok" | "err").
+pub(crate) fn log_note(level: &'static str, text: impl Into<String>) {
+    activity().lock().unwrap().note(level, text);
+}
+
 /// Menandai satu tugas dari laptop utama; selesai (berhasil atau gagal) saat dilepas.
-struct Job {
+pub(crate) struct Job {
     id: u64,
     kind: &'static str,
-    ok: bool,
+    /// Isi `true` bila tugas berhasil sebelum Job dilepas.
+    pub(crate) ok: bool,
     started: Instant,
     /// Alasan gagal (bila ada), ikut dicatat di log.
-    note: Option<String>,
+    pub(crate) note: Option<String>,
 }
 
 impl Job {
-    fn begin(kind: &'static str) -> Job {
+    pub(crate) fn begin(kind: &'static str) -> Job {
         let mut a = activity().lock().unwrap();
         a.next_id += 1;
         let id = a.next_id;
@@ -359,7 +362,7 @@ fn stop_door() {
     *activity().lock().unwrap() = Activity::default();
 }
 
-fn port_of(s: &Value) -> u16 {
+pub(crate) fn port_of(s: &Value) -> u16 {
     s["lan"]["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p >= 1024).unwrap_or(DEFAULT_PORT)
 }
 
@@ -376,6 +379,12 @@ async fn start_door(st: &AppState, port: u16) -> Result<(), String> {
     stop_door();
     let listener = TcpListener::bind(("0.0.0.0", port)).await.map_err(|e| format!("Port {port} tidak bisa dibuka: {e}"))?;
     let udp = tokio::net::UdpSocket::bind(("0.0.0.0", port)).await.map_err(|e| format!("Port UDP {port} tidak bisa dibuka: {e}"))?;
+    // Aturan firewall masuk (butuh Administrator). Gagal bukan galat: UI menampilkan perintah yang bisa disalin.
+    match tokio::time::timeout(Duration::from_secs(30), tokio::task::spawn_blocking(move || lan_net::ensure_firewall(port))).await {
+        Ok(Ok("ok")) => log_note("ok", "Firewall: aturan masuk NeVa LAN siap"),
+        Ok(Ok("manual")) => log_note("err", "Firewall: aturan belum bisa dibuat otomatis (butuh Administrator). Salin perintahnya dari layar ini"),
+        _ => {}
+    }
     // Menjawab pencarian dari laptop utama, supaya IP laptop 2 boleh berubah.
     let app = st.clone();
     let udp = tokio::spawn(async move {
@@ -396,6 +405,10 @@ async fn start_door(st: &AppState, port: u16) -> Result<(), String> {
         .route("/lan/media", post(h_media))
         .route("/lan/stt", post(h_stt))
         .route("/lan/tts", post(h_tts))
+        // Titik sambung fondasi v2.5.0 (jangan diubah urutannya): tiap bagian mengisi modulnya sendiri.
+        .merge(crate::lan_mcp::routes())
+        .merge(crate::lan_box::routes())
+        .merge(crate::lan_net::routes())
         .layer(DefaultBodyLimit::disable())
         .layer(middleware::from_fn_with_state(st.clone(), guard))
         .with_state(st.clone());
@@ -432,6 +445,8 @@ fn start_heartbeat(st: &AppState) {
 }
 
 pub async fn autostart(st: &AppState) {
+    // Titik sambung fondasi v2.5.0: lan_mcp menyimpan AppState supaya mcp.rs bisa memakai `lan::helper`.
+    crate::lan_mcp::bind(st);
     start_heartbeat(st);
     if st.store.is_configured() && share_key(st).is_some() {
         if let Err(e) = start_door(st, port_of(&st.store.load_settings())).await {
@@ -497,11 +512,19 @@ async fn caps(st: &AppState) -> Value {
         let cl = reqwest::Client::builder().no_proxy().timeout(Duration::from_millis(500)).build().unwrap_or_default();
         cl.get(format!("{url}/system_stats")).send().await.is_ok()
     });
+    // Kesiapan komponen (Python, Node, uv, Git, WSL, ...). Membaca berkas, jadi lewat thread terpisah.
+    let st2 = st.clone();
+    let ready = tokio::task::spawn_blocking(move || lan_net::readiness_cached(&st2)).await.unwrap_or(Value::Null);
     json!({
         "neva": true,
         "comfy": comfy,
         "stt": voice::stt_kind(&st.store) != "browser",
         "tts": s["voice"]["tts"]["kind"].as_str().unwrap_or("browser") != "browser",
+        // v2.5.0: versi protokol + kemampuan baru (MCP jarak jauh, ruang kerja WSL di laptop ini).
+        "v": 2,
+        "mcp": crate::lan_mcp::available(),
+        "box": crate::lan_box::available(st.store.root().as_deref()),
+        "ready": ready,
     })
 }
 
@@ -684,11 +707,11 @@ async fn h_tts(State(st): State<AppState>, Json(b): Json<Value>) -> Response {
 // ================================================================ LAPTOP 1 (utama)
 
 #[derive(Clone)]
-struct Helper {
-    addr: SocketAddr,
-    key: String,
-    caps: Value,
-    ms: u64,
+pub(crate) struct Helper {
+    pub(crate) addr: SocketAddr,
+    pub(crate) key: String,
+    pub(crate) caps: Value,
+    pub(crate) ms: u64,
 }
 
 /// Alasan terakhir sebuah tugas suara dari laptop utama gagal di laptop 2 lalu dikerjakan di laptop ini.
@@ -706,19 +729,33 @@ fn cache() -> &'static Mutex<Option<(String, Instant, Option<Helper>)>> {
     C.get_or_init(Default::default)
 }
 
+/// Jalur yang isinya JSON (diberi `content-type: application/json`). Sisanya biner (audio, zip) atau kosong (ping).
+pub(crate) fn is_json_path(path: &str) -> bool {
+    let p = path.split('?').next().unwrap_or(path);
+    !["/lan/ping", "/lan/sync/put", "/lan/stt", "/lan/box/import"].contains(&p)
+}
+
 /// Kirim permintaan bertanda tangan; balasan juga harus bertanda tangan dengan kunci yang sama.
-async fn call(addr: SocketAddr, key: &str, method: reqwest::Method, path: &str, body: Vec<u8>, timeout: Duration) -> Result<Vec<u8>, String> {
+pub(crate) async fn call(addr: SocketAddr, key: &str, method: reqwest::Method, path: &str, body: Vec<u8>, timeout: Duration) -> Result<Vec<u8>, String> {
+    call_timed(addr, key, method, path, body, timeout).await.map(|(data, _)| data)
+}
+
+/// Seperti `call`, ditambah lama pengiriman badan balasan (dari header diterima sampai badan selesai dibaca),
+/// dipakai uji kecepatan supaya waktu laptop 2 membuat dan menandatangani muatan tidak ikut terhitung.
+pub(crate) async fn call_timed(addr: SocketAddr, key: &str, method: reqwest::Method, path: &str, body: Vec<u8>, timeout: Duration) -> Result<(Vec<u8>, Duration), String> {
     let client = reqwest::Client::builder().no_proxy().connect_timeout(Duration::from_millis(1200)).timeout(timeout).build().map_err(|e| e.to_string())?;
     let (ts, nonce) = (now_s().to_string(), config::new_token());
     let sig = sign_req(key, method.as_str(), path, &ts, &nonce, &body);
     let mut rb = client.request(method, format!("http://{addr}{path}")).header("x-neva-ts", ts).header("x-neva-nonce", &nonce).header("x-neva-sig", sig);
-    if path == "/lan/exec" || path == "/lan/media" || path == "/lan/tts" || path == "/lan/sync/plan" {
+    if is_json_path(path) {
         rb = rb.header("content-type", "application/json");
     }
     let r = rb.body(body).send().await.map_err(|_| "Laptop 2 tidak bisa dihubungi.".to_string())?;
+    let t_head = Instant::now();
     let status = r.status().as_u16();
     let got = r.headers().get("x-neva-sig").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let data = r.bytes().await.map_err(|e| e.to_string())?.to_vec();
+    let xfer = t_head.elapsed();
     if !same(&got, &sign_res(key, &nonce, status, &data)) {
         return Err(if status == 401 { "Ditolak laptop 2: kode sudah diganti, mode pembantu mati, atau jam kedua laptop beda jauh." } else { "Balasan bukan dari laptop 2 yang dikenal." }.into());
     }
@@ -726,7 +763,7 @@ async fn call(addr: SocketAddr, key: &str, method: reqwest::Method, path: &str, 
         let j: Value = serde_json::from_slice(&data).unwrap_or(Value::Null);
         return Err(j["error"].as_str().map(String::from).unwrap_or_else(|| format!("Laptop 2 membalas {status}.")));
     }
-    Ok(data)
+    Ok((data, xfer))
 }
 
 async fn ping(addr: SocketAddr, key: &str) -> Result<Helper, String> {
@@ -737,13 +774,11 @@ async fn ping(addr: SocketAddr, key: &str) -> Result<Helper, String> {
     Ok(Helper { addr, key: key.to_string(), caps, ms })
 }
 
-/// IP laptop 2 berubah → cari lewat siaran UDP di LAN.
-async fn discover(port: u16, key: &str) -> Option<SocketAddr> {
-    let s = tokio::net::UdpSocket::bind("0.0.0.0:0").await.ok()?;
+/// Satu siaran penemuan: soket diikat ke IP adaptor (kalau ada) supaya paket keluar lewat adaptor itu.
+async fn probe(bind: Option<Ipv4Addr>, to: Ipv4Addr, port: u16, nonce: String, want: String) -> Option<SocketAddr> {
+    let s = tokio::net::UdpSocket::bind(SocketAddr::new(IpAddr::V4(bind.unwrap_or(Ipv4Addr::UNSPECIFIED)), 0)).await.ok()?;
     s.set_broadcast(true).ok()?;
-    let nonce = config::new_token();
-    s.send_to(format!("NEVA? {nonce}").as_bytes(), ("255.255.255.255", port)).await.ok()?;
-    let want = format!("NEVA! {}", hmac(key, &[b"udp\n", nonce.as_bytes()]));
+    s.send_to(format!("NEVA? {nonce}").as_bytes(), (to, port)).await.ok()?;
     let mut buf = [0u8; 128];
     tokio::time::timeout(Duration::from_millis(600), async {
         loop {
@@ -757,8 +792,21 @@ async fn discover(port: u16, key: &str) -> Option<SocketAddr> {
     .ok()?
 }
 
+/// IP laptop 2 berubah → cari lewat siaran UDP di LAN. Siaran terarah dikirim per adaptor (kabel dulu), jadi laptop 2
+/// tetap ketemu lewat kabel walau WiFi juga aktif; siaran lama ke 255.255.255.255 dipertahankan sebagai cadangan.
+async fn discover(port: u16, key: &str) -> Option<SocketAddr> {
+    let list = tokio::task::spawn_blocking(lan_net::adapters).await.unwrap_or_default();
+    let nonce = config::new_token();
+    let want = format!("NEVA! {}", hmac(key, &[b"udp\n", nonce.as_bytes()]));
+    let mut targets: Vec<(Option<Ipv4Addr>, Ipv4Addr)> = lan_net::broadcast_targets(list).into_iter().map(|(from, to)| (Some(from), to)).collect();
+    targets.push((None, Ipv4Addr::BROADCAST));
+    let found = futures_util::future::join_all(targets.into_iter().map(|(bind, to)| probe(bind, to, port, nonce.clone(), want.clone()))).await;
+    // Urutan hasil = urutan adaptor, jadi jawaban lewat kabel menang atas WiFi.
+    found.into_iter().flatten().next()
+}
+
 /// `Some` = mode 2 (laptop 2 terdeteksi), `None` = mode 1. Hasil disimpan 5 detik.
-async fn helper(st: &AppState) -> Option<Helper> {
+pub(crate) async fn helper(st: &AppState) -> Option<Helper> {
     let code = st.store.load_settings()["lan"]["helper"].as_str().unwrap_or("").to_string();
     if code.is_empty() {
         return None;
@@ -779,7 +827,7 @@ async fn helper(st: &AppState) -> Option<Helper> {
     found
 }
 
-fn enabled(st: &AppState, what: &str) -> bool {
+pub(crate) fn enabled(st: &AppState, what: &str) -> bool {
     st.store.load_settings()["lan"][what].as_bool() != Some(false)
 }
 
@@ -792,6 +840,10 @@ fn stays_local(command: &str, root: &Path) -> bool {
 
 /// Dipanggil agen sebelum menjalankan tool. `None` = kerjakan di laptop ini seperti biasa.
 pub async fn offload(st: &AppState, name: &str, a: &Value, ctx: &mut ToolCtx) -> Option<Result<ToolOut, String>> {
+    // Titik sambung fondasi v2.5.0: tool ruang kerja WSL (box_*) diurus lan_box (Bagian 2).
+    if crate::wslbox::is_tool(name) {
+        return crate::lan_box::offload(st, name, a, ctx).await;
+    }
     let exec = name == "run_command" && enabled(st, "exec");
     let media = name == "comfyui_generate" && enabled(st, "media");
     if (!exec && !media) || a["on"].as_str() == Some("local") || a["background"].as_bool() == Some(true) {
@@ -944,6 +996,8 @@ async fn host_view(st: &AppState, share: bool) -> Value {
         return Value::Null;
     }
     let ready = caps(st).await;
+    let ads = tokio::task::spawn_blocking(lan_net::adapters).await.unwrap_or_default();
+    let port = port_of(&st.store.load_settings());
     let mut a = activity().lock().unwrap();
     if !a.lost_logged && a.seen.as_ref().is_some_and(|(t, _)| t.elapsed().as_secs() > 30) {
         a.lost_logged = true;
@@ -951,6 +1005,8 @@ async fn host_view(st: &AppState, share: bool) -> Value {
     }
     let ago = |t: &Instant| t.elapsed().as_secs();
     let seen = a.seen.as_ref().map(|(t, ip)| (ago(t), ip.to_string()));
+    // Jalur sambungan: adaptor laptop ini yang satu subnet dengan laptop utama (kabel atau WiFi).
+    let link = a.seen.as_ref().and_then(|(_, ip)| lan_net::adapter_for_peer(&ads, *ip)).map(|ad| json!({ "kind": ad.kind, "name": ad.name, "ip": ad.ip }));
     json!({
         // Laptop utama mengecek tiap ±8 detik; lebih dari 30 detik tanpa kabar dianggap putus.
         "connected": seen.as_ref().is_some_and(|(s, _)| *s <= 30),
@@ -961,7 +1017,10 @@ async fn host_view(st: &AppState, share: bool) -> Value {
         "done": a.done, "failed": a.failed,
         "last": a.last.as_ref().map(|(k, t, ok)| json!({ "kind": k, "ago": ago(t), "ok": ok })),
         "awake": cfg!(windows),
-        "ready": { "comfy": ready["comfy"], "stt": ready["stt"], "tts": ready["tts"] },
+        "ready": { "comfy": ready["comfy"], "stt": ready["stt"], "tts": ready["tts"], "mcp": ready["mcp"], "box": ready["box"], "tools": ready["ready"] },
+        "link": link,
+        "firewall": lan_net::firewall_state(),
+        "firewallCmd": lan_net::firewall_command(port, &lan_net::exe_path()),
         "log": a.log.iter().rev().take(40).map(|l| json!({ "ago": ago(&l.at), "level": l.level, "text": l.text })).collect::<Vec<_>>(),
     })
 }
@@ -971,7 +1030,15 @@ async fn view(st: &AppState) -> Value {
     let port = port_of(&s);
     let share = s["lan"]["share"].as_bool() == Some(true);
     let key = s["lan"]["key"].as_str().unwrap_or("");
-    let codes: Vec<Value> = if share { addresses().iter().map(|ip| json!({ "ip": ip.to_string(), "code": format!("{ip}:{port}#{key}") })).collect() } else { vec![] };
+    let prefer = lan_net::prefer_of(&s);
+    let codes: Vec<Value> = if share {
+        let list = tokio::task::spawn_blocking(move || addresses(prefer)).await.unwrap_or_default();
+        list.iter()
+            .map(|a| json!({ "ip": a.ip, "code": format!("{}:{port}#{key}", a.ip), "kind": a.kind, "name": a.name, "linkLocal": a.link_local, "recommended": a.kind == "kabel" }))
+            .collect()
+    } else {
+        vec![]
+    };
     let paired = s["lan"]["helper"].as_str().is_some_and(|c| !c.is_empty());
     let h = helper(st).await;
     json!({
@@ -980,11 +1047,15 @@ async fn view(st: &AppState) -> Value {
         "fallback": fallback().lock().unwrap().as_ref().map(|(m, t)| json!({ "msg": m, "ago": t.elapsed().as_secs() })),
         "helperAddr": if paired { s["lan"]["helper"].as_str().and_then(|c| c.split_once('#')).map(|(a, _)| a.to_string()) } else { None },
         "paired": paired, "mode": if h.is_some() { 2 } else { 1 },
-        "helper": h.map(|h| json!({ "address": h.addr.to_string(), "ms": h.ms, "comfy": h.caps["comfy"], "stt": h.caps["stt"], "tts": h.caps["tts"] })),
+        "helper": h.map(|h| json!({ "address": h.addr.to_string(), "ms": h.ms, "comfy": h.caps["comfy"], "stt": h.caps["stt"], "tts": h.caps["tts"], "mcp": h.caps["mcp"], "box": h.caps["box"], "v": h.caps["v"], "ready": h.caps["ready"] })),
         "host": host_view(st, share).await,
         "exec": s["lan"]["exec"].as_bool() != Some(false),
         "media": s["lan"]["media"].as_bool() != Some(false),
         "voice": s["lan"]["voice"].as_bool() != Some(false),
+        "mcp": s["lan"]["mcp"].as_bool() != Some(false),
+        // Ruang kerja di laptop 2 = pilihan sadar (data repo ada di sana): mati bawaan.
+        "box": s["lan"]["box"].as_bool() == Some(true),
+        "prefer": prefer,
     })
 }
 

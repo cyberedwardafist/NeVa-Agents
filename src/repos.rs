@@ -188,6 +188,33 @@ pub async fn stage(source: &str) -> Result<Staged, String> {
     Ok(st)
 }
 
+/// Id repo yang boleh dipakai sebagai nama folder di `/work/repos` (dari jaringan: selalu divalidasi).
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().count() <= 70 && !id.starts_with(['.', '-']) && !id.contains("..") && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// Seperti `stage`, tetapi sumbernya folder yang SUDAH ada di dalam box (dikirim laptop utama lewat `/lan/box/import` ke
+/// `/work/_incoming/<nama>`). Folder itu dipindah ke area transit bertoken lalu dipindai.
+pub async fn stage_in_box(box_dir: &str, name: &str, label: &str) -> Result<Staged, String> {
+    let rest = box_dir.strip_prefix(&format!("{INCOMING}/")).ok_or("Folder sumber harus di /work/_incoming.")?;
+    if rest.is_empty() || rest.contains('/') || rest.contains("..") || !rest.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) {
+        return Err("Nama folder sumber tidak valid.".into());
+    }
+    let token = crate::store::uid("r");
+    let dir = format!("{INCOMING}/{token}");
+    sh(&format!("test -d {s} && mv {s} {d}", s = q(box_dir), d = q(&dir)), 120).await.map_err(|e| format!("Folder sumber tidak ada di box: {e}"))?;
+    let (findings, info) = match vet(&dir).await {
+        Ok(x) => x,
+        Err(e) => {
+            let _ = sh(&format!("rm -rf {}", q(&dir)), 60).await;
+            return Err(e);
+        }
+    };
+    let st = Staged { token: token.clone(), name: safe_name(name), source: label.chars().take(300).collect(), findings, info };
+    staged().lock().unwrap().insert(token, st.clone());
+    Ok(st)
+}
+
 pub fn staged_get(token: &str) -> Option<Staged> {
     staged().lock().unwrap().get(token).cloned()
 }
@@ -203,7 +230,7 @@ fn counts(findings: &[Value]) -> (usize, usize) {
     (findings.iter().filter(|f| f["level"].as_str() == Some("danger")).count(), findings.iter().filter(|f| f["level"].as_str() == Some("warn")).count())
 }
 
-fn entry(id: &str, source: &str, findings: &[Value], info: &Value, strip_note: Option<&str>) -> Value {
+pub(crate) fn entry(id: &str, source: &str, findings: &[Value], info: &Value, strip_note: Option<&str>) -> Value {
     let (d, w) = counts(findings);
     json!({
         "id": id, "source": source, "path": format!("{REPOS}/{id}"), "addedAt": crate::store::now_ms(),
@@ -213,22 +240,103 @@ fn entry(id: &str, source: &str, findings: &[Value], info: &Value, strip_note: O
     })
 }
 
-/// Pindahkan dari area transit ke /work/repos/<nama> dan daftarkan.
-pub async fn finalize(root: &Path, token: &str) -> Result<Value, String> {
+/// Pindahkan dari area transit ke /work/repos/<nama> (di dalam box saja; registri TIDAK ditulis di sini).
+/// `taken` = id yang sudah dipakai registri; folder yang sudah ada di box juga dilewati.
+pub async fn finalize_in_box(token: &str, taken: &[String]) -> Result<Value, String> {
     let st = staged_get(token).ok_or("Pemeriksaan sudah kedaluwarsa. Ulangi menambah repo.")?;
-    let mut list = load(root);
     let mut id = st.name.clone();
     let mut n = 2;
-    while list.iter().any(|r| r["id"].as_str() == Some(id.as_str())) {
+    loop {
+        let used = taken.iter().any(|x| x == &id) || sh(&format!("test -e {} && echo y || echo n", q(&format!("{REPOS}/{id}"))), 30).await? == "y";
+        if !used {
+            break;
+        }
         id = format!("{}-{n}", st.name);
         n += 1;
+        if n > 1000 {
+            return Err("Terlalu banyak repo dengan nama yang sama.".into());
+        }
     }
     sh(&format!("mkdir -p {REPOS} && test ! -e {r}/{id} && mv {i}/{t} {r}/{id}", r = REPOS, id = id, i = INCOMING, t = token), 120).await.map_err(|e| format!("Gagal memindahkan repo: {e}"))?;
-    let e = entry(&id, &st.source, &st.findings, &st.info, None);
+    staged().lock().unwrap().remove(token);
+    Ok(entry(&id, &st.source, &st.findings, &st.info, None))
+}
+
+/// Pindahkan dari area transit ke /work/repos/<nama> dan daftarkan.
+pub async fn finalize(root: &Path, token: &str) -> Result<Value, String> {
+    let mut list = load(root);
+    let taken: Vec<String> = list.iter().filter_map(|r| r["id"].as_str().map(String::from)).collect();
+    let e = finalize_in_box(token, &taken).await?;
     list.push(e.clone());
     save(root, &list)?;
-    staged().lock().unwrap().remove(token);
     Ok(e)
+}
+
+/// Simpan satu entri repo ke registri (laptop utama). Entri dengan id sama diganti; `source` dan `addedAt` lama dipertahankan
+/// bila entri baru tidak membawanya (rescan dari laptop 2 tidak tahu sumbernya).
+pub fn register(root: &Path, mut e: Value, keep_old: bool) -> Result<Value, String> {
+    let mut list = load(root);
+    let id = e["id"].as_str().unwrap_or("").to_string();
+    if !valid_id(&id) {
+        return Err("Id repo dari laptop 2 tidak valid.".into());
+    }
+    if let Some(i) = list.iter().position(|r| r["id"].as_str() == Some(id.as_str())) {
+        if keep_old {
+            for k in ["source", "addedAt"] {
+                if e[k].as_str().map_or(true, str::is_empty) && !list[i][k].is_null() {
+                    e[k] = list[i][k].clone();
+                }
+            }
+        }
+        list[i] = e.clone();
+    } else {
+        list.push(e.clone());
+    }
+    save(root, &list)?;
+    Ok(e)
+}
+
+/// Hapus dari registri saja (folder di box sudah dihapus laptop 2).
+pub fn unregister(root: &Path, id: &str) -> Result<(), String> {
+    let mut list = load(root);
+    let Some(i) = list.iter().position(|r| r["id"].as_str() == Some(id)) else { return Err("Repo tidak ada.".into()) };
+    list.remove(i);
+    save(root, &list)
+}
+
+/// Hapus folder repo di dalam box (tanpa menyentuh registri).
+pub async fn remove_in_box(id: &str) -> Result<(), String> {
+    if !valid_id(id) {
+        return Err("Id repo tidak valid.".into());
+    }
+    sh(&format!("rm -rf {}", q(&format!("{REPOS}/{id}"))), 300).await.map(|_| ())
+}
+
+/// Pindai ulang folder repo di box. Entri yang dikembalikan tidak punya `source` (registri yang menyimpannya).
+pub async fn rescan_in_box(id: &str) -> Result<Value, String> {
+    if !valid_id(id) {
+        return Err("Id repo tidak valid.".into());
+    }
+    let (findings, info) = vet(&format!("{REPOS}/{id}")).await?;
+    Ok(entry(id, "", &findings, &info, None))
+}
+
+/// Buang berkas bertemuan "danger" dari repo di box berdasarkan pemindaian baru (registri tidak dibaca). Mengembalikan jumlahnya.
+pub async fn strip_in_box(id: &str) -> Result<usize, String> {
+    if !valid_id(id) {
+        return Err("Id repo tidak valid.".into());
+    }
+    let base = format!("{REPOS}/{id}");
+    let (findings, _) = vet(&base).await?;
+    let mut files: Vec<String> = findings.iter().filter(|f| f["level"].as_str() == Some("danger")).filter_map(|f| f["file"].as_str()).filter(|f| *f != "." && !f.contains("..") && !f.starts_with('/')).map(String::from).collect();
+    files.sort();
+    files.dedup();
+    if files.is_empty() {
+        return Ok(0);
+    }
+    let args = files.iter().map(|f| q(&format!("{base}/{f}"))).collect::<Vec<_>>().join(" ");
+    sh(&format!("rm -f -- {args}"), 120).await?;
+    Ok(files.len())
 }
 
 pub async fn remove(root: &Path, id: &str) -> Result<(), String> {

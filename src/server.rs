@@ -343,8 +343,10 @@ async fn state(State(st): State<AppState>) -> Res {
     eng["binary"] = bin.as_ref().map(|b| json!(s(b))).unwrap_or(Value::Null);
     eng["nvidia"] = json!(false);
     eng["disk"] = json!(models_dir.as_deref().and_then(storage::disk_free));
+    let needs_prov = crate::provision::needs(&st);
     Ok(Json(json!({
         "version": VERSION,
+        "needsProvision": needs_prov,
         "home": loc.root.as_ref().map(|r| s(r)),
         "platform": platform(), "arch": arch(), "hostname": hostname(),
         "settings": mask_settings(&settings),
@@ -477,6 +479,8 @@ async fn setup_storage(State(st): State<AppState>, body: Bytes) -> Res {
     st.store.activate(loc.clone());
     st.store.persist_token();
     vault_init(&st);
+    // Pemasangan pertama: layar "Instalasi tahap 2" (alat dasar + mesin) muncul setelah ini.
+    let _ = st.store.save_settings(&json!({ "provision": { "pending": true, "done": false } }));
     Ok(Json(json!({ "ok": true, "storage": storage::describe(&loc) })))
 }
 
@@ -1953,6 +1957,7 @@ pub async fn start() -> io::Result<Running> {
         .merge(crate::tidy::routes())
         .merge(crate::pets::routes())
         .merge(crate::lan::routes())
+        .merge(crate::provision::routes())
         .merge(crate::graphify::routes())
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(320 * 1024 * 1024))

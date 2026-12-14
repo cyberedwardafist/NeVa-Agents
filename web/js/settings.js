@@ -10,6 +10,7 @@ import { mountSuara } from './settings-suara.js';
 import { mountMemori } from './settings-memori.js';
 import { mountUpdate } from './settings-update.js';
 import { mountLan } from './settings-lan.js';
+import { runProvision } from './provision.js';
 import { ACCENTS, loadLook, saveLook, resetLook, setTheme } from './look.js';
 
 let tab = 'umum';
@@ -193,6 +194,8 @@ async function mesin(box) {
   box.replaceChildren(h('div', { class: 'bento' },
     tile(12, null, h('p', { class: 'eng-intro' }, 'NeVa memilih mesin sendiri sesuai modelnya: GGUF lewat llama.cpp, model Ollama lewat Ollama, model LM Studio lewat servernya. Pindah model berarti mesin sebelumnya dilepas dari memori otomatis.'),
       h('a', { class: 'btn sm', href: '#/model' }, 'Kelola model')),
+    tile(12, null, h('p', { class: 'eng-intro' }, 'Pasang semua kelengkapan sekaligus: alat dasar (Python, Node.js + npm, uv, Git) dan mesin yang kamu centang. Yang sudah terpasang dilewati.'),
+      h('button', { class: 'btn', onclick: async () => { await runProvision(S.state, { manual: true }); mesin(box); } }, 'Instalasi kelengkapan…')),
     rowClass(llama), rowClass(ollama), rowClass(openai),
     tile(5, 'Token Hugging Face (opsional)',
       h('p', { class: 'tile-lead' }, 'Kunci akses akunmu di huggingface.co. Perlu hanya untuk model yang dikunci, misalnya keluarga Llama atau Gemma, yang meminta login dan persetujuan lisensi. Model terbuka tetap terunduh tanpa token, jadi kosongkan kalau tidak yakin.'),

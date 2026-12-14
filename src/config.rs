@@ -190,7 +190,10 @@ impl Store {
     /// folder "Mesin & alat" (`<engine>/alat`). Hanya variabel lingkungan untuk proses anak; toolchain milikmu
     /// (rustup/cargo, Python, Node) tidak dipindah, jadi tidak rusak. Folder `bin` ditaruh di depan PATH.
     fn confine_tools(&self, root: &Path, cache: &Path) {
-        let tools = self.dir("engine").unwrap_or_else(|| root.join("engine")).join("alat");
+        let engine_dir = self.dir("engine").unwrap_or_else(|| root.join("engine"));
+        // Node.js/npm, uv, dan Git milik NeVa (bila sudah terpasang) langsung ketemu oleh agen dan server MCP.
+        crate::runtimes::add_to_path(&engine_dir);
+        let tools = engine_dir.join("alat");
         let sub = |name: &str| -> PathBuf {
             let d = tools.join(name);
             let _ = fs::create_dir_all(&d);

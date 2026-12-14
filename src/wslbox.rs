@@ -27,7 +27,7 @@ pub const DISTRO: &str = "neva-box";
 pub const VET_PY: &str = include_str!("box_assets/vet.py");
 const MAX_OUT: usize = 20_000;
 const MAX_TRANSFER: usize = 600 * 1024 * 1024;
-const SKIP_IMPORT: [&str; 6] = ["node_modules", ".git", "target", "__pycache__", ".venv", "venv"];
+pub const SKIP_IMPORT: [&str; 6] = ["node_modules", ".git", "target", "__pycache__", ".venv", "venv"];
 const TOOL_NAMES: [&str; 4] = ["box_exec", "box_import", "box_export", "repo_list"];
 const BASE_PACKAGES: &str = "git curl ca-certificates unzip zip build-essential python3 python3-pip python3-venv nodejs npm nmap netcat-openbsd dnsutils iputils-ping jq";
 
@@ -119,6 +119,30 @@ pub async fn list_distros() -> Vec<String> {
 
 pub async fn installed() -> bool {
     list_distros().await.iter().any(|d| d == DISTRO)
+}
+
+/// Pemeriksaan `ext4.vhdx` hanya untuk WSL asli. Dengan `NEVA_WSL` (skrip uji) tidak ada disk sungguhan, jadi dilewati
+/// kecuali tes sengaja menyalakannya lewat `NEVA_BOX_VHDX_CHECK`.
+fn vhdx_check_on() -> bool {
+    std::env::var("NEVA_WSL").is_err() || std::env::var("NEVA_BOX_VHDX_CHECK").is_ok()
+}
+
+async fn orphan_in(dir: &Path) -> bool {
+    if !supported() || !vhdx_check_on() || !installed().await {
+        return false;
+    }
+    if dir.join("distro").join("ext4.vhdx").is_file() {
+        return false;
+    }
+    // Disk tidak ada di lokasi sekarang. Bisa jadi distro sehat yang disknya di lokasi lama (penyimpanan dipindah): hanya
+    // dianggap yatim bila distro memang tidak bisa dijalankan (WSL: ERROR_PATH_NOT_FOUND). Distro yang sehat tidak pernah dihapus.
+    !matches!(host(&["-d", DISTRO, "-u", "root", "--exec", "true"], 60).await, Ok((0, _)))
+}
+
+/// Pendaftaran `neva-box` ada di WSL, tetapi disk `ext4.vhdx` di `<box>/distro` hilang dan distro tidak bisa dijalankan
+/// (mis. folder data terhapus saat NeVa di-uninstall). Pemasangan ulang akan gagal "ERROR_PATH_NOT_FOUND" bila ini tidak dibersihkan.
+pub async fn orphan(root: &Path) -> bool {
+    orphan_in(&box_dir(root)).await
 }
 
 // ---------------------------------------------------------------- eksekusi di dalam box
@@ -564,6 +588,15 @@ async fn install(o: &InstallOpts) -> Result<(), String> {
         limit_ram(o.ram_gb);
     }
 
+    if orphan_in(&o.dir).await {
+        note("Membersihkan pendaftaran lama (neva-box terdaftar di WSL tetapi disknya hilang)");
+        let (c, t) = host(&["--unregister", DISTRO], 120).await?;
+        detail(&t);
+        if c != 0 && installed().await {
+            return Err(format!("Pendaftaran lama neva-box tidak bisa dibersihkan: {t}\nJalankan `wsl --unregister neva-box` di PowerShell lalu pasang lagi."));
+        }
+    }
+
     let distros = list_distros().await;
     if distros.iter().any(|d| d == DISTRO) {
         note("Distro neva-box sudah ada, melanjutkan ke penguncian dan pemeriksaan");
@@ -767,7 +800,10 @@ pub async fn export_path(box_path: &str, dest: &Path) -> Result<usize, String> {
 // ---------------------------------------------------------------- tool untuk agen
 
 pub fn tools(settings: &Value, root: Option<&Path>) -> Vec<ToolDef> {
-    if settings["box"]["enabled"].as_bool() == Some(false) || !ready(root) {
+    // Ruang kerja di laptop 2 (`lan.box`): tool tetap ditawarkan walau laptop ini tidak punya ruang kerja; `lan_box::offload`
+    // mengirimnya ke laptop 2, dan bila laptop 2 tidak siap `run_core` menjawab dengan galat yang jelas.
+    let remote = settings["lan"]["box"].as_bool() == Some(true);
+    if settings["box"]["enabled"].as_bool() == Some(false) || !(ready(root) || remote) {
         return Vec::new();
     }
     vec![
@@ -823,8 +859,8 @@ pub fn prompt_section(settings: &Value, root: Option<&Path>) -> String {
     )
 }
 
-fn log_action(ctx: &ToolCtx, line: &str) {
-    if let Some(d) = &ctx.logs_dir {
+pub(crate) fn log_action(logs_dir: Option<&Path>, line: &str) {
+    if let Some(d) = logs_dir {
         let _ = std::fs::create_dir_all(d);
         let f = d.join("box-aksi.log");
         if let Ok(mut fh) = std::fs::OpenOptions::new().create(true).append(true).open(f) {
@@ -850,6 +886,16 @@ fn ok(text: impl Into<String>) -> Result<ToolOut, String> {
 }
 
 pub async fn run(root: Option<&Path>, workspace: Option<&Path>, name: &str, a: &Value, ctx: &mut ToolCtx) -> Result<ToolOut, String> {
+    let live = Live { run: ctx.run.clone(), call_id: ctx.call_id.clone() };
+    run_core(root, workspace, name, a, &ctx.cwd, ctx.logs_dir.as_deref(), &mut ctx.abort, Some(live)).await
+}
+
+/// Inti `run` tanpa `ToolCtx` (yang butuh `Run` milik server). Dipakai juga oleh laptop 2 (`lan_box`) untuk tool dari laptop utama.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_core(root: Option<&Path>, workspace: Option<&Path>, name: &str, a: &Value, cwd_host: &Path, logs: Option<&Path>, abort: &mut watch::Receiver<bool>, live: Option<Live>) -> Result<ToolOut, String> {
+    if matches!(name, "box_exec" | "box_import" | "box_export") && !ready(root) {
+        return Err("Ruang kerja belum tersedia: laptop ini belum punya ruang kerja dan laptop 2 tidak terhubung (atau ruang kerja di sana belum siap). Periksa di Ekstensi → Repo.".into());
+    }
     match name {
         "repo_list" => {
             let root = root.ok_or("Penyimpanan belum dipilih.")?;
@@ -861,7 +907,7 @@ pub async fn run(root: Option<&Path>, workspace: Option<&Path>, name: &str, a: &
                 return Err("command kosong.".into());
             }
             let cwd = a["cwd"].as_str().filter(|c| !c.trim().is_empty()).unwrap_or("/work").to_string();
-            log_action(ctx, &format!("{cwd} $ {command}"));
+            log_action(logs, &format!("{cwd} $ {command}"));
             if a["background"].as_bool() == Some(true) {
                 let id = crate::store::now_ms();
                 let wrapped = format!("mkdir -p /work/_logs; nohup bash -lc {} > /work/_logs/bg-{id}.log 2>&1 < /dev/null & echo $!", q(&command));
@@ -870,8 +916,7 @@ pub async fn run(root: Option<&Path>, workspace: Option<&Path>, name: &str, a: &
                 return ok(format!("Proses latar belakang dimulai di box. PID {}\nLog di box: /work/_logs/bg-{id}.log (baca dengan box_exec: tail -n 50 /work/_logs/bg-{id}.log)", o.text.trim()));
             }
             let timeout_s = a["timeout_s"].as_u64().unwrap_or(120).clamp(1, 3600);
-            let live = Live { run: ctx.run.clone(), call_id: ctx.call_id.clone() };
-            let o = exec(&command, &cwd, timeout_s, None, Some(&mut ctx.abort), Some(live)).await?;
+            let o = exec(&command, &cwd, timeout_s, None, Some(abort), live).await?;
             let (status, is_error) = if o.aborted {
                 ("DIBATALKAN".to_string(), true)
             } else if o.timed_out {
@@ -883,10 +928,10 @@ pub async fn run(root: Option<&Path>, workspace: Option<&Path>, name: &str, a: &
             Ok(ToolOut { text: format!("{body}\n[{status}]"), is_error, tasks: None })
         }
         "box_import" => {
-            let hp = crate::tools::resolve_in(&ctx.cwd, a["host_path"].as_str().unwrap_or(""));
+            let hp = crate::tools::resolve_in(cwd_host, a["host_path"].as_str().unwrap_or(""));
             let stem = hp.file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|| "berkas".into());
             let dir = a["box_dir"].as_str().filter(|d| !d.trim().is_empty()).map(String::from).unwrap_or_else(|| format!("/work/import/{}", crate::repos::safe_name(&stem)));
-            log_action(ctx, &format!("salin ke box: {} -> {dir}", hp.display()));
+            log_action(logs, &format!("salin ke box: {} -> {dir}", hp.display()));
             let n = import_path(&hp, &dir).await?;
             ok(format!("{n} berkas disalin ke {dir} di dalam box."))
         }
@@ -899,7 +944,7 @@ pub async fn run(root: Option<&Path>, workspace: Option<&Path>, name: &str, a: &
             let base = bp.trim_end_matches('/').rsplit('/').next().unwrap_or("hasil").to_string();
             let nm = crate::repos::safe_name(a["name"].as_str().filter(|x| !x.trim().is_empty()).unwrap_or(&base));
             let dest = ws.join("hasil-box").join(&nm);
-            log_action(ctx, &format!("salin dari box: {bp} -> {}", dest.display()));
+            log_action(logs, &format!("salin dari box: {bp} -> {}", dest.display()));
             let n = export_path(&bp, &dest).await?;
             ok(format!("{n} berkas disalin ke {}", s(&dest)))
         }
@@ -914,8 +959,14 @@ pub async fn status(root: Option<&Path>, logs: Option<&Path>) -> Value {
     let ins = if supported() { installed().await } else { false };
     m.insert("installed", json!(ins));
     m.insert("ready", json!(ready(root) && ins));
-    // distro ada di WSL tetapi penanda di lokasi penyimpanan sekarang tidak ada (mis. lokasi penyimpanan diganti)
-    m.insert("orphan", json!(ins && !ready(root) && { let g = ist().lock().unwrap(); !g.running && g.error.is_none() }));
+    // `stale`: terdaftar di WSL tetapi disknya hilang (yatim; harus dibersihkan, tidak bisa dipakai lagi).
+    // `orphan`: distro sehat ada di WSL tetapi penanda di lokasi penyimpanan sekarang tidak ada (bisa dipakai lagi lewat adopt).
+    let stale = match root {
+        Some(r) => orphan(r).await,
+        None => false,
+    };
+    m.insert("stale", json!(stale));
+    m.insert("orphan", json!(!stale && ins && !ready(root) && { let g = ist().lock().unwrap(); !g.running && g.error.is_none() }));
     if let Some(r) = root {
         let b = box_dir(r);
         m.insert("paths", json!({ "box": s(&b), "distro": s(&b.join("distro")), "backup": s(&backup_dir(&b)), "registry": s(&r.join("repos.json")), "log": logs.map(|l| s(&l.join("box-aksi.log"))) }));

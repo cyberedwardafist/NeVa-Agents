@@ -8,6 +8,7 @@
 import { h, toast, confirmBox, markSvg } from './util.js';
 import { get, post, put, del } from './api.js';
 import { toggle } from './ext.js';
+import { runProvision } from './provision.js';
 
 export const LAN_EVENT = 'neva-lan-refresh';
 export const pingLan = () => window.dispatchEvent(new Event(LAN_EVENT));
@@ -57,6 +58,96 @@ function runner(box) {
   };
 }
 
+// ================================================================ jaringan, kabel, kecepatan, kesiapan (v2.5.0)
+const KIND = { kabel: 'Kabel', wifi: 'WiFi', lain: 'Lain' };
+const JOB = { perintah: 'Perintah', box: 'Ruang kerja (WSL)', mcp: 'Server MCP', 'uji kecepatan': 'Uji kecepatan' };
+const jobName = (k) => JOB[k] || k;
+const TOOLS = [['python', 'Python'], ['node', 'Node.js + npm'], ['uv', 'uv'], ['git', 'Git'], ['wsl', 'WSL'], ['box', 'Ruang kerja (neva-box)'], ['comfyui', 'ComfyUI'], ['suara', 'Suara (F5-TTS)'], ['llama', 'llama.cpp'], ['ollama', 'Ollama']];
+const REQUIRED_TOOLS = ['python', 'node', 'uv', 'git'];
+
+let netCache = null;                 // { at, data }: PowerShell tidak dipanggil tiap penggambaran ulang
+let netOpen = false;
+let speedState = null;               // null | 'run' | { ... hasil } | { error }
+async function loadNet(fresh = false) {
+  if (!fresh && netCache && Date.now() - netCache.at < 10000) return netCache.data;
+  const d = await get(`/api/lan/net${fresh ? '?fresh=1' : ''}`);
+  netCache = { at: Date.now(), data: d };
+  return d;
+}
+
+const cmdBox = (label, cmd) => h('div', { class: 'lan-cmd' }, h('small', {}, label),
+  h('div', { class: 'lan-cmd-row' }, h('code', { class: 'mono' }, cmd), h('button', { class: 'btn sm', type: 'button', onclick: () => copyText(cmd, 'Perintah') }, 'Salin')));
+const adapterList = (list, empty) => (list.length
+  ? h('ul', { class: 'lan-ads' }, list.map((a) => h('li', { class: `lan-ad ${a.up ? '' : 'down'}` },
+    h('em', { class: `lan-chip ${a.kind === 'kabel' ? 'ok' : a.kind === 'wifi' ? 'warn' : ''}` }, KIND[a.kind] || a.kind),
+    h('span', { class: 'mono' }, `${a.ip}/${a.prefix}`),
+    h('small', {}, `${a.name}${a.up ? '' : ' · tidak aktif'}${a.linkLocal ? ' · alamat otomatis (tanpa IP manual)' : ''}`))))
+  : h('p', { class: 'lan-lead' }, empty));
+const fwBox = (state, cmd, who) => (state === 'manual'
+  ? h('div', { class: 'callout warn' }, h('b', {}, `Firewall ${who} belum mengizinkan NeVa. `), 'Jalankan perintah ini di PowerShell sebagai Administrator, lalu coba lagi:', cmdBox('Izinkan NeVa di firewall', cmd))
+  : null);
+
+// Panel "Sambung dengan kabel": langkah, perintah IP manual, adaptor, firewall, uji kecepatan.
+function netPanel(onRedraw) {
+  const body = h('div', { class: 'lan-net-body' }, h('p', { class: 'lan-lead' }, 'Memuat…'));
+  const det = h('details', { class: 'lan-more lan-net', open: netOpen, ontoggle: (e) => { netOpen = e.target.open; if (netOpen && !body.dataset.ok) fill(); } },
+    h('summary', {}, 'Sambung dengan kabel LAN (disarankan)'), body);
+  const speedRun = async (d) => {
+    speedState = 'run'; render(d);
+    try { speedState = await post('/api/lan/net/speed', { mb: 32 }); } catch (e) { speedState = { error: e.message }; }
+    render(d);
+  };
+  function render(d) {
+    body.dataset.ok = '1';
+    const st = d.setup || {};
+    const sp = speedState;
+    const spView = sp === 'run' ? h('p', { class: 'lan-lead' }, 'Mengukur… (memindahkan 32 MB lewat kabel)')
+      : sp && sp.error ? h('div', { class: 'callout err' }, sp.error)
+      : sp ? h('div', { class: `callout ${sp.grade === 'lambat' ? 'warn' : 'ok'}` }, h('b', {}, sp.message), ` · latensi ${sp.latencyMs} ms${sp.via ? ` · lewat ${KIND[sp.via] || sp.via}` : ''}`)
+      : null;
+    body.replaceChildren(
+      h('p', { class: 'lan-lead' }, 'Model AI tidak lewat LAN: ia tetap berjalan di laptop utama. Yang lewat kabel hanya tugas untuk laptop 2 (perintah, gambar & video, suara, server MCP, ruang kerja). Kabel langsung membuatnya stabil, tanpa router, dengan latensi rendah.'),
+      d.warnWifi ? h('div', { class: 'callout warn' }, h('b', {}, 'Kode sambungan memakai IP WiFi padahal kabel tersedia. '), 'Ganti kode dengan yang berisi IP kabel (di laptop 2 pilih IP berlabel Kabel), atau matikan WiFi di salah satu laptop.') : null,
+      steps(
+        'Colok satu kabel LAN langsung antara kedua laptop (kabel biasa cukup; port modern otomatis menyesuaikan).',
+        `Jika tidak ada IP yang tampil, beri IP manual. Di PowerShell Administrator: laptop ini ${st.thisIp}, laptop satunya ${st.otherIp}, mask ${st.mask}. Gateway dan DNS dikosongkan.`,
+        'Matikan WiFi di salah satu laptop, atau pastikan kode sambungan berisi IP kabel.',
+        'Tekan Uji kecepatan di bawah setelah tersambung.'),
+      cmdBox('Laptop ini', st.cmdThis || ''),
+      cmdBox('Laptop satunya (jalankan di sana)', st.cmdOther || ''),
+      cmdBox('Kembali ke IP otomatis (bila tidak dipakai lagi)', st.cmdUndo || ''),
+      h('h4', { class: 'lan-sub' }, 'Adaptor laptop ini'), adapterList(d.adapters || [], 'Tidak ada adaptor jaringan aktif.'),
+      d.helperConnected ? [h('h4', { class: 'lan-sub' }, 'Adaptor laptop 2'), adapterList(d.helperAdapters || [], d.helperNote || 'Laptop 2 tidak melaporkan adaptor.')] : null,
+      fwBox(d.firewall, d.firewallCmd, 'di laptop ini'),
+      d.helperConnected ? fwBox(d.helperFirewall, d.helperFirewallCmd, 'di laptop 2') : null,
+      (d.publicNets || []).length ? h('div', { class: 'callout warn' }, h('b', {}, `Jaringan kabel “${d.publicNets[0]}” bertipe Public. `), 'Ubah ke Private agar Windows tidak memblokir sambungan:', cmdBox('PowerShell Administrator', d.privateCmd || '')) : null,
+      (d.helperPublicNets || []).length ? h('div', { class: 'callout warn' }, h('b', {}, `Di laptop 2, jaringan kabel “${d.helperPublicNets[0]}” bertipe Public. `), 'Jalankan di laptop 2:', cmdBox('PowerShell Administrator', d.helperPrivateCmd || '')) : null,
+      h('div', { class: 'row lan-actions' },
+        d.helperConnected ? h('button', { class: 'btn pri', disabled: sp === 'run', onclick: () => speedRun(d) }, 'Uji kecepatan') : null,
+        h('button', { class: 'btn', onclick: async () => { try { const n = await loadNet(true); render(n); } catch (e) { toast(e.message, 'err'); } } }, 'Periksa ulang adaptor'),
+        d.helperConnected ? null : h('small', { class: 'lan-lead' }, 'Uji kecepatan tersedia setelah tersambung ke laptop 2.')),
+      spView);
+  }
+  async function fill() {
+    if (netCache) render(netCache.data);
+    try { render(await loadNet()); } catch (e) { body.replaceChildren(h('div', { class: 'callout err' }, e.message)); }
+  }
+  if (netOpen) fill();
+  return det;
+}
+
+// Kesiapan laptop 2 + tombol pasang dari laptop utama.
+function readyCard(hp, run) {
+  const r = hp.ready;
+  if (!r) return h('p', { class: 'lan-lead' }, 'Laptop 2 belum melaporkan kesiapan (NeVa di sana mungkin versi lama).');
+  const missing = REQUIRED_TOOLS.filter((k) => !r[k]);
+  return h('div', {},
+    h('ul', { class: 'lan-checks' }, TOOLS.map(([k, label]) => check(r[k] ? 'ok' : (REQUIRED_TOOLS.includes(k) ? 'warn' : 'off'), label, r[k] ? 'Siap' : (REQUIRED_TOOLS.includes(k) ? 'Belum ada' : 'Belum terpasang (opsional)')))),
+    h('p', { class: 'lan-lead' }, missing.length ? `Yang belum siap: ${missing.map((k) => TOOLS.find((t) => t[0] === k)[1]).join(', ')}. Perintah agen di laptop 2 memakai alat di laptop 2, jadi pasang dulu.` : 'Alat dasar lengkap. Perintah, build, dan skrip bisa berjalan di laptop 2.'),
+    h('div', { class: 'row lan-actions' }, h('button', { class: 'btn pri', onclick: () => run(async () => { await runProvision(null, { manual: true, remote: true }); pingLan(); }) }, 'Pasang kelengkapan di laptop 2')));
+}
+const capChips = (hp) => h('div', { class: 'lan-caps' }, [['comfy', 'ComfyUI'], ['stt', 'STT'], ['tts', 'TTS'], ['mcp', 'MCP'], ['box', 'WSL']].map(([k, l]) => h('em', { class: `lan-chip ${hp[k] ? 'ok' : ''}` }, `${l} ${hp[k] ? '✓' : '✗'}`)));
+
 // ================================================================ LAPTOP PEMBANTU (layar penuh)
 let ipIdx = 0, codeKeyShown = false, logOpen = true;
 
@@ -76,8 +167,8 @@ export function helperPage(v, onView) {
     : lost ? 'Sambungan terputus'
     : 'Menunggu laptop utama';
   const sub = !v.running ? 'Port mungkin dipakai program lain. Batalkan lalu coba lagi.'
-    : working ? o.busy.map((b) => `${b.kind} (${dur(b.secs)})`).join(' · ')
-    : connected ? `Laptop utama ${o.from} · terakhir terdengar ${ago(o.seenAgo)}`
+    : working ? o.busy.map((b) => `${jobName(b.kind)} (${dur(b.secs)})`).join(' · ')
+    : connected ? `Laptop utama ${o.from} · lewat ${o.link ? `${o.link.kind === 'kabel' ? 'kabel' : o.link.kind === 'wifi' ? 'WiFi' : 'jaringan lain'} (${o.link.name}, ${o.link.ip})` : 'jaringan'} · terakhir terdengar ${ago(o.seenAgo)}`
     : lost ? `Laptop utama terakhir terlihat ${ago(o.seenAgo)}. Pastikan NeVa terbuka di sana. Menunggu tersambung lagi…`
     : 'Isi data di bawah pada laptop utama, lalu tekan Hubungkan di sana.';
 
@@ -95,7 +186,10 @@ export function helperPage(v, onView) {
   const mkReady = () => h('ul', { class: 'lan-checks' },
     check('ok', 'Perintah, build, skrip', 'Siap. Alatnya (Node, Python, dll.) harus ada di laptop ini.'),
     check(r.comfy ? 'ok' : 'warn', 'Gambar & video (ComfyUI)', r.comfy ? 'Siap. ComfyUI menyala sendiri saat diminta.' : 'Belum siap. Pasang ComfyUI di Model → Gambar & video, lalu nyalakan konektornya.'),
-    check(r.stt && r.tts ? 'ok' : 'warn', 'Suara (STT & TTS)', r.stt && r.tts ? 'Siap.' : `Belum lengkap: ${[!r.stt && 'mendengar (STT)', !r.tts && 'berbicara (TTS)'].filter(Boolean).join(' dan ')} masih memakai suara browser. Pilih mesin suara di Pengaturan → Suara.`));
+    check(r.stt && r.tts ? 'ok' : 'warn', 'Suara (STT & TTS)', r.stt && r.tts ? 'Siap.' : `Belum lengkap: ${[!r.stt && 'mendengar (STT)', !r.tts && 'berbicara (TTS)'].filter(Boolean).join(' dan ')} masih memakai suara browser. Pilih mesin suara di Pengaturan → Suara.`),
+    check(r.mcp ? 'ok' : 'off', 'Server MCP', r.mcp ? 'Siap menjalankan server MCP untuk laptop utama.' : 'Tidak tersedia di build ini.'),
+    check(r.box ? 'ok' : 'off', 'Ruang kerja WSL (neva-box)', r.box ? 'Siap dipakai laptop utama bila sakelarnya dinyalakan di sana.' : 'Belum terpasang di laptop ini. Laptop utama bisa memasangnya.'),
+    check(!r.tools || REQUIRED_TOOLS.every((k) => r.tools[k]) ? 'ok' : 'warn', 'Alat dasar (Python, Node.js, uv, Git)', !r.tools ? 'Belum diperiksa.' : REQUIRED_TOOLS.every((k) => r.tools[k]) ? 'Lengkap.' : `Belum ada: ${REQUIRED_TOOLS.filter((k) => !r.tools[k]).join(', ')}. Dari laptop utama: Pengaturan → Perangkat → Pasang kelengkapan di laptop 2.`));
 
   // ---- log proses
   const log = o.log || [];
@@ -106,9 +200,10 @@ export function helperPage(v, onView) {
       : h('p', { class: 'lan-lead' }, 'Belum ada kegiatan. Tugas dari laptop utama akan muncul di sini.'));
 
   const stat = (k, val) => h('div', { class: 'lan-stat' }, h('b', {}, val), h('small', {}, k));
+  const fwWarn = () => fwBox(o.firewall, o.firewallCmd, 'di laptop ini');
   const mkStats = () => h('div', { class: 'lan-stats' },
     stat('Tugas selesai', o.done ?? 0), stat('Gagal', o.failed ?? 0), stat('Menyala sejak', dur(o.uptime)),
-    stat('Tugas terakhir', o.last ? `${o.last.kind} ${o.last.ok ? '✓' : '✗'} · ${ago(o.last.ago)}` : 'belum ada'));
+    stat('Tugas terakhir', o.last ? `${jobName(o.last.kind)} ${o.last.ok ? '✓' : '✗'} · ${ago(o.last.ago)}` : 'belum ada'));
 
   const mkLid = () => h('details', { class: 'lan-more' },
     h('summary', {}, o.awake ? 'Laptop ini tidak akan tidur sendiri' : 'Atur agar laptop ini tidak tidur'),
@@ -127,7 +222,9 @@ export function helperPage(v, onView) {
   const mkInfo = () => !codes.length
     ? h('div', { class: 'callout err' }, 'Alamat LAN tidak ditemukan. Sambungkan laptop ini ke router (Wi-Fi atau kabel LAN), lalu tunggu beberapa detik.')
     : h('div', { class: 'lan-give' },
-      codes.length > 1 ? h('div', { class: 'seg lan-ips' }, codes.map((c, i) => h('button', { class: i === ipIdx ? 'on' : '', onclick: () => { ipIdx = i; onView(v, true); } }, c.ip))) : null,
+      codes.length > 1 ? h('div', { class: 'seg lan-ips' }, codes.map((c, i) => h('button', { class: i === ipIdx ? 'on' : '', onclick: () => { ipIdx = i; onView(v, true); } }, `${c.ip} · ${KIND[c.kind] || c.kind}${c.recommended ? ' ★' : ''}`))) : null,
+      cur.kind === 'wifi' && codes.some((c) => c.kind === 'kabel') ? h('div', { class: 'callout warn' }, 'Kode ini berisi IP WiFi. Kabel tersedia: pilih IP berlabel Kabel (★ disarankan).') : null,
+      cur.kind === 'kabel' ? h('p', { class: 'lan-lead' }, `Lewat kabel (${cur.name}) · disarankan: stabil dan tanpa router.`) : null,
       h('div', { class: 'lan-kvs' }, kv('Alamat IP', cur.ip), kv('Port', String(v.port)), kv('Kunci', v.key, true)),
       h('div', { class: 'lan-give-all' },
         h('button', { class: 'btn pri', onclick: () => copyText(cur.code, 'Kode lengkap') }, 'Salin kode lengkap'),
@@ -137,9 +234,10 @@ export function helperPage(v, onView) {
     section('Isi di laptop utama', 'Buka NeVa di laptop utama → Pengaturan → Perangkat (LAN) → pilih “Laptop utama”, lalu isi:', mkInfo(),
       steps('Di laptop utama, pilih peran “Laptop utama”.', 'Isi IP, port, dan kunci di atas (atau tempel kode lengkap), lalu tekan Hubungkan.', 'Bila Windows Firewall bertanya, izinkan untuk jaringan Private.', 'Kedua laptop harus di jaringan yang sama (router), lewat kabel LAN atau Wi-Fi.'),
       h('div', { class: 'row lan-actions' }, h('button', { class: 'btn', onclick: () => run(async () => { if (await confirmBox('Ganti kunci?', 'Kunci lama langsung tidak berlaku; laptop utama harus mengisi kunci baru.', 'Ganti', false)) onView(await post('/api/lan/reset-key')); }) }, 'Ganti kunci'))),
+    fwWarn(),
     section('Kesiapan laptop ini', null, mkReady()),
-    mkLog(), mkLid()];
-  const engineView = () => [mkStats(), section('Kesiapan laptop ini', null, mkReady()), mkLog(), mkLid(),
+    netPanel(), mkLog(), mkLid()];
+  const engineView = () => [mkStats(), fwWarn(), section('Kesiapan laptop ini', null, mkReady()), netPanel(), mkLog(), mkLid(),
     h('details', { class: 'lan-more' }, h('summary', {}, 'Data sambungan (untuk menyambung ulang)'), mkInfo())];
 
   root.append(top, hero(state, glyph, title, sub), ...(connected ? engineView() : waitView()));
@@ -175,6 +273,7 @@ export async function mountLan(box) {
       card('2', 'helper', 'Laptop pembantu', 'Laptop kedua yang hanya jadi mesin. Seluruh aplikasi berubah jadi layar penuh berisi data sambungan, lalu log proses.',
         ['Menampilkan IP, port, dan kunci untuk diisi di laptop utama', 'Bisa dibatalkan kapan saja untuk kembali ke mode biasa'], 'Pilih sebagai pembantu →',
         () => run(async () => { await post('/api/lan', { share: true }); pingLan(); await reload(); })),
+      h('section', { class: 'tile w12 lan-t' }, netPanel()),
       h('p', { class: 'lan-foot' }, 'Salah pilih? Setiap langkah punya tombol Kembali, dan memilih peran tidak mengubah apa pun sampai kamu menyambungkannya.'));
   };
 
@@ -245,7 +344,8 @@ export async function mountLan(box) {
           lostLink ? h('button', { class: 'btn', onclick: () => run(reload) }, 'Cek lagi') : null)),
       tile(5, 'Cara menyambung',
         steps('Di laptop kedua: Pengaturan → Perangkat (LAN) → pilih “Laptop pembantu”.', 'Layar di sana menampilkan IP, port, dan kunci. Salin atau tempel kode lengkapnya di sini.', 'Tekan Hubungkan. Kedua laptop harus di jaringan yang sama.'),
-        h('div', { class: 'lan-link', id: 'lan-link', hidden: true })));
+        h('div', { class: 'lan-link', id: 'lan-link', hidden: true })),
+      h('section', { class: 'tile w12 lan-t' }, netPanel()));
   };
 
   // Panel proses di halaman isian: ditampilkan saat menghubungi dan saat berhasil.
@@ -260,8 +360,8 @@ export async function mountLan(box) {
   // ---------------------------------------------------------------- 3. tersambung (Mode 2)
   const connectedPage = (v) => {
     const hp = v.helper;
-    const part = (key, label, hint, ok, okNote, noNote) => {
-      const chip = !v[key] ? ['off', 'Dimatikan: dikerjakan di laptop ini'] : ok ? ['ok', okNote] : ['warn', noNote];
+    const part = (key, label, hint, ok, okNote, noNote, offNote = 'Dimatikan: dikerjakan di laptop ini') => {
+      const chip = !v[key] ? ['off', offNote] : ok ? ['ok', okNote] : ['warn', noNote];
       return opt(v[key], label, hint, chip, (on) => run(async () => { await put('/api/settings', { lan: { [key]: on } }); await reload(); }));
     };
     const fb = v.fallback && v.fallback.ago < 900 ? h('div', { class: 'callout warn' }, h('b', {}, 'Ada tugas yang jatuh kembali ke laptop ini. '), v.fallback.msg, ` (${ago(v.fallback.ago)})`) : null;
@@ -280,12 +380,17 @@ export async function mountLan(box) {
         h('div', { class: 'lan-opts' },
           part('exec', 'Perintah, build, skrip agen', 'Dijalankan di laptop 2 pada salinan folder kerja; hasilnya disalin balik.', true, 'Dikerjakan laptop 2', ''),
           part('media', 'Gambar & video (ComfyUI)', 'Dibuat oleh ComfyUI di laptop 2.', hp.comfy, 'Dikerjakan laptop 2', 'ComfyUI belum siap di laptop 2 → dikerjakan di laptop ini'),
-          part('voice', 'Suara (STT & TTS)', 'Mendengar dan berbicara lewat mesin suara laptop 2.', hp.stt && hp.tts, 'Dikerjakan laptop 2', 'Mesin suara belum lengkap di laptop 2 → sebagian dikerjakan di laptop ini'))),
+          part('voice', 'Suara (STT & TTS)', 'Mendengar dan berbicara lewat mesin suara laptop 2.', hp.stt && hp.tts, 'Dikerjakan laptop 2', 'Mesin suara belum lengkap di laptop 2 → sebagian dikerjakan di laptop ini'),
+          part('mcp', 'Server MCP', 'Per server, pilih “Jalankan di: Laptop 2” di Pengaturan → Server MCP. Sakelar ini mengizinkannya; bawaan server tetap di laptop ini.', hp.mcp, 'Boleh dijalankan di laptop 2', 'Laptop 2 belum mendukung server MCP jarak jauh', 'Dimatikan: semua server MCP di laptop ini'),
+          part('box', 'Ruang kerja WSL (repo & neva-box)', 'Repo tetap di tempat ia dibuat: memindahkan ke laptop 2 tidak memindahkan data yang sudah ada. Pilih dengan sadar.', hp.box, 'Ruang kerja dikerjakan laptop 2', 'neva-box belum terpasang di laptop 2', 'Dimatikan: ruang kerja tetap di laptop ini')),
+        capChips(hp)),
       tile(5, 'Sambungan',
         h('div', { class: 'lan-stats lan-stats-col' },
           h('div', { class: 'lan-stat' }, h('b', { class: 'mono' }, hp.address), h('small', {}, 'Alamat laptop 2')),
           h('div', { class: 'lan-stat' }, h('b', {}, `${hp.ms} ms`), h('small', {}, 'Waktu respons')),
-          h('div', { class: 'lan-stat' }, h('b', {}, 'Tiap ±8 dtk'), h('small', {}, 'Dicek otomatis'))), change));
+          h('div', { class: 'lan-stat' }, h('b', {}, 'Tiap ±8 dtk'), h('small', {}, 'Dicek otomatis'))), change),
+      tile(12, 'Jaringan & kabel', netPanel()),
+      tile(12, 'Kesiapan laptop 2', readyCard(hp, run)));
   };
 
   // ---------------------------------------------------------------- gambar

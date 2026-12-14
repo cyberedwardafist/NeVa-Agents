@@ -125,15 +125,52 @@ async function skillTab(box) {
 
 export const toggle = (on, fn) => { const i = h('input', { type: 'checkbox', checked: !!on, onchange: (e) => fn(e.target.checked) }); return h('label', { class: 'switch' }, i, h('i')); };
 
-async function mcpTab(box) {
+// ---------- MCP: jalankan di laptop ini atau laptop 2 (LAN) ----------
+const RUN_ON_WARN = 'Server yang membaca/menulis berkas di laptop utama (mis. filesystem, Cursor, Blender) tidak cocok dijalankan di laptop 2.';
+const getLan = () => get('/api/lan').catch(() => null);
+/** Laptop 2 bisa dipilih hanya bila terhubung, mendukung MCP, dan sakelar MCP tidak dimatikan. */
+const helperMcpOk = (lan) => !!(lan && lan.helper && lan.helper.mcp === true && lan.mcp !== false);
+const helperMcpWhy = (lan) => (!lan?.paired ? 'Sambungkan laptop 2 dulu di Pengaturan.' : !lan.helper ? 'Laptop 2 tidak terhubung.'
+  : lan.helper.mcp !== true ? 'NeVa di laptop 2 belum mendukung MCP jarak jauh (perbarui ke 2.5.0).' : lan.mcp === false ? 'Sakelar MCP untuk laptop 2 sedang dimatikan.' : '');
+const builtinLocal = (cfg) => (cfg.args || []).includes('--mcp-cursor');
+
+function runOnSelect(value, lan) {
+  const sel = h('select', { class: 'inp' }, h('option', { value: 'local' }, 'Laptop ini'), h('option', { value: 'helper', disabled: !helperMcpOk(lan) && value !== 'helper' }, 'Laptop 2 (LAN)'));
+  sel.value = value === 'helper' ? 'helper' : 'local';
+  return sel;
+}
+
+/** Pilihan "Jalankan di" pada baris server. null bila tidak relevan (server URL/bawaan, atau LAN tidak dipakai). */
+function rowRunOn(s, lan, done) {
+  if (s.config.url || builtinLocal(s.config) || !(lan?.paired || s.runOn === 'helper')) return null;
+  const sel = runOnSelect(s.runOn, lan);
+  Object.assign(sel.style, { width: 'auto', flex: 'none' });
+  sel.title = `Jalankan di. ${helperMcpOk(lan) ? RUN_ON_WARN : helperMcpWhy(lan)}`;
+  sel.setAttribute('aria-label', `Jalankan ${s.name} di`);
+  sel.onchange = async () => {
+    sel.disabled = true;
+    // Hanya nama + pilihan yang dikirim; env/token tetap tersimpan di laptop ini.
+    try { if (await postGuarded('/api/mcp', { config: { name: s.name, runOn: sel.value } })) toast(`${s.name}: ${sel.value === 'helper' ? 'dijalankan di laptop 2' : 'dijalankan di laptop ini'}`, 'ok'); }
+    catch (e) { toast(e.message, 'err'); }
+    done();
+  };
+  return sel;
+}
+
+let lastLan = null;
+async function mcpTab(box, fresh) {
+  const lan = fresh || lastLan;
   const servers = await get('/api/mcp');
   const reload = () => setTimeout(() => mcpTab(box), 600);
+  // Status LAN bisa butuh beberapa detik (ping laptop 2): daftar tampil dulu, pilihan menyusul.
+  if (!fresh) getLan().then((l) => { const was = lastLan?.paired; lastLan = l; if (l && (l.paired || was) && tab === 'mcp' && box.isConnected) mcpTab(box, l); });
   box.replaceChildren(
     h('div', { class: 'apps-bar' }, h('span', { class: 'small muted' }, `${servers.length} server · ${servers.filter((s) => s.status === 'siap').length} tersambung`), h('span', { class: 'grow' }),
       h('button', { class: 'btn pri', onclick: () => openAddCustom(reload) }, icon('plus'), 'Tambah server')),
     servers.length ? h('div', { class: 'list' }, servers.map((s) => h('div', { class: 'li' },
       h('span', { class: `adot ${STATUS[s.status]?.[0] || ''}` }),
-      h('div', { class: 'grow' }, h('b', {}, s.name), h('span', { class: 'wrap' }, s.error ? `Galat: ${s.error}` : `${s.status} · ${s.tools.length} alat${s.tools.length ? ': ' + s.tools.slice(0, 5).map((t) => t.name).join(', ') + (s.tools.length > 5 ? '…' : '') : ''}`), h('span', {}, s.config.url || `${s.config.command} ${(s.config.args || []).join(' ')}`)),
+      h('div', { class: 'grow' }, h('b', {}, s.name), s.runOn === 'helper' && s.remote ? h('span', { class: 'tag', style: { marginLeft: '8px' } }, 'di laptop 2') : null, h('span', { class: 'wrap' }, s.error ? `Galat: ${s.error}` : `${s.status} · ${s.tools.length} alat${s.tools.length ? ': ' + s.tools.slice(0, 5).map((t) => t.name).join(', ') + (s.tools.length > 5 ? '…' : '') : ''}`), h('span', {}, s.config.url || `${s.config.command} ${(s.config.args || []).join(' ')}`)),
+      rowRunOn(s, lan, () => setTimeout(() => mcpTab(box), 400)),
       h('button', { class: 'ic-btn', title: 'Sambung ulang', onclick: async () => { await post(`/api/mcp/${s.name}/restart`); mcpTab(box); } }, icon('refresh')),
       toggle(s.status !== 'mati', async (v) => { await post(`/api/mcp/${s.name}/toggle`, { disabled: !v }); setTimeout(() => mcpTab(box), 400); }),
       h('button', { class: 'ic-btn', title: 'Hapus', onclick: async () => { if (await confirmBox(`Hapus server ${s.name}?`, 'Konfigurasinya dihapus.')) { await del(`/api/mcp/${s.name}`); mcpTab(box); } } }, icon('trash')))))
@@ -213,7 +250,14 @@ function openAddCustom(reload) {
   const hdr = h('textarea', { class: 'inp', rows: 2, placeholder: 'Authorization: Bearer isi-token', spellcheck: 'false' });
   const json = h('textarea', { class: 'inp', rows: 9, placeholder: '{\n  "mcpServers": {\n    "nama": { "command": "npx", "args": ["-y", "paket-mcp"] }\n  }\n}', spellcheck: 'false' });
   const f = (label, el, hint) => h('div', { class: 'field' }, h('label', {}, label), el, hint ? h('span', { class: 'hl' }, hint) : null);
-  const panes = { cmd: h('div', {}, f('Nama', name), f('Perintah', cmd, 'Program yang menjalankan server, mis. npx, uvx, node, python.'), f('Argumen', args), f('Variabel lingkungan', env, 'Satu per baris: NAMA=nilai. Dipakai untuk API key/token.')),
+  const runOn = runOnSelect('local', null);
+  const runOnWhy = h('span', { class: 'hl' }, 'Memeriksa laptop 2…');
+  const runOnField = h('div', { class: 'field' }, h('label', {}, 'Jalankan di'), runOn, h('span', { class: 'hl' }, RUN_ON_WARN), runOnWhy);
+  getLan().then((lan) => {
+    runOn.options[1].disabled = !helperMcpOk(lan);
+    runOnWhy.textContent = helperMcpWhy(lan);
+  });
+  const panes = { cmd: h('div', {}, f('Nama', name), f('Perintah', cmd, 'Program yang menjalankan server, mis. npx, uvx, node, python.'), f('Argumen', args), f('Variabel lingkungan', env, 'Satu per baris: NAMA=nilai. Dipakai untuk API key/token.'), runOnField),
     url: h('div', {}, f('Nama', name.cloneNode(true)), f('Alamat server (URL)', url), f('Header', hdr, 'Satu per baris: Nama: nilai. Dipakai untuk token.')), json: h('div', {}, f('Konfigurasi JSON', json, 'Format sama dengan Claude Desktop / Cursor (mcpServers). Bisa beberapa aplikasi sekaligus.')) };
   const nameUrl = panes.url.querySelector('input');
   const seg = h('div', { class: 'tabs', style: { margin: '14px 0' } }, [['cmd', 'Program lokal'], ['url', 'Alamat URL'], ['json', 'Tempel JSON']].map(([k, l]) => h('button', { class: k === mode ? 'on' : '', onclick: (ev) => { mode = k; seg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === ev.currentTarget)); for (const [pk, p] of Object.entries(panes)) p.style.display = pk === k ? '' : 'none'; } }, l)));
@@ -229,7 +273,7 @@ function openAddCustom(reload) {
       else {
         const nm = (mode === 'cmd' ? name : nameUrl).value.trim();
         if (!nm) throw new Error('Isi nama aplikasi.');
-        if (mode === 'cmd') { if (!cmd.value.trim()) throw new Error('Isi perintah.'); config = { mcpServers: { [nm]: { command: cmd.value.trim(), args: splitArgs(args.value), env: parseKV(env.value, '=') } } }; }
+        if (mode === 'cmd') { if (!cmd.value.trim()) throw new Error('Isi perintah.'); config = { mcpServers: { [nm]: { command: cmd.value.trim(), args: splitArgs(args.value), env: parseKV(env.value, '='), runOn: runOn.value } } }; }
         else { if (!url.value.trim()) throw new Error('Isi alamat URL.'); config = { mcpServers: { [nm]: { url: url.value.trim(), headers: parseKV(hdr.value, ':') } } }; }
       }
       go.disabled = true; go.textContent = 'Menambahkan…';

@@ -15,13 +15,39 @@ export async function repoTab(box) {
   const root = h('div');
   box.replaceChildren(root);
   const paint = async () => {
-    let st; let rp;
+    let st; let rp; let lan = null;
     try { [st, rp] = await Promise.all([get('/api/box'), get('/api/repos')]); }
     catch (e) { root.replaceChildren(h('div', { class: 'callout err' }, e.message)); return; }
-    root.replaceChildren(boxCard(st, paint), st.ready ? repoSection(rp.repos, paint) : introRepo());
+    try { lan = await get('/api/lan'); } catch { lan = null; } // tanpa info LAN, sakelar laptop 2 tidak tampil
+    root.replaceChildren(wherePanel(st, lan, paint), boxCard(st, paint), st.ready ? repoSection(rp.repos, paint, st.where === 'helper') : introRepo());
     if (st.install?.running) { stopRepoPoll(); pollT = setTimeout(paint, 1500); }
   };
   await paint();
+}
+
+// ---------- tempat ruang kerja berjalan: laptop ini / laptop 2 (LAN) ----------
+function wherePanel(st, lan, reload) {
+  if (!lan) return null;
+  const remote = st.where === 'helper' || lan.box === true;
+  const hp = lan.helper; // null bila laptop 2 tidak terhubung
+  const ver = hp ? Number(hp.v || 0) : 0;
+  const can = !!hp && ver >= 2;
+  const set = async (on) => {
+    try { await put('/api/settings', { lan: { box: on } }); toast(on ? 'Ruang kerja dipindah ke laptop 2' : 'Ruang kerja kembali ke laptop ini', 'ok'); } catch (e) { toast(e.message, 'err'); }
+    reload();
+  };
+  const seg = (label, active, disabled, fn) => h('button', { class: `btn${active ? ' pri' : ''}`, disabled: !!disabled, 'aria-pressed': String(!!active), onclick: () => { if (!active) fn(); } }, label);
+  let hint = null;
+  if (!hp) hint = 'Laptop 2 tidak terhubung. Sambungkan di Pengaturan → Perangkat untuk memilih ruang kerja di laptop 2.';
+  else if (ver < 2) hint = 'Laptop 2 belum memakai NeVa v2.5.0, jadi belum bisa menjalankan ruang kerja.';
+  else if (remote && !hp.box && st.where === 'helper' && !st.ready) hint = 'Ruang kerja di laptop 2 belum terpasang. Pasang di kartu di bawah.';
+  else if (remote && st.helperDown) hint = 'Laptop 2 tidak terhubung atau ruang kerjanya belum siap. Sementara ini yang dipakai ruang kerja laptop ini.';
+  return h('div', { class: 'boxcard' },
+    h('div', { class: 'boxhead' },
+      h('div', { class: 'grow' }, h('b', {}, 'Ruang kerja berjalan di'), h('span', { class: 'small muted' }, 'Repo dan tool agen (box_exec) dikerjakan di sini. Daftar repo dan pengaturan tetap di laptop ini.')),
+      h('div', { style: { display: 'flex', gap: '6px' } }, seg('Laptop ini', !remote, false, () => set(false)), seg('Laptop 2', remote, !can && !remote, () => set(true)))),
+    hint ? h('div', { class: 'callout' }, hint) : null,
+    h('p', { class: 'small muted' }, 'Memindahkan ruang kerja tidak memindahkan data. Repo yang sudah ada tetap di ruang kerja tempat ia dibuat; untuk memakainya lagi, kembalikan pilihan ini.'));
 }
 
 function introRepo() {
@@ -87,8 +113,34 @@ function boxCard(st, reload) {
     return card;
   }
   const ins = st.install || {};
+  const remote = st.where === 'helper';
+  const lokasi = remote ? 'laptop 2' : 'laptop ini';
   if (ins.running) {
-    card.append(head('Memasang ruang kerja…', ins.step || '', ['Berjalan', 'on']), logBox(ins.log || []), h('p', { class: 'small muted' }, 'Pemasangan pertama bisa beberapa menit (unduh distro Linux dan alat dasar). Aman ditinggal.'));
+    card.append(head(remote ? 'Memasang ruang kerja di laptop 2…' : 'Memasang ruang kerja…', ins.step || '', ['Berjalan', 'on']), logBox(ins.log || []), h('p', { class: 'small muted' }, 'Pemasangan pertama bisa beberapa menit (unduh distro Linux dan alat dasar). Aman ditinggal.'));
+    return card;
+  }
+  if (st.stale) {
+    // neva-box masih terdaftar di WSL tetapi disknya (ext4.vhdx) hilang, mis. folder data terhapus saat NeVa di-uninstall
+    const fix = h('button', { class: 'btn pri' }, 'Bersihkan & pasang ulang');
+    fix.onclick = async () => {
+      if (!(await confirmBox('Bersihkan pendaftaran lama?', `Pendaftaran neva-box di WSL (${lokasi}) akan dihapus, lalu ruang kerja dipasang baru. Disknya sudah hilang, jadi tidak ada data yang bisa diselamatkan dari pendaftaran itu.`, 'Bersihkan & pasang', false))) return;
+      fix.disabled = true;
+      try { await post('/api/box/install', {}); } catch (e) { toast(e.message, 'err'); }
+      reload();
+    };
+    card.append(
+      head(remote ? 'Ruang kerja di laptop 2' : 'Ruang kerja terisolasi', 'Terdaftar di WSL, tetapi disknya hilang.', ['Rusak (yatim)', 'warn']),
+      h('div', { class: 'callout warn', style: { background: '#fff6d6', color: '#5c4500' } }, 'neva-box masih terdaftar di WSL tetapi berkas disknya (ext4.vhdx) tidak ada lagi. Biasanya terjadi setelah NeVa di-uninstall lalu dipasang ulang. Pemasangan baru akan gagal ("Failed to attach disk … ERROR_PATH_NOT_FOUND") sebelum pendaftaran lama dibersihkan.'),
+      ins.error ? h('div', { class: 'callout err', style: { whiteSpace: 'pre-wrap' } }, ins.error) : null,
+      h('div', { class: 'boxacts' }, fix));
+    return card;
+  }
+  if (st.ready && remote) {
+    card.append(
+      head('Ruang kerja di laptop 2', 'Agen menjalankan repo dan tool di Linux terpisah (WSL2 neva-box) milik laptop 2, lewat kabel LAN.', ['Siap di laptop 2', 'on']),
+      h('div', { class: 'callout' }, 'Cadangan, penghentian, dan penghapusan ruang kerja dilakukan dari NeVa di laptop 2 (atau kembalikan pilihan ke "Laptop ini" untuk ruang kerja laptop ini). Keluaran perintah panjang dikirim setelah selesai, belum bertahap.'),
+      h('div', { class: 'boxacts' }, h('button', { class: 'btn', onclick: openLog }, 'Log aksi agen')),
+      pathsBlock(st.paths));
     return card;
   }
   if (st.ready) {
@@ -132,14 +184,15 @@ function boxCard(st, reload) {
   const rootfs = h('input', { class: 'inp mono', placeholder: 'Kosongkan untuk unduh otomatis', value: s.rootfs || '', spellcheck: 'false' });
   const ram = h('input', { class: 'inp', type: 'number', min: 2, max: 64, value: s.ramGb || 8, style: { width: '90px' } });
   const limit = h('input', { type: 'checkbox', checked: s.limitRam !== false });
-  const go = h('button', { class: 'btn pri' }, 'Pasang ruang kerja');
+  const go = h('button', { class: 'btn pri' }, remote ? 'Pasang di laptop 2' : 'Pasang ruang kerja');
   go.onclick = async () => {
     go.disabled = true;
     try { await post('/api/box/install', { base: base.value.trim(), rootfs: rootfs.value.trim(), limitRam: limit.checked, ramGb: Number(ram.value) || 8 }); reload(); }
     catch (e) { toast(e.message, 'err'); go.disabled = false; }
   };
   card.append(
-    head('Ruang kerja terisolasi', 'Satu distro Linux khusus milik NeVa (WSL2). Belum terpasang.', ['Belum terpasang', 'warn']),
+    head(remote ? 'Ruang kerja di laptop 2' : 'Ruang kerja terisolasi', remote ? 'Satu distro Linux khusus milik NeVa (WSL2) di laptop 2. Belum terpasang.' : 'Satu distro Linux khusus milik NeVa (WSL2). Belum terpasang.', ['Belum terpasang', 'warn']),
+    remote ? h('div', { class: 'callout' }, 'Pemasangan berjalan di laptop 2 (butuh internet di sana). Pilihan di bawah dikirim ke laptop 2; path rootfs berarti path di laptop 2.') : null,
     ins.error ? h('div', { class: 'callout err', style: { whiteSpace: 'pre-wrap' } }, ins.error) : null,
     ins.error && ins.log?.length ? logBox(ins.log) : null,
     st.paths ? h('div', { class: 'callout' }, `Akan dipasang di: ${st.paths.distro}. Disk virtualnya bisa membengkak sampai puluhan GB. Kalau drive ini sempit, ganti lokasi penyimpanan NeVa ke drive yang lapang SEBELUM memasang (setelah terpasang, jangan dipindah).`) : null,
@@ -148,7 +201,7 @@ function boxCard(st, reload) {
     h('div', { class: 'field' }, h('label', {}, 'Atau pakai berkas rootfs sendiri (.tar, .tar.gz, .wsl)'), rootfs, h('span', { class: 'hl' }, 'Mis. rootfs Kali Linux. Bila diisi, basis di atas diabaikan.')),
     h('div', { class: 'field' }, h('label', {}, h('span', {}, 'Batasi RAM WSL '), limit, ' maksimal ', ram, ' GB'), h('span', { class: 'hl' }, 'Ditulis ke ~/.wslconfig hanya bila belum ada, dan berlaku untuk semua distro WSL. Memori dilepas otomatis saat tidak dipakai.')),
     h('div', { class: 'boxacts' }, go),
-    st.backups && st.backups.length ? h('div', {}, h('b', {}, 'Atau pulihkan dari cadangan'), backupList(st.backups, reload)) : null);
+    !remote && st.backups && st.backups.length ? h('div', {}, h('b', {}, 'Atau pulihkan dari cadangan'), backupList(st.backups, reload)) : null);
   return card;
 }
 
@@ -169,9 +222,9 @@ async function openLog() {
 }
 
 // ---------- daftar repo ----------
-function repoSection(repos, reload) {
+function repoSection(repos, reload, remote) {
   const wrap = h('div');
-  const bar = h('div', { class: 'apps-bar' }, h('span', { class: 'small muted' }, `${repos.length} repo`), h('span', { class: 'grow' }), h('button', { class: 'btn pri', onclick: () => openAdd(reload) }, icon('plus'), 'Tambah repo'));
+  const bar = h('div', { class: 'apps-bar' }, h('span', { class: 'small muted' }, `${repos.length} repo${remote ? ' · ruang kerja di laptop 2' : ''}`), h('span', { class: 'grow' }), h('button', { class: 'btn pri', onclick: () => openAdd(reload) }, icon('plus'), 'Tambah repo'));
   const list = repos.length
     ? h('div', { class: 'sgrid' }, repos.map((r) => repoRow(r, reload)))
     : h('div', { class: 'empty' }, h('b', {}, 'Belum ada repo'), 'Tekan Tambah repo lalu tempel alamat GitHub atau pilih berkas zip lewat tombol folder. NeVa memindainya dulu. Setelah itu cukup minta lewat chat, mis. "pasang dan jalankan repo X".');

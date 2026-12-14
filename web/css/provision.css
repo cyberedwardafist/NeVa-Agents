@@ -1,0 +1,33 @@
+/* Instalasi tahap 2: alat dasar wajib + mesin & model yang bisa dilepas */
+.prov-card{width:min(760px,100%)}
+.prov-disk{display:flex;gap:12px;align-items:flex-start;border:1px solid var(--line2);background:var(--surface);border-radius:12px;padding:10px 12px;margin:0 0 14px}
+.prov-disk .i{width:20px;height:20px;flex:none;margin-top:2px;color:var(--muted)}
+.prov-disk.warn{border-color:var(--warn);background:var(--warn-soft)}
+.prov-sec{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:16px 0 6px;flex-wrap:wrap}
+.prov-sec h3{margin:0;font-size:14px;letter-spacing:.02em}
+.prov-bulk{display:flex;gap:6px}
+.prov-list{display:flex;flex-direction:column;gap:6px}
+.prov-row{display:flex;gap:12px;align-items:flex-start;border:1px solid var(--line2);background:var(--surface);border-radius:12px;padding:10px 12px;cursor:pointer}
+.prov-row.on{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
+.prov-row.locked{cursor:default}
+.prov-row input{margin-top:3px;width:16px;height:16px;flex:none;accent-color:var(--accent)}
+.prov-main{flex:1;min-width:0}
+.prov-name{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:2px}
+.prov-size{flex:none;font-size:12.5px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.prov-note{margin:12px 2px 0}
+.prov-foot{align-items:center;gap:10px}
+.prov-foot .small{margin-right:auto}
+.prov-card .foot{flex-wrap:wrap}
+.prov-run{display:flex;gap:12px;align-items:flex-start;border:1px solid var(--line2);background:var(--surface);border-radius:12px;padding:10px 12px}
+.prov-run.err{border-color:var(--danger);background:var(--danger-soft)}
+.prov-run.skip,.prov-run.wait{opacity:.7}
+.prov-err{color:var(--danger);white-space:pre-wrap;word-break:break-word}
+.pg{width:22px;height:22px;flex:none;border-radius:50%;border:2px solid var(--line2);display:grid;place-items:center;margin-top:1px;box-sizing:border-box}
+.pg .i{width:13px;height:13px}
+.pg.ok{border-color:var(--ok);color:var(--ok)}
+.pg.err{border-color:var(--danger);color:var(--danger)}
+.pg.run{border-color:var(--accent-soft);border-top-color:var(--accent);animation:provspin .9s linear infinite}
+@keyframes provspin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.pg.run{animation-duration:3s}}
+.prov-row.installed{cursor:default;align-items:center;opacity:.85}
+.prov-row.installed .pg{margin-top:0}

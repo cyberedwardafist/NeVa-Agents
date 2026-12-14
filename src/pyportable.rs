@@ -79,14 +79,14 @@ pub fn pick_asset(assets: &[Value], platform: &str, arch: &str) -> Option<(Value
     best.map(|(_, _, _, a, m)| (a, format!("3.{m}")))
 }
 
-fn sha_hex(p: &Path) -> Result<String, String> {
+pub(crate) fn sha_hex(p: &Path) -> Result<String, String> {
     let mut f = fs::File::open(p).map_err(|e| e.to_string())?;
     let mut h = Sha256::new();
     std::io::copy(&mut f, &mut h).map_err(|e| e.to_string())?;
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-async fn fetch_file(c: &reqwest::Client, url: &str, dest: &Path, log: &(dyn Fn(String) + Sync)) -> Result<(), String> {
+pub(crate) async fn fetch_file(c: &reqwest::Client, url: &str, dest: &Path, log: &(dyn Fn(String) + Sync)) -> Result<(), String> {
     let mut r = c.get(url).send().await.map_err(|e| format!("Unduhan gagal: {e}"))?;
     if !r.status().is_success() {
         return Err(format!("Unduhan dibalas {}.", r.status().as_u16()));

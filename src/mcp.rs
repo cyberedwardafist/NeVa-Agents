@@ -2,10 +2,11 @@
 //! Protokol: JSON-RPC 2.0. stdio = satu pesan JSON per baris; HTTP = POST (balasan JSON atau aliran SSE).
 
 use std::collections::{HashMap, VecDeque};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use regex::Regex;
@@ -17,14 +18,21 @@ use tokio::sync::{oneshot, watch};
 use crate::chatstream::wait_abort;
 use crate::config::atomic_write;
 use crate::engine::Bus;
+use crate::server::AppState;
 
 const PROTOCOL: &str = "2025-03-26";
 
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
 
+/// Jeda long-poll ke laptop 2 (batas sisi sana 25 dtk; lebih pendek = kabel putus lebih cepat ketahuan).
+const RECV_WAIT_MS: u64 = 15_000;
+const MAX_LINE: usize = 8 * 1024 * 1024;
+
 #[allow(clippy::large_enum_variant)]
 enum Kind {
     Stdio { stdin: tokio::sync::Mutex<ChildStdin>, child: tokio::sync::Mutex<Child> },
+    /// Proses server berjalan di laptop 2; pesan diteruskan lewat LAN.
+    Remote { addr: SocketAddr, key: String, sid: String, last_seq: AtomicU64, stop: watch::Sender<bool> },
     Http { url: String, headers: Vec<(String, String)>, session: Mutex<Option<String>>, client: reqwest::Client },
 }
 
@@ -34,9 +42,11 @@ pub struct Conn {
     pending: Pending,
     /// Baris terakhir stderr server stdio (untuk menjelaskan kenapa gagal menyambung).
     tail: Arc<Mutex<VecDeque<String>>>,
+    /// Terisi bila saluran balasan sudah mati; permintaan baru langsung gagal dengan alasan ini.
+    dead: Mutex<Option<String>>,
 }
 
-fn strip_ansi(s: &str) -> String {
+pub(crate) fn strip_ansi(s: &str) -> String {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").unwrap()).replace_all(s, "").into_owned()
 }
@@ -115,6 +125,173 @@ fn extended_path() -> Option<std::ffi::OsString> {
     if changed { std::env::join_paths(dirs).ok() } else { None }
 }
 
+/// Jalankan proses server stdio: perintah, env, folder kerja, pipa, dan grup proses sendiri.
+/// Dipakai jalur lokal dan laptop 2 (`lan_mcp`), supaya perilakunya sama.
+pub(crate) fn spawn_stdio(command: &str, args: &[String], env: &[(String, String)], cwd: Option<&Path>) -> Result<Child, String> {
+    // Di Windows, npx/npm/uvx dkk. adalah .cmd/.ps1: jalankan lewat cmd.exe.
+    let mut cmd = if cfg!(windows) && !command.to_lowercase().ends_with(".exe") {
+        let mut c = Command::new("cmd.exe");
+        c.arg("/d").arg("/c").arg(command).args(args);
+        c
+    } else {
+        let mut c = Command::new(command);
+        c.args(args);
+        c
+    };
+    if let Some(p) = extended_path() {
+        cmd.env("PATH", p); // `uv`/`git` yang baru dipasang belum ada di PATH proses ini
+    }
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    if let Some(cwd) = cwd {
+        cmd.current_dir(cwd);
+    }
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    #[cfg(unix)]
+    cmd.process_group(0);
+    cmd.spawn().map_err(|e| {
+        let hint = if e.kind() == std::io::ErrorKind::NotFound { " Perintah tidak ditemukan: pasang programnya lalu buka ulang NeVa, atau isi path lengkap." } else { "" };
+        format!("Tidak bisa menjalankan \"{command}\": {e}.{hint}")
+    })
+}
+
+/// Server bawaan yang menyentuh mesin ini (mis. Cursor) tidak boleh dipindah ke laptop 2.
+fn always_local(cfg: &Value) -> bool {
+    let builtin_arg = cfg["args"].as_array().into_iter().flatten().any(|a| a.as_str() == Some("--mcp-cursor"));
+    let own_exe = std::env::current_exe().is_ok_and(|p| cfg["command"].as_str().is_some_and(|c| Path::new(c) == p));
+    builtin_arg || own_exe
+}
+
+/// Konfigurasi meminta proses dijalankan di laptop 2 (hanya server stdio non-bawaan).
+fn wants_helper(cfg: &Value) -> bool {
+    cfg["runOn"].as_str() == Some("helper") && cfg["url"].as_str().unwrap_or("").is_empty() && !always_local(cfg)
+}
+
+/// `Some(state)` = jalankan di laptop 2; `None` = di laptop ini. Sakelar `lan.mcp` mati = di laptop ini.
+fn remote_target(cfg: &Value) -> Result<Option<AppState>, String> {
+    if !wants_helper(cfg) {
+        return Ok(None);
+    }
+    let app = crate::lan_mcp::app().ok_or_else(|| NO_HELPER.to_string())?;
+    Ok(crate::lan::enabled(&app, "mcp").then_some(app))
+}
+
+const NO_HELPER: &str = "Laptop 2 tidak terhubung. Ganti ke 'Laptop ini' atau sambungkan laptop 2.";
+
+/// Satu pesan dari server (stdout lokal atau baris dari laptop 2): jawab permintaannya atau teruskan balasan.
+async fn dispatch(conn: &Conn, line: &str) {
+    let Ok(v) = serde_json::from_str::<Value>(line.trim()) else { return };
+    if v["method"].is_string() && !v["id"].is_null() {
+        // permintaan dari server (mis. ping): jawab kosong supaya tidak menggantung
+        let _ = conn.send_line(&json!({ "jsonrpc": "2.0", "id": v["id"], "result": {} })).await;
+    } else if let Some(id) = v["id"].as_u64() {
+        if let Some(tx) = conn.pending.lock().unwrap().remove(&id) {
+            let _ = tx.send(v);
+        }
+    }
+}
+
+/// Saluran balasan mati: gagalkan permintaan yang menunggu dan tandai entri. Hanya bila entri itu masih
+/// sambungan yang sama (sambungan lama yang sudah diganti tidak boleh menandai sambungan baru "terputus").
+fn mark_gone(live: &Arc<Mutex<HashMap<String, Entry>>>, bus: &Bus, dir: &Arc<Mutex<Option<PathBuf>>>, name: &str, conn: &Arc<Conn>, status: &str, error: Option<String>) {
+    {
+        let mut pending = conn.pending.lock().unwrap();
+        *conn.dead.lock().unwrap() = Some(error.clone().unwrap_or_else(|| "Server MCP menutup sambungan.".into()));
+        pending.clear();
+    }
+    let changed = {
+        let mut g = live.lock().unwrap();
+        match g.get_mut(name) {
+            Some(e) if e.status == "siap" && e.conn.as_ref().map(|c| Arc::ptr_eq(c, conn)).unwrap_or(false) => {
+                e.status = status.into();
+                if status == "galat" {
+                    e.tools.clear();
+                }
+                e.error = error;
+                true
+            }
+            _ => false,
+        }
+    };
+    if changed {
+        let dir = dir.lock().unwrap().clone();
+        if let Some(dir) = dir {
+            let _ = bus.send(("mcp".into(), Value::Array(status_of(live, &dir))));
+        }
+    }
+}
+
+/// Kirim satu permintaan JSON ke laptop 2.
+async fn lan_post(addr: SocketAddr, key: &str, path: &str, body: Value, timeout: Duration) -> Result<Vec<u8>, String> {
+    crate::lan::call(addr, key, reqwest::Method::POST, path, body.to_string().into_bytes(), timeout).await
+}
+
+/// Task pembaca sambungan jarak jauh: long-poll `recv` sampai ditutup, proses keluar, atau putus.
+/// Memegang `Weak` supaya sambungan yang dibuang tidak terus ditanyai.
+/// Hasil `Some((status, alasan))` = sambungan mati sendiri.
+async fn read_remote(weak: &Weak<Conn>, mut stop: watch::Receiver<bool>) -> Option<(&'static str, String)> {
+    let mut failures = 0;
+    loop {
+        let conn = weak.upgrade()?;
+        let Kind::Remote { addr, key, sid, last_seq, .. } = &conn.kind else { return None };
+        if *stop.borrow() {
+            return None;
+        }
+        let body = json!({ "sid": sid, "after": last_seq.load(Ordering::SeqCst), "wait_ms": RECV_WAIT_MS });
+        let res = tokio::select! {
+            r = lan_post(*addr, key, "/lan/mcp/recv", body, Duration::from_millis(RECV_WAIT_MS + 10_000)) => r,
+            _ = stop.changed() => return None,
+        };
+        let res = res.and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|_| "Balasan laptop 2 rusak.".to_string()));
+        match res {
+            Ok(r) => {
+                failures = 0;
+                if let Some(err) = r["stderr"].as_array() {
+                    let mut tail = conn.tail.lock().unwrap();
+                    *tail = err.iter().filter_map(Value::as_str).map(|l| l.chars().take(300).collect()).collect();
+                }
+                let lines = r["lines"].as_array().cloned().unwrap_or_default();
+                for l in &lines {
+                    let seq = l["seq"].as_u64().unwrap_or(0);
+                    if seq > last_seq.load(Ordering::SeqCst) {
+                        last_seq.store(seq, Ordering::SeqCst);
+                        dispatch(&conn, l["line"].as_str().unwrap_or("")).await;
+                    }
+                }
+                if let Some(code) = r["exited"].as_i64() {
+                    let mut msg = format!("Server MCP di laptop 2 berhenti (kode {code}).");
+                    let t = conn.tail_text();
+                    if !t.is_empty() {
+                        msg.push_str(&format!("\nKeluaran server: {t}"));
+                    }
+                    return Some(("terputus", msg));
+                }
+            }
+            Err(e) => {
+                failures += 1;
+                if e.starts_with("Sesi tidak ditemukan") {
+                    return Some(("galat", "Sambungan ke laptop 2 terputus: sesinya sudah ditutup di sana.".into()));
+                }
+                if failures >= 3 {
+                    return Some(("galat", format!("Sambungan ke laptop 2 terputus. {e}")));
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+    }
+}
+
+fn config_args(cfg: &Value) -> Vec<String> {
+    cfg["args"].as_array().into_iter().flatten().map(|a| a.as_str().map(String::from).unwrap_or_else(|| a.to_string())).collect()
+}
+
+fn config_env(cfg: &Value) -> Vec<(String, String)> {
+    cfg["env"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string())).collect()
+}
+
 fn rpc_error_message(e: &Value) -> String {
     e["message"].as_str().map(String::from).unwrap_or_else(|| e.to_string())
 }
@@ -130,7 +307,7 @@ impl Conn {
 
     /// Tambahkan petunjuk + keluaran terakhir server (stderr) ke pesan galat.
     async fn explain(&self, msg: String) -> String {
-        if !matches!(self.kind, Kind::Stdio { .. }) {
+        if matches!(self.kind, Kind::Http { .. }) {
             return msg;
         }
         tokio::time::sleep(Duration::from_millis(250)).await; // beri waktu stderr terakhir terbaca
@@ -139,6 +316,9 @@ impl Conn {
             return msg;
         }
         let hint = hint_from_log(&t).map(|h| format!("\n{h}")).unwrap_or_default();
+        if msg.contains("Keluaran server") {
+            return format!("{msg}{hint}"); // alasan dari laptop 2 sudah memuat keluarannya
+        }
         format!("{msg}{hint}\nKeluaran server: {t}")
     }
 
@@ -151,6 +331,13 @@ impl Conn {
                 g.write_all(line.as_bytes()).await.map_err(|e| e.to_string())?;
                 g.flush().await.map_err(|e| e.to_string())
             }
+            Kind::Remote { addr, key, sid, .. } => {
+                let line = v.to_string();
+                if line.len() > MAX_LINE {
+                    return Err("Pesan terlalu besar untuk dikirim ke laptop 2 (maksimum 8 MB).".into());
+                }
+                lan_post(*addr, key, "/lan/mcp/send", json!({ "sid": sid, "line": line }), Duration::from_secs(30)).await.map(|_| ())
+            }
             Kind::Http { .. } => Err("bukan stdio".into()),
         }
     }
@@ -160,14 +347,21 @@ impl Conn {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let body = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         match &self.kind {
-            Kind::Stdio { .. } => {
+            Kind::Stdio { .. } | Kind::Remote { .. } => {
                 let (tx, rx) = oneshot::channel();
-                self.pending.lock().unwrap().insert(id, tx);
+                {
+                    let mut pending = self.pending.lock().unwrap();
+                    // Hanya jalur jarak jauh: di sana pengiriman bisa "berhasil" walau pembaca sudah berhenti.
+                    if let (Kind::Remote { .. }, Some(why)) = (&self.kind, self.dead.lock().unwrap().clone()) {
+                        return Err(why);
+                    }
+                    pending.insert(id, tx);
+                }
                 if let Err(e) = self.send_line(&body).await {
                     self.pending.lock().unwrap().remove(&id);
                     return Err(e);
                 }
-                let msg = rx.await.map_err(|_| "Server MCP menutup sambungan.".to_string())?;
+                let msg = rx.await.map_err(|_| self.dead.lock().unwrap().clone().unwrap_or_else(|| "Server MCP menutup sambungan.".to_string()))?;
                 if !msg["error"].is_null() {
                     return Err(rpc_error_message(&msg["error"]));
                 }
@@ -220,7 +414,7 @@ impl Conn {
     async fn notify(&self, method: &str, params: Value) {
         let body = json!({ "jsonrpc": "2.0", "method": method, "params": params });
         match &self.kind {
-            Kind::Stdio { .. } => {
+            Kind::Stdio { .. } | Kind::Remote { .. } => {
                 let _ = self.send_line(&body).await;
             }
             Kind::Http { url, headers, session, client } => {
@@ -245,11 +439,16 @@ impl Conn {
             let _ = c.start_kill();
             let _ = tokio::time::timeout(Duration::from_secs(3), c.wait()).await;
         }
+        if let Kind::Remote { addr, key, sid, stop, .. } = &self.kind {
+            let _ = stop.send(true);
+            // Galat jaringan diabaikan: laptop 2 membersihkan sendiri sesi yang tidak ditanyai.
+            let _ = lan_post(*addr, key, "/lan/mcp/close", json!({ "sid": sid }), Duration::from_secs(10)).await;
+        }
     }
 }
 
 /// Hentikan proses beserta turunannya. Windows: taskkill /T; Unix: seluruh grup proses (anak dijalankan dengan grup sendiri).
-async fn kill_tree(pid: u32) {
+pub(crate) async fn kill_tree(pid: u32) {
     #[cfg(windows)]
     {
         let pid_s = pid.to_string();
@@ -269,6 +468,8 @@ struct Entry {
     error: Option<String>,
     tools: Vec<Value>,
     conn: Option<Arc<Conn>>,
+    /// Sambungan ini diarahkan ke laptop 2.
+    remote: bool,
 }
 
 pub struct McpTool {
@@ -300,7 +501,20 @@ pub fn read_config(dir: &Path) -> Map<String, Value> {
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok())
         .and_then(|v| v["servers"].as_object().cloned())
+        .map(|mut m| {
+            m.values_mut().for_each(clean_run_on);
+            m
+        })
         .unwrap_or_default()
+}
+
+/// `runOn` hanya "local" atau "helper"; selain itu dianggap "local". Bidang yang tidak ada dibiarkan.
+fn clean_run_on(c: &mut Value) {
+    if let Some(v) = c.as_object_mut().and_then(|o| o.get_mut("runOn")) {
+        if v.as_str() != Some("helper") {
+            *v = json!("local");
+        }
+    }
 }
 
 fn write_config(dir: &Path, servers: &Map<String, Value>) -> std::io::Result<()> {
@@ -309,6 +523,13 @@ fn write_config(dir: &Path, servers: &Map<String, Value>) -> std::io::Result<()>
 
 /// Terima format Claude Desktop/Cursor ({"mcpServers":{...}}) atau {name, command, args}.
 pub fn normalize_input(obj: &Value) -> Result<Map<String, Value>, String> {
+    // Ubah "Jalankan di" pada server yang sudah ada: {name, runOn} saja, tanpa mengirim ulang env/token.
+    let only_run_on = obj.as_object().is_some_and(|o| o.len() == 2 && o.contains_key("name") && o.contains_key("runOn"));
+    if let (true, Some(name)) = (only_run_on, obj["name"].as_str()) {
+        let mut patch = json!({ "runOn": obj["runOn"] });
+        clean_run_on(&mut patch);
+        return Ok(Map::from_iter([(safe_name(name), patch)]));
+    }
     let src: Map<String, Value> = if let Some(o) = obj["mcpServers"].as_object().or_else(|| obj["servers"].as_object()) {
         o.clone()
     } else if obj["command"].is_string() || obj["url"].is_string() {
@@ -336,7 +557,12 @@ pub fn normalize_input(obj: &Value) -> Result<Map<String, Value>, String> {
         o.insert("args".into(), c.get("args").filter(|v| !v.is_null()).cloned().unwrap_or_else(|| json!([])));
         o.insert("env".into(), c.get("env").filter(|v| !v.is_null()).cloned().unwrap_or_else(|| json!({})));
         o.insert("disabled".into(), json!(c.get("disabled").map(|d| d.as_bool().unwrap_or(!d.is_null())).unwrap_or(false)));
-        out.insert(safe_name(&name), Value::Object(o));
+        if let Some(v) = c.get("runOn") {
+            o.insert("runOn".into(), v.clone());
+        }
+        let mut o = Value::Object(o);
+        clean_run_on(&mut o);
+        out.insert(safe_name(&name), o);
     }
     if out.is_empty() {
         return Err("Tidak ada server di JSON itu.".into());
@@ -373,8 +599,11 @@ fn status_of(live: &Arc<Mutex<HashMap<String, Entry>>>, dir: &Path) -> Vec<Value
             } else if let Some(o) = cfg.as_object_mut() {
                 o.remove("headers");
             }
+            let run_on = if c["runOn"].as_str() == Some("helper") && !always_local(&c) { "helper" } else { "local" };
             json!({
                 "name": name, "config": cfg,
+                "runOn": run_on,
+                "remote": !disabled && l.map(|x| x.remote).unwrap_or(false),
                 "status": if disabled { "mati".to_string() } else { l.map(|x| x.status.clone()).unwrap_or_else(|| "berhenti".into()) },
                 "error": l.and_then(|x| x.error.clone()),
                 "tools": l.map(|x| x.tools.iter().map(|t| json!({ "name": t["name"], "description": t["description"].as_str().unwrap_or("") })).collect::<Vec<_>>()).unwrap_or_default(),
@@ -411,7 +640,8 @@ impl Mcp {
             return;
         }
         self.disconnect(name).await;
-        self.live.lock().unwrap().insert(name.to_string(), Entry { status: "menyambung".into(), error: None, tools: vec![], conn: None });
+        let remote = remote_target(&cfg).map(|t| t.is_some()).unwrap_or(true);
+        self.live.lock().unwrap().insert(name.to_string(), Entry { status: "menyambung".into(), error: None, tools: vec![], conn: None, remote });
         self.changed(dir);
         // `slot` menyimpan sambungan yang sedang dibuka supaya prosesnya bisa dihentikan bila waktu habis (tidak menjadi yatim).
         let slot: Arc<Mutex<Option<Arc<Conn>>>> = Arc::new(Mutex::new(None));
@@ -436,10 +666,16 @@ impl Mcp {
             let mut live = self.live.lock().unwrap();
             match out {
                 Ok((conn, tools)) => {
-                    live.insert(name.to_string(), Entry { status: "siap".into(), error: None, tools, conn: Some(conn) });
+                    // Sambungan jarak jauh bisa mati tepat sebelum entri ini tersimpan.
+                    let dead = conn.dead.lock().unwrap().clone().filter(|_| remote);
+                    let entry = match dead {
+                        Some(e) => Entry { status: "galat".into(), error: Some(e), tools: vec![], conn: None, remote },
+                        None => Entry { status: "siap".into(), error: None, tools, conn: Some(conn), remote },
+                    };
+                    live.insert(name.to_string(), entry);
                 }
                 Err(e) => {
-                    live.insert(name.to_string(), Entry { status: "galat".into(), error: Some(e), tools: vec![], conn: None });
+                    live.insert(name.to_string(), Entry { status: "galat".into(), error: Some(e), tools: vec![], conn: None, remote });
                 }
             }
         }
@@ -448,6 +684,7 @@ impl Mcp {
 
     async fn open(&self, name: &str, cfg: &Value, slot: Arc<Mutex<Option<Arc<Conn>>>>) -> Result<(Arc<Conn>, Vec<Value>), String> {
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
+        let helper_app = remote_target(cfg)?;
         let conn = if let Some(url) = cfg["url"].as_str().filter(|u| !u.is_empty()) {
             let headers: Vec<(String, String)> = cfg["headers"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string())).collect();
             Arc::new(Conn {
@@ -455,38 +692,16 @@ impl Mcp {
                 next: AtomicU64::new(1),
                 pending,
                 tail: Arc::new(Mutex::new(VecDeque::new())),
+                dead: Mutex::new(None),
             })
+        } else if let Some(app) = helper_app {
+            self.open_remote(&app, name, cfg, pending, &slot).await?
         } else {
             let command = cfg["command"].as_str().unwrap_or("").to_string();
-            let args: Vec<String> = cfg["args"].as_array().into_iter().flatten().map(|a| a.as_str().map(String::from).unwrap_or_else(|| a.to_string())).collect();
-            // Di Windows, npx/npm/uvx dkk. adalah .cmd/.ps1: jalankan lewat cmd.exe.
-            let mut cmd = if cfg!(windows) && !command.to_lowercase().ends_with(".exe") {
-                let mut c = Command::new("cmd.exe");
-                c.arg("/d").arg("/c").arg(&command).args(&args);
-                c
-            } else {
-                let mut c = Command::new(&command);
-                c.args(&args);
-                c
-            };
-            if let Some(p) = extended_path() {
-                cmd.env("PATH", p); // `uv`/`git` yang baru dipasang belum ada di PATH proses ini
-            }
-            for (k, v) in cfg["env"].as_object().into_iter().flatten() {
-                cmd.env(k, v.as_str().unwrap_or(""));
-            }
-            if let Some(cwd) = cfg["cwd"].as_str().filter(|c| !c.is_empty()) {
-                cmd.current_dir(cwd);
-            }
-            cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-            #[cfg(windows)]
-            cmd.creation_flags(0x0800_0000);
-            #[cfg(unix)]
-            cmd.process_group(0);
-            let mut child = cmd.spawn().map_err(|e| {
-                let hint = if e.kind() == std::io::ErrorKind::NotFound { " Perintah tidak ditemukan: pasang programnya lalu buka ulang NeVa, atau isi path lengkap." } else { "" };
-                format!("Tidak bisa menjalankan \"{command}\": {e}.{hint}")
-            })?;
+            let args = config_args(cfg);
+            let env = config_env(cfg);
+            let cwd = cfg["cwd"].as_str().filter(|c| !c.is_empty()).map(Path::new);
+            let mut child = spawn_stdio(&command, &args, &env, cwd)?;
             let stdin = child.stdin.take().ok_or("stdin tidak tersedia")?;
             let stdout = child.stdout.take().ok_or("stdout tidak tersedia")?;
             let tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
@@ -507,7 +722,7 @@ impl Mcp {
                     }
                 });
             }
-            let conn = Arc::new(Conn { kind: Kind::Stdio { stdin: tokio::sync::Mutex::new(stdin), child: tokio::sync::Mutex::new(child) }, next: AtomicU64::new(1), pending: pending.clone(), tail });
+            let conn = Arc::new(Conn { kind: Kind::Stdio { stdin: tokio::sync::Mutex::new(stdin), child: tokio::sync::Mutex::new(child) }, next: AtomicU64::new(1), pending, tail, dead: Mutex::new(None) });
             let live = self.live.clone();
             let bus = self.bus.clone();
             let nm = name.to_string();
@@ -516,35 +731,10 @@ impl Mcp {
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stdout).lines();
                 while let Ok(Some(l)) = lines.next_line().await {
-                    let Ok(v) = serde_json::from_str::<Value>(l.trim()) else { continue };
-                    if v["method"].is_string() && !v["id"].is_null() {
-                        // permintaan dari server (mis. ping): jawab kosong supaya tidak menggantung
-                        let _ = c2.send_line(&json!({ "jsonrpc": "2.0", "id": v["id"], "result": {} })).await;
-                    } else if let Some(id) = v["id"].as_u64() {
-                        if let Some(tx) = pending.lock().unwrap().remove(&id) {
-                            let _ = tx.send(v);
-                        }
-                    }
+                    dispatch(&c2, &l).await;
                 }
-                // stdout tertutup: server berhenti. Hanya tandai bila entri ini masih sambungan yang sama
-                // (sambungan lama yang sudah diganti tidak boleh menandai sambungan baru "terputus").
-                pending.lock().unwrap().clear();
-                let changed = {
-                    let mut g = live.lock().unwrap();
-                    match g.get_mut(&nm) {
-                        Some(e) if e.status == "siap" && e.conn.as_ref().map(|c| Arc::ptr_eq(c, &c2)).unwrap_or(false) => {
-                            e.status = "terputus".into();
-                            true
-                        }
-                        _ => false,
-                    }
-                };
-                if changed {
-                    let dir = dir_cell.lock().unwrap().clone();
-                    if let Some(dir) = dir {
-                        let _ = bus.send(("mcp".into(), Value::Array(status_of(&live, &dir))));
-                    }
-                }
+                // stdout tertutup: server berhenti.
+                mark_gone(&live, &bus, &dir_cell, &nm, &c2, "terputus", None);
             });
             conn
         };
@@ -582,6 +772,34 @@ impl Mcp {
         Ok((conn, tools))
     }
 
+    /// Buka server di laptop 2. Gagal jelas bila laptop 2 tidak ada: tidak pernah diam-diam jalan di sini.
+    async fn open_remote(&self, app: &AppState, name: &str, cfg: &Value, pending: Pending, slot: &Arc<Mutex<Option<Arc<Conn>>>>) -> Result<Arc<Conn>, String> {
+        let h = crate::lan::helper(app).await.filter(|h| h.caps["mcp"].as_bool() == Some(true)).ok_or(NO_HELPER)?;
+        let sid: String = crate::config::new_token().chars().filter(char::is_ascii_hexdigit).take(32).collect();
+        let (stop, stop_rx) = watch::channel(false);
+        let kind = Kind::Remote { addr: h.addr, key: h.key.clone(), sid: sid.clone(), last_seq: AtomicU64::new(0), stop };
+        let conn = Arc::new(Conn { kind, next: AtomicU64::new(1), pending, tail: Arc::new(Mutex::new(VecDeque::new())), dead: Mutex::new(None) });
+        // Disimpan sebelum `open` dikirim: bila waktu habis, sesi di laptop 2 tetap ikut ditutup.
+        *slot.lock().unwrap() = Some(conn.clone());
+        let env: Map<String, Value> = config_env(cfg).into_iter().map(|(k, v)| (k, Value::String(v))).collect();
+        let body = json!({ "sid": sid, "command": cfg["command"].as_str().unwrap_or(""), "args": config_args(cfg), "env": env });
+        if let Err(e) = lan_post(h.addr, &h.key, "/lan/mcp/open", body, Duration::from_secs(30)).await {
+            conn.close().await; // balasan bisa hilang setelah proses terlanjur jalan
+            return Err(e);
+        }
+        let weak = Arc::downgrade(&conn);
+        let (live, bus, dir_cell, nm) = (self.live.clone(), self.bus.clone(), self.dir_cell(), name.to_string());
+        tokio::spawn(async move {
+            if let Some((status, why)) = read_remote(&weak, stop_rx).await {
+                if let Some(conn) = weak.upgrade() {
+                    mark_gone(&live, &bus, &dir_cell, &nm, &conn, status, Some(why));
+                    conn.close().await;
+                }
+            }
+        });
+        Ok(conn)
+    }
+
     pub async fn disconnect(&self, name: &str) {
         let e = self.live.lock().unwrap().remove(name);
         if let Some(Entry { conn: Some(c), .. }) = e {
@@ -598,7 +816,18 @@ impl Mcp {
     pub async fn save_servers(&self, dir: &Path, incoming: Map<String, Value>) -> Result<Vec<String>, String> {
         let mut cur = read_config(dir);
         for (k, v) in &incoming {
-            cur.insert(k.clone(), v.clone());
+            let mut v = v.clone();
+            let patch = v["command"].is_null() && v["url"].is_null();
+            let old_run_on = cur.get(k).and_then(|o| o.get("runOn")).cloned();
+            if patch {
+                let mut old = cur.get(k).cloned().ok_or_else(|| format!("Server \"{k}\" tidak ditemukan."))?;
+                old["runOn"] = v["runOn"].clone();
+                v = old;
+            } else if let (Some(old), Some(o)) = (old_run_on, v.as_object_mut()) {
+                // Konfigurasi ditulis ulang (mis. dari galeri Konektor) tanpa `runOn`: pilihan lama dipertahankan.
+                o.entry("runOn").or_insert(old);
+            }
+            cur.insert(k.clone(), v);
         }
         write_config(dir, &cur).map_err(|e| e.to_string())?;
         let names: Vec<String> = incoming.keys().cloned().collect();
@@ -633,6 +862,11 @@ impl Mcp {
         let names: Vec<String> = self.live.lock().unwrap().keys().cloned().collect();
         for n in names {
             self.disconnect(&n).await;
+        }
+        // Sebagai laptop 2: hentikan juga server yang dijalankan untuk laptop utama.
+        if crate::lan_mcp::active() > 0 {
+            crate::lan_mcp::shutdown_all();
+            tokio::time::sleep(Duration::from_millis(800)).await;
         }
     }
 
@@ -712,6 +946,46 @@ mod diag_tests {
         assert_eq!(connect_timeout_secs(&json!({ "command": "C:\\Users\\x\\.local\\bin\\uvx.exe" })), 240);
         assert_eq!(connect_timeout_secs(&json!({ "command": "python" })), 60);
         assert_eq!(connect_timeout_secs(&json!({ "url": "http://localhost:1/mcp" })), 60);
+    }
+
+    #[test]
+    fn run_on_dipertahankan_dan_divalidasi() {
+        let n = |v: Value| normalize_input(&v).unwrap();
+        assert_eq!(n(json!({ "name": "a", "command": "npx", "runOn": "helper" }))["a"]["runOn"], "helper");
+        assert_eq!(n(json!({ "name": "a", "command": "npx", "runOn": "awan" }))["a"]["runOn"], "local");
+        assert!(n(json!({ "name": "a", "command": "npx" }))["a"].get("runOn").is_none(), "tanpa runOn: bentuk lama");
+        assert_eq!(n(json!({ "name": "a", "runOn": "helper" }))["a"], json!({ "runOn": "helper" }));
+    }
+
+    #[test]
+    fn server_bawaan_dan_url_selalu_lokal() {
+        assert!(wants_helper(&json!({ "command": "npx", "runOn": "helper" })));
+        assert!(!wants_helper(&json!({ "command": "npx" })));
+        assert!(!wants_helper(&json!({ "command": "neva", "args": ["--mcp-cursor"], "runOn": "helper" })));
+        assert!(!wants_helper(&json!({ "url": "http://x/mcp", "runOn": "helper" })));
+    }
+
+    #[tokio::test]
+    async fn ubah_run_on_menjaga_env_dan_tanpa_laptop2_tidak_jalan_lokal() {
+        let dir = std::env::temp_dir().join(format!("neva-mcp-runon-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (bus, _rx) = tokio::sync::broadcast::channel(8);
+        let m = Mcp::new(bus);
+        let first = normalize_input(&json!({ "name": "x", "command": "perintah-tidak-ada", "env": { "TOKEN": "s3" } })).unwrap();
+        m.save_servers(&dir, first).await.unwrap();
+        m.save_servers(&dir, normalize_input(&json!({ "name": "x", "runOn": "helper" })).unwrap()).await.unwrap();
+        let cfg = read_config(&dir);
+        assert_eq!(cfg["x"]["env"]["TOKEN"], "s3");
+        assert_eq!(cfg["x"]["runOn"], "helper");
+        let st = &m.status(&dir)[0];
+        assert_eq!((st["status"].as_str(), st["error"].as_str()), (Some("galat"), Some(NO_HELPER)));
+        assert_eq!((st["runOn"].as_str(), st["remote"].as_bool()), (Some("helper"), Some(true)));
+        assert_eq!(st["config"]["env"]["TOKEN"], "•••");
+        // ditulis ulang tanpa runOn: pilihan lama tetap
+        m.save_servers(&dir, normalize_input(&json!({ "name": "x", "command": "lain" })).unwrap()).await.unwrap();
+        assert_eq!(read_config(&dir)["x"]["runOn"], "helper");
+        assert!(m.save_servers(&dir, normalize_input(&json!({ "name": "tak-ada", "runOn": "local" })).unwrap()).await.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -9,6 +9,7 @@ import { mountDashboard } from './dashboard.js';
 import { mountNeuron } from './neuron.js';
 import { mountToken } from './token.js';
 import { runSetup } from './setup.js';
+import { runProvision } from './provision.js';
 import { applyLook, toggleTheme, isDark } from './look.js';
 import { toggleSidebar } from './sidebar.js';
 import { startLanGuard } from './lan-screen.js';
@@ -41,6 +42,7 @@ async function boot() {
   try {
     S.state = await get('/api/state');
     if (S.state.needsSetup) { splash.classList.add('out'); document.getElementById('app').hidden = false; await runSetup(S.state); S.state = await get('/api/state'); }
+    if (S.state.needsProvision) { splash.classList.add('out'); document.getElementById('app').hidden = false; await runProvision(S.state); S.state = await get('/api/state'); }
   } catch (e) {
     splash.querySelector('.splash-bar').replaceWith(h('p', { style: { color: '#B4452F', textAlign: 'center', maxWidth: '30rem', margin: '20px 0 0', font: '14px system-ui' } }, e.status === 401 ? 'Akses ditolak. Buka NeVa lewat aplikasi atau tautan lengkap dari terminal.' : `Tidak bisa terhubung ke server NeVa: ${e.message}`));
     return;
