@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
 use regex::Regex;
+use sha2::{Digest, Sha256};
 use serde_json::{json, Value};
 use tokio::sync::{watch, Mutex as AMutex};
 
@@ -432,12 +433,58 @@ pub async fn synthesize(app: &AppState, text: &str, voice_id: Option<&str>, spee
     if ref_text.is_empty() {
         return Err(E::msg("Teks rekaman referensi masih kosong. Isi teks yang diucapkan di rekaman itu (Pengaturan → Suara)."));
     }
+    let id = v["id"].as_str().unwrap_or("");
+    run_tts(app, text, &crate::home::s(&vdir(st, id).join("ref.wav")), &ref_text, speed).await
+}
+
+/// Laptop utama: rekaman referensi (ref.wav) dan teksnya, untuk dikirim ke laptop 2 bersama permintaan suara. Dengan begitu suara
+/// cukup diunggah di laptop utama. `None` bila belum ada suara/teksnya kosong/berkas terlalu besar (laptop 2 memakai suaranya sendiri).
+pub fn ref_for_lan(st: &Store, voice_id: Option<&str>) -> Option<(Vec<u8>, String)> {
+    let v = active_voice(st, voice_id)?;
+    let ref_text = v["refText"].as_str()?.trim().to_string();
+    if ref_text.is_empty() {
+        return None;
+    }
+    let wav = std::fs::read(vdir(st, v["id"].as_str()?).join("ref.wav")).ok()?;
+    (!wav.is_empty() && wav.len() <= 12 * 1024 * 1024).then_some((wav, ref_text))
+}
+
+/// Laptop 2: sintesis memakai rekaman referensi kiriman laptop utama. Berkasnya disimpan di cache (`lan-ref/<sha>.wav`, paling
+/// banyak 12 terbaru) tanpa menjadi profil suara, jadi tidak muncul di daftar suara laptop ini.
+pub async fn synthesize_ref(app: &AppState, text: &str, wav: &[u8], ref_text: &str, speed: Option<f64>) -> Result<crate::voice::Tts, E> {
+    let st = &app.store;
+    if !engine_installed(st) {
+        return Err(E::coded("NO_F5", "F5-TTS belum dipasang di laptop ini. Buka Pengaturan → Suara → Pasang mesin suara."));
+    }
+    let dir = voice_dir_or_empty(st).join("lan-ref");
+    let name: String = Sha256::digest(wav).iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let p = dir.join(format!("{name}.wav"));
+    if !p.exists() {
+        std::fs::create_dir_all(&dir).map_err(|e| E::msg(e.to_string()))?;
+        let tmp = p.with_extension("tmp");
+        std::fs::write(&tmp, wav).and_then(|_| std::fs::rename(&tmp, &p)).map_err(|e| E::msg(e.to_string()))?;
+        prune_lan_refs(&dir, 12);
+    }
+    run_tts(app, text, &crate::home::s(&p), ref_text, speed).await
+}
+
+fn prune_lan_refs(dir: &Path, keep: usize) {
+    let mut v: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(dir)
+        .map(|rd| rd.flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect())
+        .unwrap_or_default();
+    v.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, p) in v.into_iter().skip(keep) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+async fn run_tts(app: &AppState, text: &str, ref_audio: &str, ref_text: &str, speed: Option<f64>) -> Result<crate::voice::Tts, E> {
+    let st = &app.store;
     let c = vcfg(st);
     let f = &c["tts"]["f5"];
-    let id = v["id"].as_str().unwrap_or("");
     let mut body = tts_params(&c);
     body["text"] = json!(text);
-    body["ref_audio"] = json!(crate::home::s(&vdir(st, id).join("ref.wav")));
+    body["ref_audio"] = json!(ref_audio);
     body["ref_text"] = json!(ref_text);
     body["speed"] = json!(speed.or_else(|| f["speed"].as_f64().filter(|s| *s != 0.0)).unwrap_or(1.0));
     let r = app.voice.f5.call(st, "/tts", Some(serde_json::to_vec(&body).unwrap_or_default()), "application/json", Duration::from_secs(600)).await?;

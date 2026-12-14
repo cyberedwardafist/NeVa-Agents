@@ -144,3 +144,8 @@ button.lan-choice:focus-visible{outline:2px solid var(--accent);outline-offset:2
 .lan-caps .lan-chip{margin:0}
 .lan-net .callout{margin:4px 0}
 .lan-net .callout.ok{border-color:var(--ok)}
+
+/* Dialog konfirmasi (.scrim, z 60) dan toast (z 90) hidup di <body> seperti layar ini; tanpa aturan ini keduanya tertutup di
+   baliknya: "Putuskan sambungan?" tidak pernah terlihat sehingga tombol Putuskan tampak mati dan galat tidak tampil. */
+html.lan-helper-on .scrim{z-index:5100}
+html.lan-helper-on #toasts{z-index:5200}

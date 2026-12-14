@@ -149,7 +149,7 @@ function readyCard(hp, run) {
 const capChips = (hp) => h('div', { class: 'lan-caps' }, [['comfy', 'ComfyUI'], ['stt', 'STT'], ['tts', 'TTS'], ['mcp', 'MCP'], ['box', 'WSL']].map(([k, l]) => h('em', { class: `lan-chip ${hp[k] ? 'ok' : ''}` }, `${l} ${hp[k] ? '✓' : '✗'}`)));
 
 // ================================================================ LAPTOP PEMBANTU (layar penuh)
-let ipIdx = 0, codeKeyShown = false, logOpen = true;
+let ipIdx = 0, codeKeyShown = false, logOpen = true, asking = false;
 
 export function helperPage(v, onView) {
   const o = v.host || {};
@@ -173,7 +173,14 @@ export function helperPage(v, onView) {
     : 'Isi data di bawah pada laptop utama, lalu tekan Hubungkan di sana.';
 
   const cancel = () => run(async () => {
-    if (connected && !(await confirmBox('Putuskan sambungan?', 'Laptop ini berhenti jadi pembantu dan kembali ke mode biasa. Tugas yang sedang berjalan dihentikan.', 'Putuskan'))) return;
+    if (connected) {
+      if (asking) return;                                   // dialog sudah terbuka: klik berulang tidak menumpuk dialog
+      asking = true;
+      let ok = false;
+      try { ok = await confirmBox('Putuskan sambungan?', 'Laptop ini berhenti jadi pembantu dan kembali ke mode biasa. Tugas yang sedang berjalan dihentikan.', 'Putuskan'); }
+      finally { asking = false; }
+      if (!ok) return;
+    }
     const r = await post('/api/lan', { share: false });
     codeKeyShown = false; ipIdx = 0; onView(r); pingLan();
   });
@@ -186,7 +193,7 @@ export function helperPage(v, onView) {
   const mkReady = () => h('ul', { class: 'lan-checks' },
     check('ok', 'Perintah, build, skrip', 'Siap. Alatnya (Node, Python, dll.) harus ada di laptop ini.'),
     check(r.comfy ? 'ok' : 'warn', 'Gambar & video (ComfyUI)', r.comfy ? 'Siap. ComfyUI menyala sendiri saat diminta.' : 'Belum siap. Pasang ComfyUI di Model → Gambar & video, lalu nyalakan konektornya.'),
-    check(r.stt && r.tts ? 'ok' : 'warn', 'Suara (STT & TTS)', r.stt && r.tts ? 'Siap.' : `Belum lengkap: ${[!r.stt && 'mendengar (STT)', !r.tts && 'berbicara (TTS)'].filter(Boolean).join(' dan ')} masih memakai suara browser. Pilih mesin suara di Pengaturan → Suara.`),
+    check(r.stt && r.tts ? 'ok' : 'warn', 'Suara (STT & TTS)', r.stt && r.tts ? 'Siap.' : `Belum lengkap: ${[!r.stt && 'mendengar (STT)', !r.tts && 'berbicara (TTS)'].filter(Boolean).join(' dan ')} masih memakai suara browser. Pilih mesin suara di Pengaturan → Suara. Untuk F5-TTS cukup pasang mesinnya di sini; rekaman suara diunggah di laptop utama.`),
     check(r.mcp ? 'ok' : 'off', 'Server MCP', r.mcp ? 'Siap menjalankan server MCP untuk laptop utama.' : 'Tidak tersedia di build ini.'),
     check(r.box ? 'ok' : 'off', 'Ruang kerja WSL (neva-box)', r.box ? 'Siap dipakai laptop utama bila sakelarnya dinyalakan di sana.' : 'Belum terpasang di laptop ini. Laptop utama bisa memasangnya.'),
     check(!r.tools || REQUIRED_TOOLS.every((k) => r.tools[k]) ? 'ok' : 'warn', 'Alat dasar (Python, Node.js, uv, Git)', !r.tools ? 'Belum diperiksa.' : REQUIRED_TOOLS.every((k) => r.tools[k]) ? 'Lengkap.' : `Belum ada: ${REQUIRED_TOOLS.filter((k) => !r.tools[k]).join(', ')}. Dari laptop utama: Pengaturan → Perangkat → Pasang kelengkapan di laptop 2.`));

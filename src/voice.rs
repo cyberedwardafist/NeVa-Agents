@@ -560,7 +560,7 @@ async fn h_tts(State(app): State<AppState>, body: Bytes) -> Result<Response, Api
     let voice_id = b["voiceId"].as_str().filter(|s| !s.is_empty()).map(String::from);
     let speed = b["speed"].as_f64().or_else(|| b["speed"].as_str().and_then(|s| s.parse().ok())).filter(|s| *s != 0.0);
     let engine = if b["engine"].as_str() == Some("f5tts") { Some("f5tts") } else { None };
-    let r = match crate::lan::remote_tts(&app, &text, speed, engine).await {
+    let r = match crate::lan::remote_tts(&app, &text, speed, engine, voice_id.as_deref()).await {
         Some(r) => r,
         None => synthesize(&app, &text, voice_id.as_deref(), speed, engine).await.map_err(|e| e_response(e, &["BROWSER_TTS", "NO_F5"]))?,
     };

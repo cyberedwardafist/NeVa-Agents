@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.5.2
+- **Suara F5-TTS cukup diunggah di laptop utama.** Saat laptop utama meminta suara ke laptop 2, rekaman referensi (`ref.wav`) dan teksnya ikut dikirim. Laptop 2 menyimpannya di cache (`lan-ref/<sha>.wav`, maksimal 12 terbaru, tidak muncul di daftar suara) lalu memakainya. Laptop 2 tidak perlu punya profil suara sendiri, dan suaranya sama persis dengan di laptop utama.
+- Laptop 2 cukup **memasang mesin F5-TTS** (Pengaturan → Suara → Pasang mesin suara). Mesin suaranya boleh tetap "browser". Layar pembantu dan laptop utama kini menganggap TTS siap bila F5 terpasang (`caps.ttsF5`). Laptop 2 versi lama tetap bekerja seperti sebelumnya.
+- Mesin F5 sekarang dikirim eksplisit ke laptop 2, jadi pilihan mesin di Pengaturan laptop utama juga berlaku di sana.
+- Bila laptop utama belum punya suara (atau teks referensinya kosong), laptop 2 memakai suara pilihannya sendiri seperti dulu. Bila laptop 2 gagal, tugas jatuh ke laptop utama seperti biasa.
+- Berubah: `src/f5.rs`, `src/lan.rs`, `src/voice.rs`, `web/js/settings-lan.js`.
+
+- **Perbaikan: tombol Putuskan di laptop pembantu tampak mati.** Dialog "Putuskan sambungan?" (dan toast galat) tersembunyi di balik layar penuh Mode pembantu karena `z-index`-nya (60/90) lebih rendah dari layar itu (5000). Dialognya ada, tapi tidak terlihat dan tidak bisa diklik, jadi laptop tidak pernah putus dan tampilan tidak kembali. Kini dialog dan toast selalu di atas layar pembantu (`web/css/lan.css`).
+- Klik Putuskan berkali-kali tidak lagi menumpuk dialog (`web/js/settings-lan.js`).
+- Tes baru: `tests/lan_layar.py` (urutan z-index dan penjaga klik ganda), dan langkah CI-nya.
+
 ## 2.5.1
 - **Mesin suara F5-TTS diperkuat (mengacu pada engine F5 di Neural Agents).** Perubahan ada di sidecar `neva_voice.py` dan berlaku di laptop ini maupun laptop 2 (LAN), karena tiap laptop menjalankan sidecarnya sendiri:
   - **Presisi otomatis per perangkat.** fp16 hanya dipakai di GPU NVIDIA Ampere ke atas (compute capability 8+). GTX 16xx, RTX 20xx, CPU, dan Apple memakai fp32. Penyebab suara kosong di GTX 16xx adalah fp16 yang menghasilkan NaN. Kalau fp16 tetap menghasilkan keluaran kosong, sidecar otomatis beralih ke fp32, mengulang sekali, dan mengingatnya sampai sidecar dimulai ulang.

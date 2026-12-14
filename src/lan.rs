@@ -96,6 +96,13 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len() / 2).map(|i| u8::from_str_radix(s.get(i * 2..i * 2 + 2)?, 16).ok()).collect()
+}
+
 fn sha(data: &[u8]) -> String {
     hex(&Sha256::digest(data))
 }
@@ -520,6 +527,9 @@ async fn caps(st: &AppState) -> Value {
         "comfy": comfy,
         "stt": voice::stt_kind(&st.store) != "browser",
         "tts": s["voice"]["tts"]["kind"].as_str().unwrap_or("browser") != "browser",
+        // v2.5.2: F5-TTS terpasang = bisa menyintesis untuk laptop utama walau mesin suara di sini masih "browser"; rekaman referensinya
+        // dikirim laptop utama, jadi tidak perlu ada profil suara di sini.
+        "ttsF5": crate::f5::engine_installed(&st.store),
         // v2.5.0: versi protokol + kemampuan baru (MCP jarak jauh, ruang kerja WSL di laptop ini).
         "v": 2,
         "mcp": crate::lan_mcp::available(),
@@ -696,9 +706,19 @@ async fn h_stt(State(st): State<AppState>, Query(q): Query<HashMap<String, Strin
 }
 
 async fn h_tts(State(st): State<AppState>, Json(b): Json<Value>) -> Response {
-    // Suara (voiceId) milik laptop 1 belum tentu ada di sini, jadi dipakai suara pilihan laptop 2.
+    // Bila laptop utama mengirim rekaman referensinya (refHex + refText), F5-TTS memakainya: suara cukup diunggah di laptop utama.
+    // Tanpa itu (laptop utama lama/belum punya suara), dipakai suara pilihan laptop ini.
     let mut job = Job::begin("berbicara (TTS)");
-    match voice::synthesize(&st, b["text"].as_str().unwrap_or(""), None, b["speed"].as_f64(), b["engine"].as_str()).await {
+    let (text, speed, engine) = (b["text"].as_str().unwrap_or(""), b["speed"].as_f64(), b["engine"].as_str());
+    let shared = if engine == Some("f5tts") { b["refHex"].as_str().zip(b["refText"].as_str()).filter(|(h, t)| !h.is_empty() && !t.trim().is_empty()) } else { None };
+    let res = match shared {
+        Some((hx, rt)) => match unhex(hx) {
+            Some(wav) => crate::f5::synthesize_ref(&st, text, &wav, rt, speed).await,
+            None => Err(voice::E::msg("Rekaman suara dari laptop utama rusak di perjalanan. Coba lagi.")),
+        },
+        None => voice::synthesize(&st, text, None, speed, engine).await,
+    };
+    match res {
         Ok(t) => { job.ok = true; Json(json!({ "mime": t.mime, "ms": t.ms, "sec": t.audio_sec, "hex": hex(&t.audio) })).into_response() }
         Err(e) => { job.note = Some(e.msg.clone()); fail(e.msg) }
     }
@@ -969,12 +989,24 @@ pub async fn remote_stt(st: &AppState, audio: &[u8], mime: &str, wake: bool, eng
     }
 }
 
-pub async fn remote_tts(st: &AppState, text: &str, speed: Option<f64>, engine: Option<&str>) -> Option<voice::Tts> {
+pub async fn remote_tts(st: &AppState, text: &str, speed: Option<f64>, engine: Option<&str>, voice_id: Option<&str>) -> Option<voice::Tts> {
     if !enabled(st, "voice") {
         return None;
     }
-    let h = helper(st).await.filter(|h| h.caps["tts"].as_bool() == Some(true))?;
-    let body = serde_json::to_vec(&json!({ "text": text, "speed": speed, "engine": engine })).ok()?;
+    // Mesin yang sebenarnya dipakai: pilihan di permintaan, kalau kosong pilihan di Pengaturan laptop ini.
+    let kind = voice::vcfg(&st.store)["tts"]["kind"].as_str().unwrap_or("browser").to_string();
+    let is_f5 = engine.filter(|e| !e.is_empty()).unwrap_or(kind.as_str()) == "f5tts";
+    // Laptop 2 versi lama tidak punya `ttsF5`: untuk F5 pakai `tts` seperti dulu.
+    let h = helper(st).await.filter(|h| if is_f5 { h.caps["ttsF5"].as_bool().or(h.caps["tts"].as_bool()) == Some(true) } else { h.caps["tts"].as_bool() == Some(true) })?;
+    let mut b = json!({ "text": text, "speed": speed, "engine": if is_f5 { Some("f5tts") } else { engine } });
+    if is_f5 {
+        // Suara cukup diunggah di laptop ini: rekaman referensinya ikut dikirim (laptop 2 menyimpannya di cache).
+        if let Some((wav, ref_text)) = crate::f5::ref_for_lan(&st.store, voice_id) {
+            b["refHex"] = json!(hex(&wav));
+            b["refText"] = json!(ref_text);
+        }
+    }
+    let body = serde_json::to_vec(&b).ok()?;
     let r = match call(h.addr, &h.key, reqwest::Method::POST, "/lan/tts", body, Duration::from_secs(120)).await {
         Ok(r) => r,
         Err(e) => {
@@ -1017,7 +1049,7 @@ async fn host_view(st: &AppState, share: bool) -> Value {
         "done": a.done, "failed": a.failed,
         "last": a.last.as_ref().map(|(k, t, ok)| json!({ "kind": k, "ago": ago(t), "ok": ok })),
         "awake": cfg!(windows),
-        "ready": { "comfy": ready["comfy"], "stt": ready["stt"], "tts": ready["tts"], "mcp": ready["mcp"], "box": ready["box"], "tools": ready["ready"] },
+        "ready": { "comfy": ready["comfy"], "stt": ready["stt"], "tts": (ready["tts"].as_bool() == Some(true) || ready["ttsF5"].as_bool() == Some(true)), "mcp": ready["mcp"], "box": ready["box"], "tools": ready["ready"] },
         "link": link,
         "firewall": lan_net::firewall_state(),
         "firewallCmd": lan_net::firewall_command(port, &lan_net::exe_path()),
@@ -1047,7 +1079,7 @@ async fn view(st: &AppState) -> Value {
         "fallback": fallback().lock().unwrap().as_ref().map(|(m, t)| json!({ "msg": m, "ago": t.elapsed().as_secs() })),
         "helperAddr": if paired { s["lan"]["helper"].as_str().and_then(|c| c.split_once('#')).map(|(a, _)| a.to_string()) } else { None },
         "paired": paired, "mode": if h.is_some() { 2 } else { 1 },
-        "helper": h.map(|h| json!({ "address": h.addr.to_string(), "ms": h.ms, "comfy": h.caps["comfy"], "stt": h.caps["stt"], "tts": h.caps["tts"], "mcp": h.caps["mcp"], "box": h.caps["box"], "v": h.caps["v"], "ready": h.caps["ready"] })),
+        "helper": h.map(|h| json!({ "address": h.addr.to_string(), "ms": h.ms, "comfy": h.caps["comfy"], "stt": h.caps["stt"], "tts": (h.caps["tts"].as_bool() == Some(true) || h.caps["ttsF5"].as_bool() == Some(true)), "mcp": h.caps["mcp"], "box": h.caps["box"], "v": h.caps["v"], "ready": h.caps["ready"] })),
         "host": host_view(st, share).await,
         "exec": s["lan"]["exec"].as_bool() != Some(false),
         "media": s["lan"]["media"].as_bool() != Some(false),
@@ -1102,6 +1134,14 @@ async fn remove_helper(State(st): State<AppState>) -> Res {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hex_bolak_balik() {
+        let b: Vec<u8> = (0..=255u8).collect();
+        assert_eq!(unhex(&hex(&b)), Some(b));
+        assert_eq!(unhex("abc"), None);
+        assert_eq!(unhex("zz"), None);
+    }
 
     #[test]
     fn kode_dan_jalur_aman() {
