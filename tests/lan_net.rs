@@ -79,16 +79,25 @@ impl App {
     }
 }
 
-/// Alat palsu supaya kesiapan membacanya: Node + npm dan uv (bentuk Linux; di Windows `.exe`/`.cmd`).
+/// Alat palsu supaya kesiapan membacanya: Node + npm dan uv, dengan tata letak sesuai OS
+/// (Windows: `node\node.exe` + `npm.cmd`, `uv\uv.exe`; lainnya: `node/bin/node` + `npm`, `uv/uv`).
 fn fake_tools(home: &Path) {
-    let node = home.join("engine").join("node").join("bin");
-    fs::create_dir_all(&node).unwrap();
-    fs::write(node.join("node"), "").unwrap();
-    fs::write(node.join("npm"), "").unwrap();
-    fs::write(home.join("engine").join("node").join(".versi"), "v22.0.0").unwrap();
+    let node_root = home.join("engine").join("node");
     let uv = home.join("engine").join("uv");
     fs::create_dir_all(&uv).unwrap();
-    fs::write(uv.join("uv"), "").unwrap();
+    if cfg!(windows) {
+        fs::create_dir_all(&node_root).unwrap();
+        fs::write(node_root.join("node.exe"), "").unwrap();
+        fs::write(node_root.join("npm.cmd"), "").unwrap();
+        fs::write(uv.join("uv.exe"), "").unwrap();
+    } else {
+        let bin = node_root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("node"), "").unwrap();
+        fs::write(bin.join("npm"), "").unwrap();
+        fs::write(uv.join("uv"), "").unwrap();
+    }
+    fs::write(node_root.join(".versi"), "v22.0.0").unwrap();
     fs::write(uv.join(".versi"), "0.5.0").unwrap();
 }
 
@@ -212,7 +221,7 @@ async fn daftar_kelengkapan_laptop_2_dibaca_dari_laptop_utama() {
     assert_eq!(p["run"]["running"], json!(false));
     let items = p["items"].as_array().unwrap();
     let get = |id: &str| items.iter().find(|i| i["id"] == json!(id)).unwrap_or_else(|| panic!("{id} hilang"));
-    assert_eq!(get("node")["installed"].is_string(), true, "Node palsu harus terbaca: {}", get("node"));
+    assert!(get("node")["installed"].is_string(), "Node palsu harus terbaca: {}", get("node"));
     assert_eq!(get("git")["installed"], Value::Null);
     // model AI tidak lewat LAN: llama.cpp dan Ollama tidak tercentang untuk laptop 2, alat dasar wajib
     assert_eq!(get("llama")["checked"], json!(false));

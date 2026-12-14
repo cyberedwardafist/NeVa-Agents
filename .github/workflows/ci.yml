@@ -14,3 +14,7 @@ jobs:
         run: cargo check --all-targets
       - name: Tes
         run: cargo test --no-fail-fast
+      - name: Tes sidecar suara
+        run: |
+          python -m pip install numpy
+          python tests/voice_sidecar.py

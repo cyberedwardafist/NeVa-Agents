@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.5.1
+- **Mesin suara F5-TTS diperkuat (mengacu pada engine F5 di Neural Agents).** Perubahan ada di sidecar `neva_voice.py` dan berlaku di laptop ini maupun laptop 2 (LAN), karena tiap laptop menjalankan sidecarnya sendiri:
+  - **Presisi otomatis per perangkat.** fp16 hanya dipakai di GPU NVIDIA Ampere ke atas (compute capability 8+). GTX 16xx, RTX 20xx, CPU, dan Apple memakai fp32. Penyebab suara kosong di GTX 16xx adalah fp16 yang menghasilkan NaN. Kalau fp16 tetap menghasilkan keluaran kosong, sidecar otomatis beralih ke fp32, mengulang sekali, dan mengingatnya sampai sidecar dimulai ulang.
+  - **Laptop tanpa GPU NVIDIA tidak lagi galat.** Setelan perangkat `cuda`/`mps` yang tidak tersedia jatuh ke CPU. Di CPU, langkah difusi dibatasi `nfeCpu` (bawaan 16, `tts.f5.nfeCpu`) agar tidak berjam-jam. Setelan `tts.f5.precision` (`auto`/`fp16`/`fp32`) tersedia di berkas konfigurasi.
+  - **Arsitektur model Indonesia** (`indof5`, `indovesper`) kini `F5TTS_Base`, sama dengan konfigurasi yang diuji di Neural Agents (sebelumnya `F5TTS_v1_Base`). Bisa ditimpa lewat `arch` bila hasil terdengar aneh.
+  - **Pemuat audio cadangan.** Bila `torchaudio` gagal membaca audio (torchcodec tanpa FFmpeg shared di Windows), dipakai `soundfile`.
+  - **Teks bahasa Indonesia dinormalisasi** sebelum disintesis: angka jadi kata ("2026" jadi "dua ribu dua puluh enam"), `%` dan `&`, serta tautan, kode, Markdown, emoji, dan keterangan dalam kurung dibuang. Hanya untuk model Indonesia; model Inggris/Mandarin tidak diubah.
+  - **Seed tetap (42)** agar warna suara konsisten antar kalimat. Keluaran kosong/NaN kini memberi pesan galat yang jelas, bukan audio sunyi.
+- Tes baru: `tests/voice_sidecar.py` (`python tests/voice_sidecar.py`, memakai torch/F5 tiruan) dan langkah CI-nya.
+- Berubah: `src/voice_assets/neva_voice.py`, `src/f5.rs`, `tests/voice_sidecar.py`, `.github/workflows/ci.yml`.
+
 ## 2.5.0
 <!-- BAGIAN-1:MCP-BEGIN -->
 - **Server MCP bisa berjalan di laptop 2.** Tiap server stdio punya pilihan **Jalankan di: Laptop ini / Laptop 2 (LAN)**, di formulir Tambah server dan di daftar server. Konfigurasi, izin, dan daftar tool tetap di laptop utama; hanya prosesnya yang pindah. Bawaan: laptop ini.

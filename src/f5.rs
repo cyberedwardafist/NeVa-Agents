@@ -415,7 +415,7 @@ pub fn active_voice(st: &Store, id: Option<&str>) -> Option<Value> {
 
 fn tts_params(c: &Value) -> Value {
     let f = &c["tts"]["f5"];
-    json!({ "preset": or(&f["preset"], "indof5"), "ckpt": f["ckpt"].as_str().unwrap_or(""), "vocab": f["vocab"].as_str().unwrap_or(""), "device": or(&f["device"], "auto"), "nfe": f["nfe"].as_u64().filter(|n| *n > 0).unwrap_or(32) })
+    json!({ "preset": or(&f["preset"], "indof5"), "ckpt": f["ckpt"].as_str().unwrap_or(""), "vocab": f["vocab"].as_str().unwrap_or(""), "device": or(&f["device"], "auto"), "nfe": f["nfe"].as_u64().filter(|n| *n > 0).unwrap_or(32), "nfe_cpu": f["nfeCpu"].as_u64().filter(|n| *n > 0).unwrap_or(16), "precision": or(&f["precision"], "auto") })
 }
 
 pub fn f5_ready(st: &Store) -> bool {
@@ -659,7 +659,7 @@ async fn run_job_inner(app: &AppState, id: &str, buf: Bytes, given_text: &str, f
     let t0 = begin(f5, id, "model");
     let c = vcfg(st);
     let p = tts_params(&c);
-    let body = json!({ "what": "tts", "preset": p["preset"], "ckpt": p["ckpt"], "vocab": p["vocab"], "device": p["device"] });
+    let body = json!({ "what": "tts", "preset": p["preset"], "ckpt": p["ckpt"], "vocab": p["vocab"], "device": p["device"], "precision": p["precision"] });
     let r = f5.call(st, "/warm", Some(serde_json::to_vec(&body).unwrap_or_default()), "application/json", Duration::from_secs(3600)).await.map_err(|e| e.msg)?;
     let j: Value = r.json().await.map_err(|e| e.to_string())?;
     finish(f5, id, "model", t0, Some(format!("{:.1} dtk", j["ms"].as_f64().unwrap_or(0.0) / 1000.0)));

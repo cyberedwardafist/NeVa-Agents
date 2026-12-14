@@ -27,6 +27,12 @@ Tidak ada berkas yang diubah dua bagian sekaligus. Bagian 1 dan 2 tidak menyentu
 
 Audit statis kode baru: tidak ada `.lock()` yang dipegang melewati `.await`; `unwrap()` hanya pada kunci Mutex; proses anak memakai `kill_on_drop` + `CREATE_NO_WINDOW`; panggilan memblokir di `lan_net` lewat `spawn_blocking`. **Belum teruji:** Windows/MSVC, dua laptop sungguhan, tampilan UI di peramban.
 
+## Perbaikan sesudah CI Windows
+`tests/lan_net.rs::fake_tools` membuat tata letak Linux saja, sehingga 2 tes gagal di Windows (Node/uv palsu tidak terbaca). Kini tata letak mengikuti OS (`node.exe`+`npm.cmd`, `uv.exe` di Windows). Kode aplikasi tidak diubah. Lint `assert_eq!(…, true)` ikut dibereskan.
+
+## Perbaikan model F5-TTS hilang dari cache
+`neva_voice.py`: error `FileNotFoundError` pada folder cache `models--…` kini dikenali sebagai cache rusak, sehingga repo itu dikarantina lalu diunduh ulang otomatis (sebelumnya hanya Errno 22 dan berkas terpotong). Jalur ckpt/vocab diperiksa tepat sebelum dimuat dan diberi awalan jalur panjang Windows bila >230 karakter. Pesan galat bila tetap gagal kini jelas.
+
 ## Catatan dari laporan bagian
 - Bagian 2: `status.stale` = distro yatim; `status.orphan` tetap arti lama. `box_on(st)` sinkron memakai cache ≤15 dtk.
 - Bagian 3: ada rute tambahan `/lan/prov/cancel`; `lan::addresses(prefer)` berubah tanda tangan (dipakai internal `lan.rs`).

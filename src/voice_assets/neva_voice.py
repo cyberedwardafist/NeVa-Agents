@@ -14,10 +14,12 @@ STATE = {'stt': {'model': None, 'name': None, 'loading': False, 'error': None},
 # ---- preset model F5-TTS ----------------------------------------------------------------
 TTS_PRESETS = {
     # nama berkas ditulis tetap: tidak perlu meminta daftar berkas ke internet setiap memuat model
-    'indof5': {'arch': 'F5TTS_v1_Base', 'repo': 'Eempostor/F5-TTS-INDO-FINETUNE-V2',      # bahasa Indonesia
-               'ckpt': 'f5_tts_indo_v2.pt', 'vocab': 'vocab.txt'},
-    'indovesper': {'arch': 'F5TTS_v1_Base', 'repo': 'VesperGrovemane/f5_indo',            # cadangan Indonesia
-                   'ckpt': 'f5_indo/f5_indo.pt', 'vocab': 'f5_indo/vocab.txt'},
+    # Catatan arsitektur: checkpoint Indonesia diuji di Neural Agents dengan konfigurasi F5TTS_Base (bukan v1_Base).
+    # Bila suatu saat terdengar aneh, kirim 'arch' di permintaan (/tts atau /warm) untuk mencoba yang lain.
+    'indof5': {'arch': 'F5TTS_Base', 'repo': 'Eempostor/F5-TTS-INDO-FINETUNE-V2',         # bahasa Indonesia
+               'ckpt': 'f5_tts_indo_v2.pt', 'vocab': 'vocab.txt', 'lang': 'id'},
+    'indovesper': {'arch': 'F5TTS_Base', 'repo': 'VesperGrovemane/f5_indo',               # cadangan Indonesia
+                   'ckpt': 'f5_indo/f5_indo.pt', 'vocab': 'f5_indo/vocab.txt', 'lang': 'id'},
     'f5v1': {'arch': 'F5TTS_v1_Base', 'repo': 'SWivid/F5-TTS',                            # Inggris + Mandarin
              'ckpt': 'F5TTS_v1_Base/model_1250000.safetensors', 'vocab': 'F5TTS_v1_Base/vocab.txt'},
 }
@@ -28,15 +30,78 @@ def emit(**k):
     print(json.dumps(k, ensure_ascii=False), flush=True)
 
 def device_of(pref):
-    if pref and pref != 'auto':
-        return pref
+    """Pilihan perangkat -> perangkat yang benar-benar ada di laptop ini. Meminta 'cuda'/'mps' tanpa perangkatnya (mis. laptop 2 di
+    mode LAN tidak punya GPU NVIDIA) jatuh ke CPU, bukan galat."""
+    has = {'cuda': False, 'mps': False}
     try:
         import torch
-        if torch.cuda.is_available(): return 'cuda'
-        if getattr(torch.backends, 'mps', None) and torch.backends.mps.is_available(): return 'mps'
+        has['cuda'] = bool(torch.cuda.is_available())
+        has['mps'] = bool(getattr(torch.backends, 'mps', None) and torch.backends.mps.is_available())
     except Exception:
         pass
-    return 'cpu'
+    if pref and pref != 'auto':
+        return pref if (pref not in has or has[pref]) else 'cpu'
+    return 'cuda' if has['cuda'] else ('mps' if has['mps'] else 'cpu')
+
+def pick_precision(dev, pref='auto'):
+    """fp16 hanya di GPU NVIDIA generasi Ampere ke atas (compute capability >= 8). GTX 16xx / RTX 20xx / CPU / Apple -> fp32.
+    GTX 16xx memberi NaN (suara kosong) bila fp16. 'fp16'/'fp32' eksplisit dihormati, kecuali fp16 di luar CUDA (tidak berguna)."""
+    pref = (pref or 'auto').lower()
+    if pref == 'fp32' or dev != 'cuda': return 'fp32'
+    if pref == 'fp16': return 'fp16'
+    try:
+        import torch
+        return 'fp16' if torch.cuda.get_device_capability()[0] >= 8 else 'fp32'
+    except Exception:
+        return 'fp32'
+
+_AUDIO_FB = {'done': False}
+def audio_loader_fallback():
+    """torchaudio >= 2.9 memuat audio lewat torchcodec yang butuh FFmpeg shared (sering tidak ada di Windows). Bila pemuat bawaan
+    gagal, baca WAV dengan soundfile dan kembalikan (tensor[ch, n], sample_rate). Dipasang sekali sebelum f5_tts dipakai."""
+    if _AUDIO_FB['done']: return
+    _AUDIO_FB['done'] = True
+    try:
+        import torch, torchaudio, soundfile as sf
+    except Exception:
+        return
+    orig = torchaudio.load; st = {'ok': True}
+    def load(uri, *a, **k):
+        if st['ok']:
+            try: return orig(uri, *a, **k)
+            except Exception: st['ok'] = False
+        data, sr = sf.read(str(uri), dtype='float32', always_2d=True)
+        return torch.from_numpy(data.T.copy()), sr
+    torchaudio.load = load
+
+# ---- teks bahasa Indonesia: angka -> kata, bersihkan Markdown/tautan/emoji sebelum disintesis ------
+_EMOJI = re.compile('[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F]')
+_S = ['nol', 'satu', 'dua', 'tiga', 'empat', 'lima', 'enam', 'tujuh', 'delapan', 'sembilan', 'sepuluh', 'sebelas']
+
+def id_words(n):
+    if n < 12: return _S[n]
+    if n < 20: return _S[n - 10] + ' belas'
+    if n < 100: return _S[n // 10] + ' puluh' + (' ' + _S[n % 10] if n % 10 else '')
+    if n < 200: return 'seratus' + (' ' + id_words(n - 100) if n > 100 else '')
+    if n < 1000: return _S[n // 100] + ' ratus' + (' ' + id_words(n % 100) if n % 100 else '')
+    if n < 2000: return 'seribu' + (' ' + id_words(n - 1000) if n > 1000 else '')
+    for size, name in ((10**12, 'triliun'), (10**9, 'miliar'), (10**6, 'juta'), (10**3, 'ribu')):
+        if n >= size: return id_words(n // size) + ' ' + name + (' ' + id_words(n % size) if n % size else '')
+    return str(n)
+
+def id_numbers(t):
+    t = re.sub(r'(\d+),(\d+)', lambda m: f"{m.group(1)} koma {' '.join(_S[int(c)] for c in m.group(2))}", t)
+    t = t.replace('%', ' persen').replace('&', ' dan ')
+    return re.sub(r'\d+', lambda m: id_words(int(m.group(0))) if len(m.group(0)) < 13 else ' '.join(_S[int(c)] for c in m.group(0)), t)
+
+def speech_clean(t):
+    t = re.sub(r'```[\s\S]*?```', ' ', t)
+    t = re.sub(r'`([^`]*)`', r'\1', t)
+    t = re.sub(r'https?://\S+', ' tautan ', t)
+    t = re.sub(r'[*_#>|~]+', ' ', t)
+    t = _EMOJI.sub('', t)
+    t = re.sub(r'\s\([^()]{0,80}\)', ' ', t)
+    return re.sub(r'\s+', ' ', t).strip()
 
 # ---- unduh model dengan progres ---------------------------------------------------------
 def make_tqdm(label):
@@ -61,6 +126,12 @@ def _no_symlinks():
     except Exception:
         pass
 _no_symlinks()
+
+def _longpath(p):
+    """Windows: jalur absolut + awalan \\\\?\\ bila panjang (batas 260 karakter membuat berkas 'hilang' bagi pustaka tertentu)."""
+    if not p or os.name != 'nt': return p
+    p = os.path.abspath(p)
+    return ('\\\\?\\' + p) if len(p) > 230 and not p.startswith('\\\\?\\') else p
 
 def _readable(path):
     try:
@@ -118,8 +189,13 @@ _WINERR = (448, 1920, 1921, 4390, 4393)
 HEAL_RE = re.compile(r"Errno 22|WinError (?:448|1920|1921|4390|4393)|Unable to open file|SafetensorsError|PytorchStreamReader|"
                      r"invalid load key|unexpected EOF|EOFError|HeaderTooLarge|MetadataIncompleteBuffer|failed finding central directory|Ran out of input", re.I)
 
+def _missing_in_cache(e):
+    """Berkas di dalam cache model HF (folder 'models--…') tidak ditemukan: tautan putus, folder dipindah, atau dihapus antivirus."""
+    return (isinstance(e, FileNotFoundError) or getattr(e, 'errno', None) == 2 or getattr(e, 'winerror', None) in (2, 3)) and 'models--' in str(e)
+
 def _is_cache_error(e):
-    return getattr(e, 'errno', None) == 22 or getattr(e, 'winerror', None) in _WINERR or bool(HEAL_RE.search(f'{type(e).__name__}: {e}'))
+    return (getattr(e, 'errno', None) == 22 or getattr(e, 'winerror', None) in _WINERR or _missing_in_cache(e)
+            or bool(HEAL_RE.search(f'{type(e).__name__}: {e}')))
 
 def scan_cache(cache=None):
     """Cari repo di cache yang punya berkas tak bisa dibuka (tautan rusak/hilang). Mengembalikan daftar 'pemilik/nama'. Murah: hanya membuka 1 byte per berkas."""
@@ -192,6 +268,8 @@ def explain(e):
     if n in ('ConnectionError', 'ConnectError', 'ConnectTimeout', 'ReadTimeout', 'LocalEntryNotFoundError'):
         return 'Tidak bisa terhubung ke Hugging Face. Periksa koneksi internet lalu coba lagi.'
     if getattr(e, 'errno', None) == 28: return 'Disk penuh. Kosongkan ruang di drive folder NeVa.'
+    if _missing_in_cache(e): return ('Berkas model hilang dari cache dan unduhan ulang otomatis belum berhasil. Tutup NeVa, hapus folder model terkait di '
+                                     'data\\\\cache\\\\huggingface (folder yang namanya diawali models--), lalu tekan Periksa model agar diunduh ulang. Detail: ' + m)
     if getattr(e, 'errno', None) == 22 or 'Errno 22' in m: return 'Berkas model di cache rusak dan perbaikan otomatis belum berhasil (tautan Windows tidak valid). Tutup NeVa, hapus folder model terkait di data\\cache\\huggingface, lalu tekan Periksa model. ' + m
     return f'{n}: {m}'
 
@@ -312,38 +390,74 @@ def prep_reference(data, out_path, max_s=12.0, rate=24000):
     return {'seconds': round(len(y) / rate, 2), 'original_seconds': round(total, 2), 'trimmed': bool(cut < b or a > 0), 'peak_before': round(pk, 3)}
 
 # ---- TTS --------------------------------------------------------------------------------
-def load_tts(preset, ckpt='', vocab='', device_pref='auto'):
-    key = f'{preset}|{ckpt}|{vocab}|{device_pref}'
+def load_tts(preset, ckpt='', vocab='', device_pref='auto', precision='auto', arch=''):
     cur = STATE['tts']
+    dev = device_of(device_pref)
+    prec = 'fp32' if cur.get('force32') else pick_precision(dev, precision)     # force32: fp16 sempat menghasilkan NaN di mesin ini
+    key = f'{preset}|{ckpt}|{vocab}|{dev}|{prec}|{arch}'
     if cur['model'] is not None and cur['key'] == key: return cur['model']
     cur['loading'] = True; cur['error'] = None
     try:
+        audio_loader_fallback()
         from f5_tts.api import F5TTS
-        dev = device_of(device_pref)
         if preset == 'custom':
             if not (ckpt and vocab): raise RuntimeError('Mode kustom butuh berkas model (.safetensors/.pt) dan vocab.txt.')
-            arch = 'F5TTS_Base'
+            arch = arch or 'F5TTS_Base'
         else:
-            arch = TTS_PRESETS[preset]['arch']; ck = vo = None
+            arch = arch or TTS_PRESETS[preset]['arch']
         def build():
             c, v = (ckpt, vocab) if preset == 'custom' else fetch_tts(preset, os.environ.get('HF_HOME'))
+            c, v = _longpath(c), _longpath(v)
+            for f in (c, v):
+                if not _readable(f): raise FileNotFoundError(2, 'No such file or directory', f)     # memicu perbaikan otomatis
             emit(phase='muat', name='F5-TTS')
-            return F5TTS(model=arch, ckpt_file=c, vocab_file=v, device=dev, hf_cache_dir=os.environ.get('HF_HOME'))
+            m = F5TTS(model=arch, ckpt_file=c, vocab_file=v, device=dev, hf_cache_dir=os.environ.get('HF_HOME'))
+            try:                                    # presisi diputuskan di sini, bukan oleh bawaan pustaka (fp16 otomatis di GPU modern)
+                m.ema_model = m.ema_model.half() if prec == 'fp16' else m.ema_model.float()
+            except Exception:
+                pass
+            return m
         fb = [VOCODER_REPO] + ([TTS_PRESETS[preset]['repo']] if preset in TTS_PRESETS else [])
-        cur['model'] = healed(build, fb); cur['key'] = key; STATE['device'] = dev
+        cur['model'] = healed(build, fb); cur['key'] = key; cur['prec'] = prec; STATE['device'] = dev
         return cur['model']
     except Exception as e:
         cur['error'] = str(e); raise
     finally:
         cur['loading'] = False
 
+def _load_for(req):
+    return load_tts(req.get('preset', 'indof5'), req.get('ckpt', ''), req.get('vocab', ''), req.get('device', 'auto'),
+                    req.get('precision', 'auto'), req.get('arch', ''))
+
 def synth(req):
-    m = load_tts(req.get('preset', 'indof5'), req.get('ckpt', ''), req.get('vocab', ''), req.get('device', 'auto'))
+    import numpy as np
     import soundfile as sf
+    preset = req.get('preset', 'indof5')
+    m = _load_for(req)
     ref = req['ref_audio']
     if not os.path.isfile(ref): raise RuntimeError('Berkas suara referensi hilang. Unggah ulang suaranya.')
-    wav, sr, _ = m.infer(ref_file=ref, ref_text=req.get('ref_text', ''), gen_text=req['text'], speed=float(req.get('speed', 1.0)),
-                         nfe_step=int(req.get('nfe', 32)), remove_silence=False, show_info=lambda *_: None, progress=None)
+    text = speech_clean(str(req.get('text', '')))
+    if (req.get('norm') or TTS_PRESETS.get(preset, {}).get('lang', '')) == 'id': text = id_numbers(text)
+    if not re.search(r'\w', text): raise RuntimeError('Tidak ada teks yang bisa diucapkan (hanya simbol/emoji).')
+    nfe = int(req.get('nfe', 32))
+    if STATE['device'] == 'cpu': nfe = min(nfe, int(req.get('nfe_cpu', 16)))     # CPU (mis. laptop 2 tanpa GPU): langkah difusi dibatasi agar tidak berjam-jam
+    seed = int(req.get('seed', 42))                                              # benih tetap: warna suara konsisten antar kalimat
+    def run(model):
+        try:
+            import torch; torch.manual_seed(seed)
+        except Exception:
+            pass
+        w, sr, _ = model.infer(ref_file=ref, ref_text=req.get('ref_text', ''), gen_text=text, speed=float(req.get('speed', 1.0)),
+                               nfe_step=nfe, remove_silence=False, show_info=lambda *_: None, progress=None)
+        return np.asarray(w, dtype=np.float32).reshape(-1), int(sr)
+    wav, sr = run(m)
+    if wav.size == 0 or not np.isfinite(wav).all():
+        if STATE['tts'].get('prec') == 'fp16':           # fp16 menghasilkan NaN (GTX 16xx dsb.): ingat, muat ulang fp32, ulangi sekali
+            STATE['tts']['force32'] = True; STATE['tts']['model'] = None
+            emit(phase='perbaiki', name='fp16 menghasilkan suara kosong, beralih ke fp32', done=0, total=0)
+            wav, sr = run(_load_for(req))
+        if wav.size == 0 or not np.isfinite(wav).all():
+            raise RuntimeError('Keluaran F5-TTS kosong (NaN). ' + ('Coba perangkat CPU di Pengaturan → Suara.' if STATE['device'] == 'cuda' else 'Periksa suara referensi dan teksnya.'))
     buf = io.BytesIO(); sf.write(buf, wav, sr, format='WAV', subtype='PCM_16')
     return buf.getvalue(), len(wav) / float(sr)
 
@@ -362,7 +476,7 @@ class H(BaseHTTPRequestHandler):
         if urlparse(self.path).path == '/health':
             return self._json(200, {'ok': True, 'device': STATE['device'],
                 'stt': {k: STATE['stt'][k] for k in ('name', 'loading', 'error')} | {'loaded': STATE['stt']['model'] is not None},
-                'tts': {k: STATE['tts'][k] for k in ('loading', 'error')} | {'loaded': STATE['tts']['model'] is not None},
+                'tts': {k: STATE['tts'][k] for k in ('loading', 'error')} | {'loaded': STATE['tts']['model'] is not None, 'precision': STATE['tts'].get('prec')},
                 'repairs': STATE.get('repairs', [])[-3:]})
         self._json(404, {'error': 'tidak ada'})
     def do_POST(self):
@@ -381,7 +495,7 @@ class H(BaseHTTPRequestHandler):
                 r = json.loads(body or b'{}'); t0 = time.time()
                 with LOCK:
                     if r.get('what') == 'stt': load_stt(r.get('model', 'distil-large-v3'), r.get('device', 'auto'), r.get('compute', 'auto'))
-                    else: load_tts(r.get('preset', 'indof5'), r.get('ckpt', ''), r.get('vocab', ''), r.get('device', 'auto'))
+                    else: _load_for(r)
                 return self._json(200, {'ok': True, 'ms': int((time.time() - t0) * 1000)})
             if u.path == '/tts':
                 r = json.loads(body); t0 = time.time()
@@ -402,7 +516,7 @@ def main():
     if a.cmd == 'check':
         import f5_tts, faster_whisper, soundfile, av  # noqa
         import torch
-        emit(ok=True, cuda=bool(torch.cuda.is_available())); return
+        emit(ok=True, cuda=bool(torch.cuda.is_available()), gpu=(torch.cuda.get_device_name(0) if torch.cuda.is_available() else '')); return
     if a.cmd == 'prefetch':
         try:
             startup_repair()
