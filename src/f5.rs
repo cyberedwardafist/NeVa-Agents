@@ -1024,6 +1024,10 @@ async fn run_install(app: &AppState, inst: &Arc<Mutex<Inst>>, mut cancel: watch:
     let vpy_s = crate::home::s(&vpy);
     let noop: Arc<dyn Fn(String) + Send + Sync> = Arc::new(|_| {});
 
+    // venv yang putus (folder dipindah / Python hilang) dibuang dulu supaya tidak dipakai setengah-setengah
+    if crate::upgrade::venv_broken(&root.join("venv")) {
+        let _ = std::fs::remove_dir_all(root.join("venv"));
+    }
     let mut ready = false;
     if vpy.exists() {
         ready = exec(&vpy_s, &[script.clone(), "check".into()], &env, noop.clone(), &mut cancel).await.is_ok();

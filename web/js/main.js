@@ -64,7 +64,12 @@ async function boot() {
   window.addEventListener('hashchange', route);
   drawSidebar();
   route();
-  endSplash();
+  await endSplash();
+  const up = S.state.upgrade;
+  if (up && !sessionStorage.getItem('neva-rombak')) {
+    sessionStorage.setItem('neva-rombak', '1');
+    toast(`NeVa ${up.to}: ${up.done.length} hal dirapikan, ${bytes(up.freed)} dibebaskan. Rinciannya di folder log (rombak-versi.log).`, 'ok');
+  }
 }
 
 function listenGlobal() {

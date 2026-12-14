@@ -38,6 +38,12 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Buat pintasan di Desktop"; GroupDescription: "Pintasan:"
 
+; Mesin bawaan installer diganti utuh saat memperbarui, supaya DLL versi lama tidak tertinggal/tercampur.
+; Hanya dua folder ini; data pengguna tidak disentuh.
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\engine\llama.cpp-cpu"
+Type: filesandordirs; Name: "{app}\engine\llama.cpp-vulkan"
+
 [Files]
 Source: "..\stage\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion createallsubdirs
 

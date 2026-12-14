@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.5.5
+- **Rombak otomatis saat memperbarui** (`src/upgrade.rs`). Jalan sekali tiap versi baru, sebelum mesin apa pun dinyalakan:
+  - Build llama.cpp lama (`engine/b####`) dan versi Ollama lama (`engine/ollama/v…`) dihapus; yang sedang dipakai dipertahankan, penunjuk yang putus diarahkan ke versi terbaru yang utuh.
+  - Sisa unduhan, cache pip, unduhan model setengah jadi, dan TEMP lama (hanya folder bawaan) dibersihkan.
+  - Lingkungan Python (suara, ComfyUI, graphify) yang putus karena folder dipindah atau Python hilang dihapus; layar kelengkapan muncul lagi untuk memasang ulang.
+  - Berkas data rusak (pengaturan, daftar model, percakapan, penunjuk mesin) **dipindahkan** ke `<data>/rusak/`, tidak dibuang.
+  - Contoh suara `indof5` yang berdesis dihapus; rekaman asli tetap.
+  - Hasilnya dicatat di `log/rombak-versi.log`.
+- **Installer:** folder `engine/llama.cpp-cpu` dan `llama.cpp-vulkan` diganti utuh, DLL lama tidak tertinggal.
+- **Pasang mesin suara / graphify** sekarang membuat ulang venv yang putus, bukan memakainya lagi.
+- **Rapikan:** model Ollama dan GGUF tidak dicentang otomatis bila daftar model kosong.
+- **Perbaikan: suara F5-TTS berisik/desis tanpa ucapan (model Indonesia `indof5`).** Sejak 2.5.1 arsitekturnya diubah ke `F5TTS_Base` (v0). Checkpoint Eempostor V2 memakai bawaan DiT v1 (`text_mask_padding=True`, `pe_attn_head=None`), jadi harus `F5TTS_v1_Base`. Bentuk tensor kedua konfigurasi sama, sehingga bobot termuat tanpa galat tetapi keluarannya noise. `indovesper` belum diverifikasi dan tidak diubah (bisa ditimpa lewat `arch`).
+- **Perbaikan: seed tetap tidak pernah berlaku.** `F5TTS.infer()` mengacak ulang seed bila `seed=None`, menimpa `torch.manual_seed`. Seed kini diteruskan langsung ke `infer`.
+- Tes: `tests/voice_sidecar.py` memeriksa arsitektur `indof5` dan seed yang diteruskan.
+
 ## 2.5.4
 - **Perbaikan: "Sidecar suara galat: error sending request for url (…/prep?out=…ref.wav)" di langkah *Membersihkan & memotong suara*.** Penyebab: sidecar hanya punya satu kunci global untuk semua pekerjaan. Selagi model F5-TTS (±1 GB, di internet lambat bisa 15+ menit) diunduh, `/prep` (yang hanya memotong rekaman dengan numpy dan tidak butuh model) ikut antre di belakang kunci itu sampai kena batas 120 dtk, lalu NeVa melaporkan "error sending request". Unduhan sendiri tetap jalan di latar, jadi percobaan ulang menumpuk.
   - `/prep` tidak lagi memakai kunci inferensi. Kunci inferensi kini hanya dipegang saat benar-benar menjalankan model.

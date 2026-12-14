@@ -346,6 +346,7 @@ async fn state(State(st): State<AppState>) -> Res {
     let needs_prov = crate::provision::needs(&st);
     Ok(Json(json!({
         "version": VERSION,
+        "upgrade": crate::upgrade::report(),
         "needsProvision": needs_prov,
         "home": loc.root.as_ref().map(|r| s(r)),
         "platform": platform(), "arch": arch(), "hostname": hostname(),
@@ -478,6 +479,7 @@ async fn setup_storage(State(st): State<AppState>, body: Bytes) -> Res {
     let loc = storage::first_setup(&input, &cur)?;
     st.store.activate(loc.clone());
     st.store.persist_token();
+    crate::upgrade::mark_fresh(&st.store, VERSION);
     vault_init(&st);
     // Pemasangan pertama: layar "Instalasi tahap 2" (alat dasar + mesin) muncul setelah ini.
     let _ = st.store.save_settings(&json!({ "provision": { "pending": true, "done": false } }));
@@ -1858,6 +1860,8 @@ pub async fn start() -> io::Result<Running> {
 
     let (bus, _) = broadcast::channel::<(String, Value)>(256);
     let st = AppState(Arc::new(Inner { store: Store::new(), port, llama: engine::Llama::new(bus.clone()), runs: runs::Runs::default(), jobs: jobs::Jobs::default(), mcp: mcp::Mcp::new(bus.clone()), skills: skills::Skills::default(), storage_move: Default::default(), ollama: Default::default(), graphify: Default::default(), voice: Arc::new(crate::voice::Voice::default()), bus }));
+    // rombak sisa versi lama sebelum ada mesin atau unduhan yang jalan
+    crate::upgrade::run(&st.store, VERSION);
     jobs::restore(&st);
     vault_init(&st);
     let token = st.store.token();

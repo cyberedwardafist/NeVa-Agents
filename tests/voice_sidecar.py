@@ -36,8 +36,8 @@ def install_fakes(torch_mod, nan_on_fp16=False):
     class F5TTS:
         def __init__(self, model, ckpt_file, vocab_file, device, hf_cache_dir=None):
             self.arch, self.device, self.ema_model = model, device, FakeEma()
-        def infer(self, ref_file, ref_text, gen_text, speed, nfe_step, remove_silence, show_info, progress):
-            calls.append({'text': gen_text, 'nfe': nfe_step, 'dtype': self.ema_model.dtype, 'arch': self.arch, 'device': self.device})
+        def infer(self, ref_file, ref_text, gen_text, speed, nfe_step, remove_silence, show_info, progress, seed=None):
+            calls.append({'text': gen_text, 'nfe': nfe_step, 'dtype': self.ema_model.dtype, 'arch': self.arch, 'device': self.device, 'seed': seed})
             if nan_on_fp16 and self.ema_model.dtype == 'fp16':
                 return np.full(2400, np.nan, dtype=np.float32), 24000, None
             return (np.sin(np.linspace(0, 100, 2400)) * 0.3).astype(np.float32), 24000, None
@@ -78,9 +78,9 @@ class Teks(unittest.TestCase):
     def test_bersih(self):
         t = self.m.speech_clean('**Lihat** https://x.id/a `kode` 😀 (UTC+07:00) selesai')
         self.assertEqual(t, 'Lihat tautan kode selesai')
-    def test_preset_indonesia_memakai_arsitektur_base(self):
+    def test_preset_indonesia_arsitektur(self):
+        self.assertEqual(self.m.TTS_PRESETS['indof5']['arch'], 'F5TTS_v1_Base')     # Eempostor V2: bawaan DiT v1, bukan v0
         for k in ('indof5', 'indovesper'):
-            self.assertEqual(self.m.TTS_PRESETS[k]['arch'], 'F5TTS_Base')
             self.assertEqual(self.m.TTS_PRESETS[k]['lang'], 'id')
         self.assertNotIn('lang', self.m.TTS_PRESETS['f5v1'])          # Inggris/Mandarin: angka tidak diubah ke kata Indonesia
 

@@ -497,7 +497,7 @@ fn scan(e: &Env) -> Vec<Value> {
                 .filter(|l| seen.insert(l.0.as_str()))
                 .map(|l| l.1)
                 .sum();
-            items.push(item(format!("om:{name}"), "ollama", format!("Ollama: {name}"), why.clone(), bytes, true));
+            items.push(item(format!("om:{name}"), "ollama", format!("Ollama: {name}"), why.clone(), bytes, !e.models.is_empty()));
         }
 
         // 3. blob yatim (tidak dirujuk manifest mana pun; sisa create yang terputus/hapus yang gagal)
@@ -536,7 +536,7 @@ fn scan(e: &Env) -> Vec<Value> {
             if links.values().any(|o| low(Path::new(o)) == lp) {
                 continue;
             }
-            items.push(item(format!("gguf:{}", s(&p)), "gguf", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), format!("GGUF untuk Ollama tanpa model: {}", s(&p)), sz, true));
+            items.push(item(format!("gguf:{}", s(&p)), "gguf", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), format!("GGUF untuk Ollama tanpa model: {}", s(&p)), sz, !e.models.is_empty()));
         }
     }
 

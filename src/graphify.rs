@@ -353,6 +353,9 @@ impl Graphify {
                 }
                 let (py_cmd, py_ver) = pre.clone().ok_or("Python tidak tersedia.")?;
                 g.say(&app2, &format!("Python {py_ver} ditemukan. Membuat lingkungan terisolasi di {}", venv_dir(&eng).display()));
+                if crate::upgrade::venv_broken(&venv_dir(&eng)) {
+                    let _ = std::fs::remove_dir_all(venv_dir(&eng));
+                }
                 if !venv_bin(&eng, "python").exists() {
                     g.run(&app2, Path::new(&py_cmd), &["-m".into(), "venv".into(), s(&venv_dir(&eng))], &[], None).await?;
                 }

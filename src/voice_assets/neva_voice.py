@@ -17,9 +17,10 @@ STATE = {'stt': {'model': None, 'name': None, 'loading': False, 'error': None},
 # ---- preset model F5-TTS ----------------------------------------------------------------
 TTS_PRESETS = {
     # nama berkas ditulis tetap: tidak perlu meminta daftar berkas ke internet setiap memuat model
-    # Catatan arsitektur: checkpoint Indonesia diuji di Neural Agents dengan konfigurasi F5TTS_Base (bukan v1_Base).
+    # Catatan arsitektur: Eempostor V2 memakai DiT dengan bawaan v1 (text_mask_padding=True, pe_attn_head=None) = F5TTS_v1_Base.
+    # F5TTS_Base (v0) memuat bobot yang sama TANPA galat (bentuk tensor identik) tetapi menghasilkan desis/noise tanpa ucapan.
     # Bila suatu saat terdengar aneh, kirim 'arch' di permintaan (/tts atau /warm) untuk mencoba yang lain.
-    'indof5': {'arch': 'F5TTS_Base', 'repo': 'Eempostor/F5-TTS-INDO-FINETUNE-V2',         # bahasa Indonesia
+    'indof5': {'arch': 'F5TTS_v1_Base', 'repo': 'Eempostor/F5-TTS-INDO-FINETUNE-V2',         # bahasa Indonesia
                'ckpt': 'f5_tts_indo_v2.pt', 'vocab': 'vocab.txt', 'lang': 'id'},
     'indovesper': {'arch': 'F5TTS_Base', 'repo': 'VesperGrovemane/f5_indo',               # cadangan Indonesia
                    'ckpt': 'f5_indo/f5_indo.pt', 'vocab': 'f5_indo/vocab.txt', 'lang': 'id'},
@@ -629,7 +630,7 @@ def synth(req):
         except Exception:
             pass
         w, sr, _ = model.infer(ref_file=ref, ref_text=req.get('ref_text', ''), gen_text=text, speed=float(req.get('speed', 1.0)),
-                               nfe_step=nfe, remove_silence=False, show_info=lambda *_: None, progress=None)
+                               nfe_step=nfe, remove_silence=False, show_info=lambda *_: None, progress=None, seed=seed)
         return np.asarray(w, dtype=np.float32).reshape(-1), int(sr)
     wav, sr = run(m)
     if wav.size == 0 or not np.isfinite(wav).all():

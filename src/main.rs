@@ -50,6 +50,7 @@ mod storage;
 mod storage_move;
 mod tidy;
 mod updater;
+mod upgrade;
 mod usage;
 mod vault;
 mod window;
