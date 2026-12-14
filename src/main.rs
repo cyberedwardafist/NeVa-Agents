@@ -38,6 +38,7 @@ mod comfy;
 mod lan;
 mod lan_box;
 mod lan_mcp;
+mod lan_model;
 mod lan_net;
 mod ollama;
 mod pets;

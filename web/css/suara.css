@@ -188,3 +188,5 @@
   .st-run .sv-dot{border-top-color:var(--accent)}
   .sv-bars i{transition:none}
 }
+.sv-joblog{max-height:190px;overflow:auto;margin-top:10px;font-size:11.5px}.sv-install .sv-log{max-height:150px;overflow:auto}
+.sv-bar{height:6px;margin-top:10px;border-radius:99px;background:var(--edge);overflow:hidden}.sv-bar>i{display:block;height:100%;width:0;background:var(--accent);transition:width .25s}.sv-bartxt{margin-top:4px;font-size:11.5px;color:var(--muted)}

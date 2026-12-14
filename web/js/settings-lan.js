@@ -9,6 +9,7 @@ import { h, toast, confirmBox, markSvg } from './util.js';
 import { get, post, put, del } from './api.js';
 import { toggle } from './ext.js';
 import { runProvision } from './provision.js';
+import { modelCard } from './lan-model.js';
 
 export const LAN_EVENT = 'neva-lan-refresh';
 export const pingLan = () => window.dispatchEvent(new Event(LAN_EVENT));
@@ -106,7 +107,7 @@ function netPanel(onRedraw) {
       : sp ? h('div', { class: `callout ${sp.grade === 'lambat' ? 'warn' : 'ok'}` }, h('b', {}, sp.message), ` · latensi ${sp.latencyMs} ms${sp.via ? ` · lewat ${KIND[sp.via] || sp.via}` : ''}`)
       : null;
     body.replaceChildren(
-      h('p', { class: 'lan-lead' }, 'Model AI tidak lewat LAN: ia tetap berjalan di laptop utama. Yang lewat kabel hanya tugas untuk laptop 2 (perintah, gambar & video, suara, server MCP, ruang kerja). Kabel langsung membuatnya stabil, tanpa router, dengan latensi rendah.'),
+      h('p', { class: 'lan-lead' }, 'Model bahasa (chat) tidak lewat LAN: ia tetap berjalan di laptop utama. Yang lewat kabel adalah tugas untuk laptop 2 (perintah, gambar & video, suara, server MCP, ruang kerja) dan, bila kamu mau, model suara yang dikirim sekali dari laptop utama (lihat “Model suara”). Kabel langsung membuatnya stabil, cepat, tanpa router, dengan latensi rendah.'),
       d.warnWifi ? h('div', { class: 'callout warn' }, h('b', {}, 'Kode sambungan memakai IP WiFi padahal kabel tersedia. '), 'Ganti kode dengan yang berisi IP kabel (di laptop 2 pilih IP berlabel Kabel), atau matikan WiFi di salah satu laptop.') : null,
       steps(
         'Colok satu kabel LAN langsung antara kedua laptop (kabel biasa cukup; port modern otomatis menyesuaikan).',
@@ -193,7 +194,7 @@ export function helperPage(v, onView) {
   const mkReady = () => h('ul', { class: 'lan-checks' },
     check('ok', 'Perintah, build, skrip', 'Siap. Alatnya (Node, Python, dll.) harus ada di laptop ini.'),
     check(r.comfy ? 'ok' : 'warn', 'Gambar & video (ComfyUI)', r.comfy ? 'Siap. ComfyUI menyala sendiri saat diminta.' : 'Belum siap. Pasang ComfyUI di Model → Gambar & video, lalu nyalakan konektornya.'),
-    check(r.stt && r.tts ? 'ok' : 'warn', 'Suara (STT & TTS)', r.stt && r.tts ? 'Siap.' : `Belum lengkap: ${[!r.stt && 'mendengar (STT)', !r.tts && 'berbicara (TTS)'].filter(Boolean).join(' dan ')} masih memakai suara browser. Pilih mesin suara di Pengaturan → Suara. Untuk F5-TTS cukup pasang mesinnya di sini; rekaman suara diunggah di laptop utama.`),
+    check(r.stt && r.tts ? 'ok' : 'warn', 'Suara (STT & TTS)', r.stt && r.tts ? 'Siap.' : `Belum lengkap: ${[!r.stt && 'mendengar (STT)', !r.tts && 'berbicara (TTS)'].filter(Boolean).join(' dan ')} masih memakai suara browser. Pilih mesin suara di Pengaturan → Suara. Untuk F5-TTS cukup pasang mesinnya di sini; rekaman suara diunggah di laptop utama, dan modelnya bisa dikirim dari laptop utama lewat LAN (Pengaturan → Perangkat → Model suara) tanpa mengunduh ulang.`),
     check(r.mcp ? 'ok' : 'off', 'Server MCP', r.mcp ? 'Siap menjalankan server MCP untuk laptop utama.' : 'Tidak tersedia di build ini.'),
     check(r.box ? 'ok' : 'off', 'Ruang kerja WSL (neva-box)', r.box ? 'Siap dipakai laptop utama bila sakelarnya dinyalakan di sana.' : 'Belum terpasang di laptop ini. Laptop utama bisa memasangnya.'),
     check(!r.tools || REQUIRED_TOOLS.every((k) => r.tools[k]) ? 'ok' : 'warn', 'Alat dasar (Python, Node.js, uv, Git)', !r.tools ? 'Belum diperiksa.' : REQUIRED_TOOLS.every((k) => r.tools[k]) ? 'Lengkap.' : `Belum ada: ${REQUIRED_TOOLS.filter((k) => !r.tools[k]).join(', ')}. Dari laptop utama: Pengaturan → Perangkat → Pasang kelengkapan di laptop 2.`));
@@ -397,6 +398,7 @@ export async function mountLan(box) {
           h('div', { class: 'lan-stat' }, h('b', {}, `${hp.ms} ms`), h('small', {}, 'Waktu respons')),
           h('div', { class: 'lan-stat' }, h('b', {}, 'Tiap ±8 dtk'), h('small', {}, 'Dicek otomatis'))), change),
       tile(12, 'Jaringan & kabel', netPanel()),
+      tile(12, 'Model suara (kirim lewat LAN)', modelCard()),
       tile(12, 'Kesiapan laptop 2', readyCard(hp, run)));
   };
 

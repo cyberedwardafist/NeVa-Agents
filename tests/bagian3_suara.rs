@@ -402,6 +402,13 @@ async fn f5_unggah_rekaman_jadi_suara_siap_lalu_uji_tts_dan_stt() {
     assert!(job["steps"].as_array().unwrap().iter().all(|s| s["state"] == "ok"), "{}", job["steps"]);
     assert!(job["steps"][1]["detail"].as_str().unwrap().contains("9.5 dtk dipakai dari 31.2 dtk"), "{}", job["steps"][1]);
     assert!(job["steps"][2]["detail"].as_str().unwrap().contains("distil-large-v3|id"), "{}", job["steps"][2]);
+    // Log nyata (bukan animasi): tiap langkah tercatat dengan waktu, urut, dan hasil akhirnya.
+    let log: Vec<String> = job["log"].as_array().expect("job harus punya log").iter().map(|l| l["m"].as_str().unwrap().to_string()).collect();
+    assert!(log.iter().any(|m| m.starts_with("▶ Menyimpan rekaman")), "{log:?}");
+    assert!(log.iter().any(|m| m.starts_with("✔ Memuat model F5-TTS")), "{log:?}");
+    assert!(log.iter().any(|m| m.starts_with("✔ Membuat contoh suara")), "{log:?}");
+    let ts: Vec<u64> = job["log"].as_array().unwrap().iter().map(|l| l["t"].as_u64().unwrap()).collect();
+    assert!(ts.windows(2).all(|w| w[0] <= w[1]), "log harus urut waktu: {ts:?}");
 
     let (_, st, _) = app.api("GET", "/api/voice/f5", None).await;
     assert_eq!(st["voices"].as_array().unwrap().len(), 1);

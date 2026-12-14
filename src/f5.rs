@@ -51,7 +51,7 @@ fn script_run_path(st: &Store) -> PathBuf {
 fn ref_dir(st: &Store) -> PathBuf {
     voice_dir_or_empty(st).join("referensi")
 }
-fn cache_dir(st: &Store) -> PathBuf {
+pub(crate) fn cache_dir(st: &Store) -> PathBuf {
     match std::env::var("HF_HOME") {
         Ok(p) if !p.is_empty() => PathBuf::from(p),
         _ => st.dir("cache").unwrap_or_default().join("huggingface"),
@@ -203,6 +203,8 @@ struct Job {
     started: u64,
     ended: Option<u64>,
     name: String,
+    /// Catatan nyata proses ini (waktu mutlak ms, teks): langkah Rust, log sidecar Python, dan log laptop 2 (LAN).
+    log: Vec<(u64, String)>,
 }
 
 #[derive(Default)]
@@ -232,6 +234,41 @@ pub struct F5 {
     jobs: Mutex<JobStore>,
     inst: Arc<Mutex<Inst>>,
     inst_cancel: Mutex<Option<watch::Sender<bool>>>,
+    /// Baris log terakhir dari sidecar Python (waktu mutlak ms, teks), dibaca layar proses dan laptop utama (LAN).
+    logs: LogRing,
+}
+
+type LogRing = Arc<Mutex<VecDeque<(u64, String)>>>;
+
+/// Ubah satu baris keluaran sidecar jadi kalimat log untuk manusia. `None` = tidak perlu dicatat (progres unduhan, tqdm, dll).
+fn sidecar_log_line(line: &str) -> Option<String> {
+    let t = line.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if let Ok(j) = serde_json::from_str::<Value>(t) {
+        return match j["phase"].as_str() {
+            Some("log") => j["msg"].as_str().map(String::from),
+            Some("perbaiki") => j["name"].as_str().map(String::from),
+            Some("gagal") => Some(format!("GAGAL: {}", j["error"].as_str().unwrap_or(""))),
+            _ => None,
+        };
+    }
+    if t.contains("%|") || t.contains("it/s") || t.contains("B/s]") {
+        return None; // baris progres tqdm
+    }
+    Some(trunc(t, 240))
+}
+
+fn push_ring(ring: &Mutex<VecDeque<(u64, String)>>, msg: String) {
+    let mut g = ring.lock().unwrap();
+    if g.back().is_some_and(|(_, m)| *m == msg) {
+        return;
+    }
+    g.push_back((now_ms(), msg));
+    while g.len() > 300 {
+        g.pop_front();
+    }
 }
 
 impl Default for F5 {
@@ -242,6 +279,7 @@ impl Default for F5 {
             jobs: Mutex::new(JobStore::default()),
             inst: Arc::new(Mutex::new(Inst { state: "idle".into(), steps: mk_steps(&INSTALL_STEPS), error: None, log: vec![], started: 0, ended: 0 })),
             inst_cancel: Mutex::new(None),
+            logs: Arc::new(Mutex::new(VecDeque::new())),
         }
     }
 }
@@ -305,11 +343,14 @@ impl F5 {
         let log = Arc::new(Mutex::new(String::new()));
         let readers: [Option<Box<dyn tokio::io::AsyncRead + Unpin + Send>>; 2] = [child.stdout.take().map(|s| Box::new(s) as _), child.stderr.take().map(|s| Box::new(s) as _)];
         for r in readers.into_iter().flatten() {
-            let (l, p) = (log.clone(), self.prog.clone());
+            let (l, p, lg) = (log.clone(), self.prog.clone(), self.logs.clone());
             tokio::spawn(pump(
                 r,
                 Arc::new(move |line: String| {
                     push_tail(&l, &line, 4000);
+                    if let Some(m) = sidecar_log_line(&line) {
+                        push_ring(&lg, m);
+                    }
                     if let Ok(j) = serde_json::from_str::<Value>(&line) {
                         if j.get("phase").is_some() {
                             *p.lock().unwrap() = Some((j, Instant::now()));
@@ -494,6 +535,24 @@ async fn run_tts(app: &AppState, text: &str, ref_audio: &str, ref_text: &str, sp
     Ok(crate::voice::Tts { audio, mime: "audio/wav".into(), ms, audio_sec })
 }
 
+/// Muat model F5-TTS ke memori sidecar (dipakai pekerjaan suara di laptop ini dan permintaan `/lan/f5/warm` dari laptop utama). Mengembalikan ms.
+pub async fn warm_tts(app: &AppState) -> Result<f64, E> {
+    let st = &app.store;
+    let c = vcfg(st);
+    let p = tts_params(&c);
+    let body = json!({ "what": "tts", "preset": p["preset"], "ckpt": p["ckpt"], "vocab": p["vocab"], "device": p["device"], "precision": p["precision"] });
+    let r = app.voice.f5.call(st, "/warm", Some(serde_json::to_vec(&body).unwrap_or_default()), "application/json", Duration::from_secs(3600)).await?;
+    let j: Value = r.json().await.map_err(|e| E::msg(e.to_string()))?;
+    Ok(j["ms"].as_f64().unwrap_or(0.0))
+}
+
+/// Baris log sidecar dengan waktu > `since` (ms mutlak), untuk dibaca laptop utama lewat LAN. `now` dikembalikan sebagai penanda berikutnya.
+pub fn log_since(app: &AppState, since: u64) -> Value {
+    let g = app.voice.f5.logs.lock().unwrap();
+    let lines: Vec<Value> = g.iter().filter(|(t, _)| *t > since).map(|(t, m)| json!({ "t": t, "m": m })).collect();
+    json!({ "now": now_ms(), "lines": lines })
+}
+
 pub async fn warm_stt(app: &AppState) -> Result<(), E> {
     let c = vcfg(&app.store);
     let d = &c["stt"]["distil"];
@@ -559,13 +618,19 @@ pub fn voice_file(st: &Store, id: &str, which: &str) -> Option<PathBuf> {
 
 // ---------------------------------------------------------------- pekerjaan: proses rekaman jadi suara
 
-fn job_view(j: &Job, prog: Option<Value>) -> Value {
+fn job_view(j: &Job, prog: Option<Value>, ring: &Mutex<VecDeque<(u64, String)>>) -> Value {
+    let mut lines: Vec<(u64, String)> = j.log.clone();
+    lines.extend(ring.lock().unwrap().iter().filter(|(t, _)| *t >= j.started).cloned());
+    lines.sort_by_key(|(t, _)| *t);
+    let skip = lines.len().saturating_sub(150);
+    let log: Vec<Value> = lines.into_iter().skip(skip).map(|(t, m)| json!({ "t": t.saturating_sub(j.started), "m": m })).collect();
     let model_running = j.steps.iter().any(|s| s.key == "model" && s.state == "run");
     json!({
         "id": j.id, "voiceId": j.voice_id, "state": j.state, "error": j.error,
         "steps": j.steps.iter().map(Step::json).collect::<Vec<_>>(),
         "elapsed": j.ended.unwrap_or_else(now_ms).saturating_sub(j.started),
         "prog": if model_running { prog.unwrap_or(Value::Null) } else { Value::Null },
+        "log": log,
     })
 }
 
@@ -573,11 +638,15 @@ impl F5 {
     pub async fn job_view(&self, _app: &AppState, id: &str) -> Option<Value> {
         let prog = self.prog_of();
         let g = self.jobs.lock().unwrap();
-        g.map.get(id).map(|j| job_view(j, prog))
+        g.map.get(id).map(|j| job_view(j, prog, &self.logs))
     }
 
     fn with_job<R>(&self, id: &str, f: impl FnOnce(&mut Job) -> R) -> Option<R> {
         self.jobs.lock().unwrap().map.get_mut(id).map(f)
+    }
+
+    fn jlog(&self, id: &str, msg: &str) {
+        self.with_job(id, |j| j.log.push((now_ms(), msg.to_string())));
     }
 
     fn jstep(&self, id: &str, key: &str, f: impl FnOnce(&mut Step)) {
@@ -602,7 +671,7 @@ pub fn start_voice_job(app: &AppState, buf: Bytes, name: &str, text: &str, filen
         }
         let stem = Path::new(filename).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
         let nm = trunc(&if !name.is_empty() { name.to_string() } else if !stem.is_empty() { stem } else { "Suaraku".to_string() }, 60);
-        g.map.insert(id.clone(), Job { id: id.clone(), voice_id: id.clone(), state: "running".into(), steps: mk_steps(&JOB_STEPS), error: None, started: now_ms(), ended: None, name: nm });
+        g.map.insert(id.clone(), Job { id: id.clone(), voice_id: id.clone(), state: "running".into(), steps: mk_steps(&JOB_STEPS), error: None, started: now_ms(), ended: None, name: nm, log: vec![(now_ms(), "Rekaman diterima, mulai diproses.".into())] });
         g.order.push_back(id.clone());
         while g.order.len() > 12 {
             if let Some(old) = g.order.pop_front() {
@@ -610,7 +679,7 @@ pub fn start_voice_job(app: &AppState, buf: Bytes, name: &str, text: &str, filen
             }
         }
     }
-    let view = f5.jobs.lock().unwrap().map.get(&id).map(|j| job_view(j, None)).unwrap_or(Value::Null);
+    let view = f5.jobs.lock().unwrap().map.get(&id).map(|j| job_view(j, None, &f5.logs)).unwrap_or(Value::Null);
     let (app2, id2, text2, fname) = (app.clone(), id.clone(), text.to_string(), filename.to_string());
     tokio::spawn(async move {
         let res = run_job(&app2, &id2, buf, &text2, &fname).await;
@@ -622,6 +691,7 @@ pub fn start_voice_job(app: &AppState, buf: Bytes, name: &str, text: &str, filen
                     j.steps[i].state = "err".into();
                     j.steps[i].detail = e.clone();
                 }
+                j.log.push((now_ms(), format!("GAGAL: {e}")));
                 j.state = "error".into();
                 j.error = Some(e);
                 j.ended = Some(now_ms());
@@ -631,11 +701,16 @@ pub fn start_voice_job(app: &AppState, buf: Bytes, name: &str, text: &str, filen
     Ok(view)
 }
 
+fn step_label(key: &str) -> &'static str {
+    JOB_STEPS.iter().find(|(k, _)| *k == key).map(|(_, l)| *l).unwrap_or("")
+}
 fn begin(f5: &F5, id: &str, key: &str) -> Instant {
     f5.jstep(id, key, |s| s.state = "run".into());
+    f5.jlog(id, &format!("▶ {}…", step_label(key)));
     Instant::now()
 }
 fn finish(f5: &F5, id: &str, key: &str, t0: Instant, detail: Option<String>) {
+    f5.jlog(id, &format!("✔ {}{} ({:.1} dtk)", step_label(key), detail.as_ref().map(|d| format!(" — {d}")).unwrap_or_default(), t0.elapsed().as_secs_f64()));
     f5.jstep(id, key, |s| {
         if s.state != "skip" {
             s.state = "ok".into();
@@ -647,6 +722,7 @@ fn finish(f5: &F5, id: &str, key: &str, t0: Instant, detail: Option<String>) {
     });
 }
 fn skip(f5: &F5, id: &str, key: &str, t0: Instant, detail: &str) {
+    f5.jlog(id, &format!("⏭ {}: {detail}", step_label(key)));
     f5.jstep(id, key, |s| {
         s.state = "skip".into();
         s.detail = detail.to_string();
@@ -704,18 +780,38 @@ async fn run_job_inner(app: &AppState, id: &str, buf: Bytes, given_text: &str, f
     atomic_write(&meta_path(st, id), &serde_json::to_string_pretty(&meta).unwrap_or_default()).map_err(|e| e.to_string())?;
 
     let t0 = begin(f5, id, "model");
-    let c = vcfg(st);
-    let p = tts_params(&c);
-    let body = json!({ "what": "tts", "preset": p["preset"], "ckpt": p["ckpt"], "vocab": p["vocab"], "device": p["device"], "precision": p["precision"] });
-    let r = f5.call(st, "/warm", Some(serde_json::to_vec(&body).unwrap_or_default()), "application/json", Duration::from_secs(3600)).await.map_err(|e| e.msg)?;
-    let j: Value = r.json().await.map_err(|e| e.to_string())?;
-    finish(f5, id, "model", t0, Some(format!("{:.1} dtk", j["ms"].as_f64().unwrap_or(0.0) / 1000.0)));
+    // Laptop 2 (LAN) menyala dan siap: model dimuat di sana (log-nya ikut tampil di sini). Gagal = dikerjakan di laptop ini.
+    let mut on_lan = false;
+    let sink: Arc<dyn Fn(String) + Send + Sync> = {
+        let (a, i) = (app.clone(), id.to_string());
+        Arc::new(move |m: String| a.voice.f5.jlog(&i, &m))
+    };
+    match crate::lan::remote_f5_warm(app, sink).await {
+        Some(Ok(ms)) => {
+            on_lan = true;
+            finish(f5, id, "model", t0, Some(format!("{:.1} dtk di laptop 2 (LAN)", ms / 1000.0)));
+        }
+        other => {
+            if let Some(Err(e)) = other {
+                f5.jlog(id, &format!("Laptop 2 tidak bisa memuat model ({e}). Dikerjakan di laptop ini."));
+            }
+            let ms = warm_tts(app).await.map_err(|e| e.msg)?;
+            finish(f5, id, "model", t0, Some(format!("{:.1} dtk", ms / 1000.0)));
+        }
+    }
 
     let t0 = begin(f5, id, "contoh");
     if ref_text.is_empty() {
         skip(f5, id, "contoh", t0, "Lewati: isi dulu teks rekaman, lalu coba suara");
     } else {
-        let r = synthesize(app, SAMPLE_TEXT, Some(id), None).await.map_err(|e| e.msg)?;
+        let remote = if on_lan { crate::lan::remote_tts(app, SAMPLE_TEXT, None, Some("f5tts"), Some(id)).await } else { None };
+        let r = match remote {
+            Some(r) => {
+                f5.jlog(id, "Contoh suara dibuat di laptop 2 (LAN).");
+                r
+            }
+            None => synthesize(app, SAMPLE_TEXT, Some(id), None).await.map_err(|e| e.msg)?,
+        };
         std::fs::write(dir.join("contoh.wav"), &r.audio).map_err(|e| e.to_string())?;
         finish(f5, id, "contoh", t0, Some(format!("{:.1} dtk untuk {:.1} dtk suara", r.ms as f64 / 1000.0, r.audio_sec)));
     }
@@ -737,7 +833,7 @@ fn ist<R>(inst: &Mutex<Inst>, key: &str, f: impl FnOnce(&mut Step) -> R) -> Opti
 fn log_line(inst: &Mutex<Inst>, l: &str) {
     let mut g = inst.lock().unwrap();
     g.log.push(trunc(l, 200));
-    if g.log.len() > 40 {
+    if g.log.len() > 80 {
         g.log.remove(0);
     }
 }
@@ -745,7 +841,7 @@ fn log_line(inst: &Mutex<Inst>, l: &str) {
 impl F5 {
     pub fn install_view(&self) -> Value {
         let g = self.inst.lock().unwrap();
-        let tail: Vec<&String> = g.log.iter().rev().take(8).collect::<Vec<_>>().into_iter().rev().collect();
+        let tail: Vec<&String> = g.log.iter().rev().take(14).collect::<Vec<_>>().into_iter().rev().collect();
         let elapsed = if g.started > 0 { (if g.ended > 0 { g.ended } else { now_ms() }).saturating_sub(g.started) } else { 0 };
         json!({ "state": g.state, "steps": g.steps.iter().map(Step::json).collect::<Vec<_>>(), "error": g.error, "log": tail, "elapsed": elapsed })
     }
@@ -994,7 +1090,9 @@ async fn run_install(app: &AppState, inst: &Arc<Mutex<Inst>>, mut cancel: watch:
 
     let dl = |step: &'static str, inst: Arc<Mutex<Inst>>| -> Arc<dyn Fn(String) + Send + Sync> {
         Arc::new(move |l: String| {
-            log_line(&inst, &l);
+            if let Some(m) = sidecar_log_line(&l) {
+                log_line(&inst, &m);
+            }
             let Ok(j) = serde_json::from_str::<Value>(&l) else { return };
             match j["phase"].as_str() {
                 Some("unduh") => {
@@ -1070,6 +1168,28 @@ mod tests {
     fn model_distil_hanya_inggris() {
         assert!(english_only("distil-large-v3"));
         assert!(!english_only("large-v3-turbo"));
+    }
+
+    #[test]
+    fn log_sidecar_jadi_kalimat_dan_progres_diabaikan() {
+        assert_eq!(sidecar_log_line(r#"{"phase":"log","msg":"Mengunduh f5.pt: 10 / 100 MB"}"#).as_deref(), Some("Mengunduh f5.pt: 10 / 100 MB"));
+        assert_eq!(sidecar_log_line(r#"{"phase":"gagal","error":"disk penuh"}"#).as_deref(), Some("GAGAL: disk penuh"));
+        assert_eq!(sidecar_log_line(r#"{"phase":"unduh","name":"x","done":1,"total":2}"#), None, "progres per 0,25 dtk tidak boleh membanjiri log");
+        assert_eq!(sidecar_log_line("  12%|#2        | 3/25 [00:01<00:02, 9.1it/s]"), None);
+        assert!(sidecar_log_line("UserWarning: sesuatu dari pustaka").is_some());
+        assert_eq!(sidecar_log_line("   "), None);
+    }
+
+    #[test]
+    fn ring_log_tidak_menggandakan_baris_beruntun_dan_dibatasi() {
+        let r = Mutex::new(VecDeque::new());
+        push_ring(&r, "a".into());
+        push_ring(&r, "a".into());
+        assert_eq!(r.lock().unwrap().len(), 1);
+        for i in 0..400 {
+            push_ring(&r, format!("b{i}"));
+        }
+        assert_eq!(r.lock().unwrap().len(), 300);
     }
 
     #[test]

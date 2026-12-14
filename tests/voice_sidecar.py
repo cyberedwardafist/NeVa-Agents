@@ -150,5 +150,82 @@ class Sintesis(unittest.TestCase):
             with self.assertRaises(RuntimeError): self.m.synth(f.req(text='😀 **'))
 
 
+class FakeHF:
+    """Server Hugging Face tiruan: /resolve/main/<berkas> -> HEAD 302 (x-repo-commit, x-linked-size) lalu GET /cdn/<berkas> dengan Range.
+    drop_after: putuskan koneksi setelah sekian byte pada GET pertama (menguji sambung ulang)."""
+    def __init__(self, files, drop_after=None):
+        import http.server, threading
+        outer = self; self.files, self.drop_after, self.gets, self.ranges = files, drop_after, 0, []
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def _name(self, pre): return self.path.split(pre, 1)[1].split('?')[0]
+            def do_HEAD(self):
+                if '/resolve/main/' in self.path:
+                    n = self._name('/resolve/main/'); d = outer.files.get(n)
+                    if d is None: self.send_response(404); self.end_headers(); return
+                    self.send_response(302); self.send_header('Location', f'/cdn/{n}'); self.send_header('X-Repo-Commit', 'abc123def')
+                    self.send_header('X-Linked-Size', str(len(d))); self.end_headers()
+            def do_GET(self):
+                n = self._name('/cdn/'); d = outer.files[n]; start = 0
+                rg = self.headers.get('Range')
+                if rg: start = int(rg.split('=')[1].split('-')[0]); outer.ranges.append(start)
+                outer.gets += 1
+                self.send_response(206 if rg else 200); self.send_header('Content-Length', str(len(d) - start))
+                if rg: self.send_header('Content-Range', f'bytes {start}-{len(d) - 1}/{len(d)}')
+                self.end_headers()
+                body = d[start:]
+                if outer.drop_after and outer.gets == 1:
+                    self.wfile.write(body[:outer.drop_after]); self.wfile.flush(); self.connection.close(); return
+                self.wfile.write(body)
+        self.srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H); self.srv.daemon_threads = True
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.url = f'http://127.0.0.1:{self.srv.server_address[1]}'
+    def close(self): self.srv.shutdown()
+
+
+class DirectFetchTest(unittest.TestCase):
+    def setUp(self):
+        self.m = load_module(); self.cache = tempfile.mkdtemp()
+        self.data = os.urandom(3 * 1048576 + 123)
+        self._env = os.environ.get('HF_ENDPOINT')
+        self.logs = []; self.m.emit = lambda **k: self.logs.append(k)
+    def tearDown(self):
+        if self._env is None: os.environ.pop('HF_ENDPOINT', None)
+        else: os.environ['HF_ENDPOINT'] = self._env
+    def serve(self, **kw):
+        hf = FakeHF({'sub/model.pt': self.data, 'vocab.txt': b'a\nb\n'}, **kw); os.environ['HF_ENDPOINT'] = hf.url; self.addCleanup(hf.close); return hf
+    def test_unduh_nyata_berkas_biasa_dan_progres(self):
+        self.serve()
+        p = self.m.cached('o/r', 'sub/model.pt', self.cache)
+        self.assertEqual(open(p, 'rb').read(), self.data)
+        self.assertFalse(os.path.islink(p)); self.assertFalse(os.path.exists(p + '.neva-part'))
+        self.assertIn('snapshots', p); self.assertEqual(open(os.path.join(self.cache, 'models--o--r', 'refs', 'main')).read(), 'abc123def')
+        self.assertTrue(any(l.get('phase') == 'unduh' and l.get('total') == len(self.data) for l in self.logs))
+        self.assertTrue(any(l.get('phase') == 'log' and 'siap' in l.get('msg', '') for l in self.logs))
+    def test_kedua_kali_memakai_cache_tanpa_internet(self):
+        hf = self.serve(); self.m.cached('o/r', 'vocab.txt', self.cache); n = hf.gets
+        os.environ['HF_ENDPOINT'] = 'http://127.0.0.1:9'          # tak ada server: harus tidak dihubungi
+        self.assertTrue(self.m.cached('o/r', 'vocab.txt', self.cache).endswith('vocab.txt')); self.assertEqual(hf.gets, n)
+    def test_putus_di_tengah_lalu_disambung(self):
+        hf = self.serve(drop_after=1048576)
+        p = self.m.cached('o/r', 'sub/model.pt', self.cache)
+        self.assertEqual(open(p, 'rb').read(), self.data)
+        self.assertTrue(hf.ranges and hf.ranges[0] > 0, 'harus melanjutkan dengan Range, bukan mengulang')
+        self.assertTrue(any('menyambung ulang' in l.get('msg', '') for l in self.logs))
+    def test_berkas_terpotong_di_cache_diunduh_ulang(self):
+        self.serve(); p = self.m.cached('o/r', 'sub/model.pt', self.cache)
+        with open(p, 'wb') as f: f.write(self.data[:1000])            # rusak: ukuran tak cocok dengan catatan
+        p2 = self.m.cached('o/r', 'sub/model.pt', self.cache)
+        self.assertEqual(open(p2, 'rb').read(), self.data)
+    def test_berkas_tidak_ada_galat_jelas(self):
+        self.serve()
+        with self.assertRaises(Exception) as cx: self.m.cached('o/r', 'tidak-ada.pt', self.cache)
+        self.assertIn('Hugging Face', self.m.explain(cx.exception))
+    def test_server_mati_pesan_koneksi(self):
+        os.environ['HF_ENDPOINT'] = 'http://127.0.0.1:9'
+        with self.assertRaises(Exception) as cx: self.m.cached('o/r', 'vocab.txt', self.cache)
+        self.assertIn('koneksi', self.m.explain(cx.exception).lower())
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

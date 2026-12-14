@@ -171,7 +171,7 @@ export async function mountSuara(box, { save }) {
       const i = st.install; const run = i.state === 'running';
       el.classList.toggle('need', !st.installed && !run);
       steps.el.hidden = !(run || i.state === 'error' || (i.state === 'ready' && i.elapsed)); steps.set(i.steps);
-      log.hidden = !(run && i.log?.length); log.textContent = (i.log || []).slice(-4).join('\n');
+      log.hidden = !((run || i.state === 'error') && i.log?.length); log.textContent = (i.log || []).slice(-10).join('\n'); log.scrollTop = log.scrollHeight;
       head.replaceChildren(
         h('div', { class: 'sv-inst-row' }, h('i', { class: `sv-led ${st.installed ? 'on' : ''}` }),
           h('div', { class: 'sv-inst-tx' }, h('b', {}, st.installed ? 'Mesin lokal terpasang' : 'Mesin lokal belum dipasang'),
@@ -344,7 +344,21 @@ export async function mountSuara(box, { save }) {
       const textIn = h('textarea', { class: 'inp', rows: 3, placeholder: 'Kalimat yang diucapkan di rekaman', 'aria-label': 'Teks rekaman' });
       textIn.addEventListener('input', () => { refAuto = false; });
       const go = h('button', { type: 'button', class: 'btn pri', disabled: true }, icon('bolt'), 'Proses suara');
-      const jobSteps = stepList(); const jobHead = h('div', { class: 'sv-jobhead' }); const jobBox = h('div', { class: 'sv-job', hidden: true }, jobHead, wave(), jobSteps.el);
+      const jobSteps = stepList(); const jobHead = h('div', { class: 'sv-jobhead' });
+      const jobBar = h('div', { class: 'sv-bar', hidden: true }, h('i')); const jobBarTxt = h('div', { class: 'sv-bartxt mono', hidden: true });
+      const jobLog = h('pre', { class: 'sv-log sv-joblog mono', 'aria-live': 'off', hidden: true });
+      const jobBox = h('div', { class: 'sv-job', hidden: true }, jobHead, wave(), jobSteps.el, jobBar, jobBarTxt, jobLog);
+      const fmtT = (ms) => `${String(Math.floor(ms / 60000)).padStart(2, '0')}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
+      const paintLog = (log = []) => {
+        jobLog.hidden = !log.length; if (!log.length) return;
+        const stick = jobLog.scrollHeight - jobLog.scrollTop - jobLog.clientHeight < 40;       // ikut ke bawah hanya bila pengguna belum menggulir ke atas
+        jobLog.textContent = log.map((l) => `[${fmtT(l.t)}] ${l.m}`).join('\n'); if (stick) jobLog.scrollTop = jobLog.scrollHeight;
+      };
+      const paintBar = (p) => {
+        const dl = p?.phase === 'unduh' && p.total > 0; jobBar.hidden = jobBarTxt.hidden = !dl; if (!dl) return;
+        jobBar.firstChild.style.width = `${Math.min(100, (p.done / p.total) * 100)}%`;
+        jobBarTxt.textContent = `Mengunduh model ${(p.done / 1048576).toFixed(0)} / ${(p.total / 1048576).toFixed(0)} MB${p.speed ? ` · ${(p.speed / 1048576).toFixed(1)} MB/dtk` : ''}`;
+      };
       const closeBtn = h('button', { type: 'button', class: 'ic-btn', title: 'Tutup', 'aria-label': 'Tutup', onclick: () => setOpen(false) }, icon('x'));
       const el = h('div', { class: 'sv-add', hidden: true },
         h('div', { class: 'sv-add-head' }, h('b', {}, 'Suara baru'), closeBtn),
@@ -388,14 +402,14 @@ export async function mountSuara(box, { save }) {
           const r = await fetch(`/api/voice/f5/voices?${q}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: chosen, credentials: 'same-origin' });
           j = await r.json(); if (!r.ok) throw new Error(j.error || `Galat ${r.status}`);
         } catch (e) { toast(e.message, 'err'); running = false; sync(); return; }
-        jobBox.hidden = false; jobBox.className = 'sv-job busy';
+        jobBox.hidden = false; jobBox.className = 'sv-job busy'; jobLog.textContent = '';
         const paint = (v) => {
-          jobSteps.set(v.steps); jobBox.className = `sv-job ${v.state === 'running' ? 'busy' : v.state === 'done' ? 'done' : 'bad'}`;
+          jobSteps.set(v.steps); paintLog(v.log); paintBar(v.state === 'running' ? v.prog : null); jobBox.className = `sv-job ${v.state === 'running' ? 'busy' : v.state === 'done' ? 'done' : 'bad'}`;
           const p = v.prog; const dlp = p?.phase === 'unduh' && p.total ? ` · mengunduh model ${Math.round((p.done / p.total) * 100)}%` : '';
           jobHead.textContent = v.state === 'done' ? `Selesai dalam ${dtk(v.elapsed)}. Suara siap dipakai.` : v.state === 'error' ? `Gagal: ${v.error}` : `Memproses… ${dtk(v.elapsed)}${dlp}`;
         };
         paint(j);
-        while (j.state === 'running') { await sleep(600); if (!alive()) return; try { j = await get(`/api/voice/f5/jobs/${j.id}`); } catch { break; } paint(j); }
+        while (j.state === 'running') { await sleep(500); if (!alive()) return; try { j = await get(`/api/voice/f5/jobs/${j.id}`); } catch { break; } paint(j); }
         running = false;
         if (j.state === 'done') { toast('Suara selesai diproses', 'ok'); choose(null); file.value = ''; nameIn.value = ''; textIn.value = ''; refAuto = false; await reload(); }
         sync();

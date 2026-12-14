@@ -34,6 +34,15 @@ Jaringan kabel langsung sering bertipe **Public**. NeVa menampilkan perintah `Se
 
 Kartu **Kesiapan laptop 2** menampilkan ✓/✗ untuk Python, Node.js, uv, Git, WSL, ruang kerja, ComfyUI, suara, llama.cpp, Ollama. Tombol **Pasang kelengkapan di laptop 2** menjalankan instalasi tahap 2 di sana (alat dasar wajib, suara/ComfyUI/ruang kerja bisa dipilih) dan progresnya terbaca di laptop utama; ada tombol Batalkan. Perintah agen di laptop 2 memakai PATH laptop 2, jadi alat dasar harus ada di sana.
 
+## Mengirim model suara ke laptop 2 (tanpa unduh ulang)
+
+Model F5-TTS (±1,3 GB) dan model pendengaran biasanya diunduh dari Hugging Face, yang bisa berjam-jam bila internet lambat. Kalau laptop utama sudah punya modelnya, kirim saja lewat LAN: kartu **Model suara (kirim lewat LAN)** di Pengaturan → Perangkat → *Kirim ke laptop 2*.
+
+- Syarat: mesin suara sudah terpasang dan modelnya sudah selesai diunduh di laptop utama; di laptop 2 NeVa versi 2.5.2 atau lebih baru. Mesin F5-TTS tetap dipasang di laptop 2 (Pengaturan → Suara → Pasang mesin suara); yang tidak perlu diunduh hanya modelnya.
+- Model dikirim per potongan 16 MB, diperiksa sha256 per berkas, dan hasilnya menetap di cache Hugging Face laptop 2. Putus di tengah jalan: tekan Kirim lagi, dilanjutkan dari bagian yang sudah masuk.
+- Repo ditandai ada di laptop 2 hanya setelah semua berkasnya utuh, jadi sidecar suara tidak pernah memakai model yang setengah jadi.
+- Hanya model suara (cache Hugging Face) yang bisa dikirim. Model bahasa (llama.cpp, Ollama) tetap di laptop utama.
+
 ## Batasan
 
 - Lalu lintas **ditandatangani (HMAC) tetapi tidak dienkripsi**; env server MCP ikut terkirim lewat kabel. Aman untuk kabel langsung atau jaringan rumah sendiri; jangan dipakai di jaringan umum dan jangan port-forward.
@@ -52,3 +61,7 @@ Kartu **Kesiapan laptop 2** menampilkan ✓/✗ untuk Python, Node.js, uv, Git, 
 | Sambungan lewat WiFi walau ada kabel | Pakai IP berlabel Kabel di kode; matikan WiFi di salah satu laptop. |
 | Uji kecepatan rendah | Cek kabel/port, pastikan tidak lewat WiFi, tutup unduhan besar di kedua laptop. |
 | Laptop 2 pindah IP | Laptop utama mencari ulang lewat siaran UDP per adaptor (kabel dulu); bila gagal, isi kode baru. |
+
+
+## Model suara F5-TTS di laptop 2 (v2.5.3)
+Saat kamu mengunggah suara di laptop utama dan laptop 2 aktif (F5-TTS terpasang di sana), model dimuat atau diunduh di laptop 2 dan lognya tampil di layar laptop utama dengan awalan "[Laptop 2]". Contoh suara dibuat di laptop 2. Bila laptop 2 gagal, laptop utama mengerjakannya sendiri. Untuk mempercepat, kirim model lewat kartu "Model suara (kirim lewat LAN)" di Pengaturan → Perangkat.

@@ -55,6 +55,9 @@ pub fn routes() -> Router<AppState> {
         .route("/api/lan/net/speed", post(lan_net::api_speed))
         .route("/api/lan/helper/provision", get(lan_net::api_prov_status).post(lan_net::api_prov_start))
         .route("/api/lan/helper/provision/cancel", post(lan_net::api_prov_cancel))
+        // v2.5.2: kirim model suara dari laptop utama ke laptop 2 lewat LAN (tanpa unduh ulang dari internet).
+        .route("/api/lan/helper/model", get(crate::lan_model::api_status).post(crate::lan_model::api_start))
+        .route("/api/lan/helper/model/cancel", post(crate::lan_model::api_cancel))
 }
 
 // ---------------------------------------------------------------- alamat & tanda tangan
@@ -412,10 +415,13 @@ async fn start_door(st: &AppState, port: u16) -> Result<(), String> {
         .route("/lan/media", post(h_media))
         .route("/lan/stt", post(h_stt))
         .route("/lan/tts", post(h_tts))
+        .route("/lan/f5/warm", post(h_f5_warm))
+        .route("/lan/f5/log", get(h_f5_log))
         // Titik sambung fondasi v2.5.0 (jangan diubah urutannya): tiap bagian mengisi modulnya sendiri.
         .merge(crate::lan_mcp::routes())
         .merge(crate::lan_box::routes())
         .merge(crate::lan_net::routes())
+        .merge(crate::lan_model::routes())
         .layer(DefaultBodyLimit::disable())
         .layer(middleware::from_fn_with_state(st.clone(), guard))
         .with_state(st.clone());
@@ -532,6 +538,10 @@ async fn caps(st: &AppState) -> Value {
         "ttsF5": crate::f5::engine_installed(&st.store),
         // v2.5.0: versi protokol + kemampuan baru (MCP jarak jauh, ruang kerja WSL di laptop ini).
         "v": 2,
+        // v2.5.2: laptop ini bisa menerima model suara (cache Hugging Face) dari laptop utama.
+        "modelXfer": true,
+        // v2.5.3: laptop ini bisa memuat/memeriksa model F5-TTS atas permintaan laptop utama dan mengirim balik log nyatanya.
+        "f5Warm": crate::f5::engine_installed(&st.store),
         "mcp": crate::lan_mcp::available(),
         "box": crate::lan_box::available(st.store.root().as_deref()),
         "ready": ready,
@@ -724,6 +734,19 @@ async fn h_tts(State(st): State<AppState>, Json(b): Json<Value>) -> Response {
     }
 }
 
+/// Laptop 2: muat (dan bila perlu unduh/perbaiki) model F5-TTS atas permintaan laptop utama. Lamanya bisa menit; lognya dibaca lewat /lan/f5/log.
+async fn h_f5_warm(State(st): State<AppState>) -> Response {
+    let mut job = Job::begin("memuat model suara (F5-TTS)");
+    match crate::f5::warm_tts(&st).await {
+        Ok(ms) => { job.ok = true; Json(json!({ "ms": ms })).into_response() }
+        Err(e) => { job.note = Some(e.msg.clone()); fail(e.msg) }
+    }
+}
+
+async fn h_f5_log(State(st): State<AppState>, Query(q): Query<HashMap<String, String>>) -> Response {
+    Json(crate::f5::log_since(&st, q.get("since").and_then(|v| v.parse().ok()).unwrap_or(0))).into_response()
+}
+
 // ================================================================ LAPTOP 1 (utama)
 
 #[derive(Clone)]
@@ -752,7 +775,7 @@ fn cache() -> &'static Mutex<Option<(String, Instant, Option<Helper>)>> {
 /// Jalur yang isinya JSON (diberi `content-type: application/json`). Sisanya biner (audio, zip) atau kosong (ping).
 pub(crate) fn is_json_path(path: &str) -> bool {
     let p = path.split('?').next().unwrap_or(path);
-    !["/lan/ping", "/lan/sync/put", "/lan/stt", "/lan/box/import"].contains(&p)
+    !["/lan/ping", "/lan/sync/put", "/lan/stt", "/lan/box/import", "/lan/model/put"].contains(&p)
 }
 
 /// Kirim permintaan bertanda tangan; balasan juga harus bertanda tangan dengan kunci yang sama.
@@ -987,6 +1010,43 @@ pub async fn remote_stt(st: &AppState, audio: &[u8], mime: &str, wake: bool, eng
             None
         }
     }
+}
+
+/// Laptop utama: minta laptop 2 memuat model F5-TTS sambil menyalin log nyatanya ke `sink` (diberi awalan “[Laptop 2]”).
+/// `None` = laptop 2 tidak dipakai (mati, tidak terhubung, belum memasang F5, atau versi lama): kerjakan di laptop ini.
+/// `Some(Err)` = laptop 2 sudah dicoba tapi gagal (pesan galatnya); pemanggil boleh jatuh ke laptop ini.
+pub async fn remote_f5_warm(st: &AppState, sink: std::sync::Arc<dyn Fn(String) + Send + Sync>) -> Option<Result<f64, String>> {
+    if !enabled(st, "voice") {
+        return None;
+    }
+    let h = helper(st).await.filter(|h| h.caps["f5Warm"].as_bool() == Some(true))?;
+    sink(format!("Laptop 2 ({}) dipakai untuk memuat model suara.", h.addr.ip()));
+    let (addr, key) = (h.addr, h.key.clone());
+    let task = tokio::spawn(async move { call(addr, &key, reqwest::Method::POST, "/lan/f5/warm", b"{}".to_vec(), Duration::from_secs(3600)).await });
+    let mut since = 0u64;
+    loop {
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        let finished = task.is_finished();
+        let path = format!("/lan/f5/log?since={since}");
+        if let Ok(r) = call(h.addr, &h.key, reqwest::Method::GET, &path, Vec::new(), Duration::from_secs(5)).await {
+            if let Ok(j) = serde_json::from_slice::<Value>(&r) {
+                for l in j["lines"].as_array().into_iter().flatten() {
+                    if let Some(m) = l["m"].as_str() {
+                        sink(format!("[Laptop 2] {m}"));
+                    }
+                    since = since.max(l["t"].as_u64().unwrap_or(0));
+                }
+            }
+        }
+        if finished {
+            break;
+        }
+    }
+    let res = match task.await {
+        Ok(r) => r,
+        Err(e) => Err(e.to_string()),
+    };
+    Some(res.and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| e.to_string())).map(|j| j["ms"].as_f64().unwrap_or(0.0)))
 }
 
 pub async fn remote_tts(st: &AppState, text: &str, speed: Option<f64>, engine: Option<&str>, voice_id: Option<&str>) -> Option<voice::Tts> {

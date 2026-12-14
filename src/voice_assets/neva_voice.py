@@ -165,23 +165,176 @@ def _purge(repo, path, cache):
     except OSError: pass
     if os.path.lexists(path): _quarantine(repo, cache)
 
-def cached(repo, name, cache=None, **kw):
-    """Pakai berkas di cache bila sudah ada dan bisa dibuka (jalan tanpa internet), kalau belum baru unduh."""
-    from huggingface_hub import hf_hub_download
+
+def emit_log(msg):
+    """Baris log nyata untuk layar proses (muncul langsung di UI, bukan animasi)."""
+    emit(phase='log', msg=str(msg)[:300])
+
+class DownloadError(RuntimeError):
+    pass
+
+def _hf_headers(auth=True):
+    h = {'User-Agent': 'neva-voice/2'}
+    t = os.environ.get('HF_TOKEN') or os.environ.get('HUGGING_FACE_HUB_TOKEN')
+    if t and auth: h['Authorization'] = 'Bearer ' + t
+    return h
+
+def _sizes_path(repo, cache=None):
+    return os.path.join(_repo_dir(repo, cache), 'neva-sizes.json')
+
+def _sizes(repo, cache=None):
     try:
-        path = hf_hub_download(repo, name, cache_dir=cache, local_files_only=True)
-        if _readable(path): return path
-        emit(phase='unduh', name=f'{repo} (memperbaiki cache rusak)', done=0, total=0)
-        _purge(repo, path, cache)
-    except OSError:
-        _quarantine(repo, cache)
+        with open(_sizes_path(repo, cache), encoding='utf-8') as f: return json.load(f)
     except Exception:
+        return {}
+
+def _remember_size(repo, name, size, cache=None):
+    d = _sizes(repo, cache); d[name] = int(size)
+    try:
+        with open(_sizes_path(repo, cache), 'w', encoding='utf-8') as f: json.dump(d, f)
+    except OSError:
         pass
-    path = hf_hub_download(repo, name, cache_dir=cache, **kw)
-    if not _readable(path):
+
+def _local_valid(repo, name, cache=None):
+    """Berkas sudah ada di cache, bisa dibuka, dan ukurannya cocok dengan yang tercatat saat diunduh."""
+    snaps = os.path.join(_repo_dir(repo, cache), 'snapshots')
+    try: revs = sorted(os.listdir(snaps), key=lambda r: os.path.getmtime(os.path.join(snaps, r)), reverse=True)
+    except OSError: return None
+    want = _sizes(repo, cache).get(name)
+    for r in revs:
+        fp = os.path.join(snaps, r, *name.split('/'))
+        if not _readable(fp): continue
+        try: sz = os.path.getsize(fp)
+        except OSError: continue
+        if sz <= 0 or (want and sz != want): continue
+        return fp
+    return None
+
+def _head(url, auth=True):
+    """HEAD tanpa ikut redirect: header X-Repo-Commit / X-Linked-Size ada di respons pertama Hugging Face."""
+    import urllib.request, urllib.error
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k): return None
+    op = urllib.request.build_opener(NoRedirect)
+    req = urllib.request.Request(url, headers=_hf_headers(auth), method='HEAD')
+    try:
+        r = op.open(req, timeout=30); return r.status, dict(r.headers)
+    except urllib.error.HTTPError as e:
+        if e.code in (301, 302, 303, 307, 308): return e.code, dict(e.headers)
+        raise
+
+def direct_fetch(repo, name, cache=None, label=None):
+    """Unduh satu berkas model LANGSUNG dengan HTTP biasa ke folder cache (berkas nyata, tanpa tautan simbolik/blobs), bisa dilanjutkan
+    dari byte terakhir, dengan log dan kecepatan nyata. Cara ini menghindari kegagalan cache Hugging Face di Windows
+    (tautan rusak, berkas 'hilang' setelah selesai diunduh)."""
+    import urllib.request, urllib.error, urllib.parse, socket, http.client
+    label = label or repo
+    endpoint = (os.environ.get('HF_ENDPOINT') or 'https://huggingface.co').rstrip('/')     # HF_ENDPOINT = cermin, bila huggingface.co lambat/terblokir
+    url = f'{endpoint}/{repo}/resolve/main/{urllib.parse.quote(name)}'
+    emit_log(f'Memeriksa {repo}/{name} di Hugging Face…')
+    try:
+        code, hd = _head(url)
+    except Exception as e:
+        raise DownloadError(f'Tidak bisa menghubungi Hugging Face ({type(e).__name__}: {e}). Periksa koneksi internet, VPN, atau proxy.')
+    hd = {k.lower(): v for k, v in hd.items()}
+    commit = hd.get('x-repo-commit') or 'main'
+    size = int(hd.get('x-linked-size') or hd.get('content-length') or 0)
+    if code in (301, 302, 303, 307, 308):
+        loc = urllib.parse.urljoin(url, hd.get('location', ''))
+        host = urllib.parse.urlparse(loc).netloc
+        get_url, auth = loc, host == urllib.parse.urlparse(endpoint).netloc
+    else:
+        get_url, auth = url, True
+    if size <= 0: raise DownloadError(f'Ukuran berkas {name} tidak diketahui dari server (kode {code}).')
+    dest = os.path.join(_repo_dir(repo, cache), 'snapshots', commit, *name.split('/'))
+    part = dest + '.neva-part'
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    try: free = __import__('shutil').disk_usage(os.path.dirname(dest)).free
+    except OSError: free = None
+    have = os.path.getsize(part) if os.path.exists(part) else 0
+    if free is not None and free < (size - have) + 200 * 1048576:
+        raise DownloadError(f'Ruang disk tidak cukup: butuh sekitar {(size - have) / 1073741824:.1f} GB, tersisa {free / 1073741824:.1f} GB di drive folder NeVa.')
+    if have > size: os.remove(part); have = 0
+    emit_log(f'Ukuran {size / 1048576:.0f} MB' + (f', melanjutkan dari {have / 1048576:.0f} MB' if have else '') + f' → {os.path.dirname(dest)}')
+    t_start = time.time(); base = have; last_emit = 0.0; last_log = 0.0
+    for attempt in range(1, 9):
+        try:
+            hdr = _hf_headers(auth)
+            if have: hdr['Range'] = f'bytes={have}-'
+            with urllib.request.urlopen(urllib.request.Request(get_url, headers=hdr), timeout=60) as r:
+                if have and r.status != 206:
+                    have = 0                                  # server mengabaikan Range: ulang dari awal
+                with open(part, 'ab' if have else 'wb') as f:
+                    while True:
+                        chunk = r.read(1048576)
+                        if not chunk: break
+                        f.write(chunk); have += len(chunk)
+                        now = time.time()
+                        if now - last_emit > 0.25:
+                            last_emit = now
+                            emit(phase='unduh', name=label, done=have, total=size, speed=int((have - base) / max(now - t_start, 0.1)))
+                        if now - last_log > 2.0:
+                            last_log = now
+                            sp = (have - base) / max(now - t_start, 0.1)
+                            eta = f', sisa ±{int((size - have) / sp // 60)} mnt {int((size - have) / sp % 60)} dtk' if sp > 1000 else ''
+                            emit_log(f'Mengunduh {name}: {have / 1048576:.0f} / {size / 1048576:.0f} MB ({have * 100 // size}%) · {sp / 1048576:.1f} MB/dtk{eta}')
+            if have >= size: break
+            raise http.client.IncompleteRead(b'', size - have)
+        except (urllib.error.URLError, OSError, socket.timeout, TimeoutError, http.client.HTTPException) as e:
+            if isinstance(e, urllib.error.HTTPError) and e.code in (401, 403, 404):
+                raise DownloadError(f'Hugging Face menolak akses ke {repo}/{name} (kode {e.code}). Repo mungkin privat, dihapus, atau butuh token.')
+            have = os.path.getsize(part) if os.path.exists(part) else 0
+            if attempt >= 8: raise DownloadError(f'Unduhan terputus berulang kali ({type(e).__name__}: {e}). Periksa koneksi internet lalu tekan Periksa model lagi, unduhan dilanjutkan dari {have / 1048576:.0f} MB.')
+            wait = min(2 * attempt, 12)
+            emit_log(f'Koneksi terputus ({type(e).__name__}), menyambung ulang dalam {wait} dtk ({attempt}/8) dari {have / 1048576:.0f} MB…')
+            time.sleep(wait)
+    got = os.path.getsize(part) if os.path.exists(part) else 0
+    if got != size:
+        raise DownloadError(f'Ukuran hasil unduhan tidak cocok ({got} dari {size} byte). Coba lagi.')
+    emit_log(f'Unduhan selesai ({size / 1048576:.0f} MB), memeriksa berkas…')
+    for i in range(8):                                        # antivirus sering mengunci berkas baru sesaat
+        try:
+            if os.path.lexists(dest): os.remove(dest)        # tautan putus / berkas rusak sisa cache lama
+            os.replace(part, dest); break
+        except OSError as e:
+            if i == 7: raise DownloadError(f'Berkas selesai diunduh tapi tidak bisa dipindah ke tempatnya ({e}). Kemungkinan antivirus sedang memeriksanya; coba lagi.')
+            time.sleep(1.5)
+    if not _readable(dest) or os.path.getsize(dest) != size:
+        diag = f'ada={os.path.lexists(dest)}, tautan={os.path.islink(dest)}, ukuran={os.path.getsize(dest) if os.path.exists(dest) else "-"}'
+        emit_log(f'PERINGATAN: berkas hilang/tidak terbaca setelah diunduh ({diag}).')
+        raise DownloadError('Berkas model langsung hilang atau tidak bisa dibaca setelah diunduh. Hampir pasti antivirus (mis. Windows Defender) menghapus/mengunci berkas .pt tersebut. '
+                            f'Tambahkan folder “{_repo_dir(repo, cache)}” ke pengecualian antivirus lalu tekan Periksa model. ({diag})')
+    try:
+        refs = os.path.join(_repo_dir(repo, cache), 'refs'); os.makedirs(refs, exist_ok=True)
+        with open(os.path.join(refs, 'main'), 'w') as f: f.write(commit)
+    except OSError:
+        pass
+    _remember_size(repo, name, size, cache)
+    emit_log(f'{name} siap ({size / 1048576:.0f} MB).')
+    return dest
+
+def cached(repo, name, cache=None, **kw):
+    """Urutan: (1) pakai berkas di cache bila utuh (jalan tanpa internet) → (2) unduh langsung dengan HTTP (progres nyata, bisa
+    dilanjutkan) → (3) cadangan terakhir: cara bawaan huggingface_hub."""
+    p = _local_valid(repo, name, cache)
+    if p:
+        emit_log(f'{name}: sudah ada di cache, dipakai.')
+        return p
+    first = None
+    try:
+        return direct_fetch(repo, name, cache, label=repo)
+    except DownloadError as e:
+        first = e
+        emit_log(f'Unduhan langsung gagal: {e}')
+    try:
+        from huggingface_hub import hf_hub_download
+        emit_log('Mencoba cara cadangan (huggingface_hub)…')
+        path = hf_hub_download(repo, name, cache_dir=cache, **kw)
+        if _readable(path): return path
         _purge(repo, path, cache)
-        path = hf_hub_download(repo, name, cache_dir=cache, force_download=True, **kw)
-    return path
+    except Exception as e2:
+        emit_log(f'Cara cadangan juga gagal: {type(e2).__name__}: {str(e2)[:160]}')
+    raise first
 
 # ---- perbaikan mandiri ------------------------------------------------------------------
 # Tujuan: error cache/model rusak (tautan Windows tidak valid, berkas terpotong, dsb.) diperbaiki NeVa sendiri tanpa campur tangan pengguna.
@@ -248,17 +401,23 @@ def startup_repair():
     except Exception:
         pass
 
+def fetch_vocoder(cache=None):
+    """Vocoder Vocos: folder berisi config.yaml + pytorch_model.bin (dipakai F5TTS lewat vocoder_local_path, tanpa cache HF)."""
+    cfg = cached(VOCODER_REPO, 'config.yaml', cache)
+    cached(VOCODER_REPO, 'pytorch_model.bin', cache)
+    return os.path.dirname(cfg)
+
 def fetch_tts(preset, cache=None):
     p = TTS_PRESETS[preset]
     emit(phase='unduh', name=p['repo'], done=0, total=0)
     c = cached(p['repo'], p['ckpt'], cache, tqdm_class=make_tqdm(p['repo']))
     v = cached(p['repo'], p['vocab'], cache)
-    for f in ('config.yaml', 'pytorch_model.bin'):     # vocoder
-        cached(VOCODER_REPO, f, cache)
+    fetch_vocoder(cache)
     return c, v
 
 def explain(e):
     n = type(e).__name__; m = str(e)
+    if n == 'DownloadError': return m
     if n == 'TypeError' and 'metadata_errors' in m:
         return ('Paket PyAV (av) di mesin suara ini terlalu lama untuk faster-whisper. Perbarui lewat Pengaturan → Suara → pasang ulang mesin suara, '
                 'atau jalankan: pip install -U av. Detail: ' + m)
@@ -268,9 +427,9 @@ def explain(e):
     if n in ('ConnectionError', 'ConnectError', 'ConnectTimeout', 'ReadTimeout', 'LocalEntryNotFoundError'):
         return 'Tidak bisa terhubung ke Hugging Face. Periksa koneksi internet lalu coba lagi.'
     if getattr(e, 'errno', None) == 28: return 'Disk penuh. Kosongkan ruang di drive folder NeVa.'
-    if _missing_in_cache(e): return ('Berkas model hilang dari cache dan unduhan ulang otomatis belum berhasil. Tutup NeVa, hapus folder model terkait di '
-                                     'data\\\\cache\\\\huggingface (folder yang namanya diawali models--), lalu tekan Periksa model agar diunduh ulang. Detail: ' + m)
-    if getattr(e, 'errno', None) == 22 or 'Errno 22' in m: return 'Berkas model di cache rusak dan perbaikan otomatis belum berhasil (tautan Windows tidak valid). Tutup NeVa, hapus folder model terkait di data\\cache\\huggingface, lalu tekan Periksa model. ' + m
+    if _missing_in_cache(e): return ('Berkas model hilang dari cache dan perbaikan otomatis belum berhasil. Tekan Periksa model di Pengaturan → Suara: NeVa membersihkan cache '
+                                     'model lalu mengunduh ulang sendiri (tanpa terminal). Bila tetap gagal, kemungkinan antivirus menghapus berkas .pt: tambahkan folder data\\\\cache ke pengecualian antivirus. Detail: ' + m)
+    if getattr(e, 'errno', None) == 22 or 'Errno 22' in m: return 'Berkas model di cache rusak dan perbaikan otomatis belum berhasil (tautan Windows tidak valid). Tekan Periksa model di Pengaturan → Suara agar NeVa membersihkan dan mengunduh ulang sendiri. ' + m
     return f'{n}: {m}'
 
 def _stt_repo(name):
@@ -406,12 +565,25 @@ def load_tts(preset, ckpt='', vocab='', device_pref='auto', precision='auto', ar
         else:
             arch = arch or TTS_PRESETS[preset]['arch']
         def build():
-            c, v = (ckpt, vocab) if preset == 'custom' else fetch_tts(preset, os.environ.get('HF_HOME'))
+            hf = os.environ.get('HF_HOME')
+            emit_log('Menyiapkan berkas model F5-TTS…')
+            c, v = (ckpt, vocab) if preset == 'custom' else fetch_tts(preset, hf)
+            try: voc = fetch_vocoder(hf)
+            except Exception as e:                           # vocoder gagal disiapkan di sini: biarkan F5TTS mencoba sendiri
+                voc = None; emit_log(f'Vocoder belum bisa disiapkan lebih awal ({type(e).__name__}); F5-TTS mencoba sendiri.')
             c, v = _longpath(c), _longpath(v)
             for f in (c, v):
                 if not _readable(f): raise FileNotFoundError(2, 'No such file or directory', f)     # memicu perbaikan otomatis
             emit(phase='muat', name='F5-TTS')
-            m = F5TTS(model=arch, ckpt_file=c, vocab_file=v, device=dev, hf_cache_dir=os.environ.get('HF_HOME'))
+            emit_log(f'Memuat model ke {dev.upper()} ({prec}), pemuatan pertama bisa 1–3 menit…')
+            import inspect
+            kw = {'model': arch, 'ckpt_file': c, 'vocab_file': v, 'device': dev, 'hf_cache_dir': hf}
+            ps = inspect.signature(F5TTS.__init__).parameters
+            for k in ('vocoder_local_path', 'local_path'):    # vocoder dari folder lokal: tidak menyentuh cache HF lagi
+                if voc and k in ps: kw[k] = voc; break
+            t_load = time.time()
+            m = F5TTS(**kw)
+            emit_log(f'Model termuat dalam {time.time() - t_load:.1f} dtk.')
             try:                                    # presisi diputuskan di sini, bukan oleh bawaan pustaka (fp16 otomatis di GPU modern)
                 m.ema_model = m.ema_model.half() if prec == 'fp16' else m.ema_model.float()
             except Exception:

@@ -1,6 +1,17 @@
 # Changelog
 
+## 2.5.3
+- **Perbaikan: "Berkas model hilang dari cache dan unduhan ulang otomatis belum berhasil" (F5-TTS).** Model F5-TTS dan vocoder kini diunduh langsung lewat HTTP sebagai berkas biasa di folder cache (tanpa tautan simbolik/blobs Hugging Face yang sering rusak di Windows). Unduhan bisa dilanjutkan dari byte terakhir, ukurannya diperiksa, dan berkas rusak/terpotong diunduh ulang otomatis. Vocoder dimuat dari folder lokal. `HF_ENDPOINT` (cermin) dihormati. Bila berkas hilang setelah diunduh, pesan galat menyebut kemungkinan antivirus dan folder yang perlu dikecualikan. Tanpa terminal: cukup tekan Periksa model.
+- **Log nyata di layar unggah suara.** Panel log berwaktu (langkah NeVa + baris sidecar + log laptop 2) dan bar unduhan model dengan MB/dtk, bukan hanya animasi. Log pemasangan mesin menampilkan 10 baris.
+- **LAN:** laptop utama bisa meminta laptop 2 memuat/mengunduh model F5-TTS (`/lan/f5/warm`) dan membaca lognya (`/lan/f5/log`, tampil dengan awalan "[Laptop 2]"). Contoh suara dibuat di laptop 2. Gagal = dikerjakan di laptop utama. Kemampuan dilaporkan lewat `caps.f5Warm`.
+- Tes: `tests/voice_sidecar.py` (server HF tiruan), `tests/bagian3_suara.rs` (log nyata), tes unit di `src/f5.rs`.
+- Berubah: `src/voice_assets/neva_voice.py`, `src/f5.rs`, `src/lan.rs`, `web/js/settings-suara.js`, `web/css/suara.css`.
+
 ## 2.5.2
+- **Model suara bisa dikirim dari laptop utama ke laptop 2 lewat LAN.** Unduhan F5-TTS (±1,3 GB) lewat internet bisa berjam-jam; lewat LAN cukup detik sampai menit, dan hasilnya menetap di cache Hugging Face laptop 2. Kartu baru **Model suara (kirim lewat LAN)** di Pengaturan → Perangkat: daftar model di cache laptop utama (dengan ukuran dan status di laptop 2), tombol *Kirim ke laptop 2*, progres (kecepatan dan sisa waktu), dan tombol Batalkan.
+- Dikirim per potongan 16 MB lewat jalur LAN yang sama (ditandatangani HMAC), bisa dilanjutkan dari byte terakhir bila putus, dan tiap berkas diperiksa sha256 sebelum dipakai (isi salah dibuang lalu dikirim ulang otomatis). `refs/main` ditulis paling akhir, jadi repo yang belum utuh tidak pernah dianggap ada. Jalur dan nama repo divalidasi ketat di laptop 2. Laptop 2 melaporkan kemampuan ini lewat `caps.modelXfer`; laptop 2 versi lama mendapat pesan yang jelas.
+- Tes baru: `tests/lan_model.rs` (dua proses NeVa sungguhan: kirim 40 MB multi-potongan, lanjut dari separuh, pemulihan sisa rusak) dan tes unit di `src/lan_model.rs`.
+- Berubah: `src/lan_model.rs` (baru), `src/lan.rs`, `src/f5.rs`, `src/main.rs`, `web/js/lan-model.js` (baru), `web/js/settings-lan.js`, `web/css/lan.css`, `PANDUAN-LAN.md`.
 - **Suara F5-TTS cukup diunggah di laptop utama.** Saat laptop utama meminta suara ke laptop 2, rekaman referensi (`ref.wav`) dan teksnya ikut dikirim. Laptop 2 menyimpannya di cache (`lan-ref/<sha>.wav`, maksimal 12 terbaru, tidak muncul di daftar suara) lalu memakainya. Laptop 2 tidak perlu punya profil suara sendiri, dan suaranya sama persis dengan di laptop utama.
 - Laptop 2 cukup **memasang mesin F5-TTS** (Pengaturan → Suara → Pasang mesin suara). Mesin suaranya boleh tetap "browser". Layar pembantu dan laptop utama kini menganggap TTS siap bila F5 terpasang (`caps.ttsF5`). Laptop 2 versi lama tetap bekerja seperti sebelumnya.
 - Mesin F5 sekarang dikirim eksplisit ke laptop 2, jadi pilihan mesin di Pengaturan laptop utama juga berlaku di sana.
