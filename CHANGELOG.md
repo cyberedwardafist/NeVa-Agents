@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.5.6
+
+- Voice, Live, dan Standby: semua balasan dibacakan; Chat tetap tanpa suara.
+- Obrolan lepas tangan: mikrofon langsung mendengarkan saat mode dibuka dan kembali mendengarkan setelah menjawab.
+- Standby: tombol Bisu, dan kartu yang dikecilkan tidak muncul lagi tiap giliran.
+- Kegagalan suara kini ditampilkan sebagai pesan; suara server yang gagal diganti suara Windows.
+
 ## 2.5.5
 - **Rombak otomatis saat memperbarui** (`src/upgrade.rs`). Jalan sekali tiap versi baru, sebelum mesin apa pun dinyalakan:
   - Build llama.cpp lama (`engine/b####`) dan versi Ollama lama (`engine/ollama/v…`) dihapus; yang sedang dipakai dipertahankan, penunjuk yang putus diarahkan ke versi terbaru yang utuh.
