@@ -111,6 +111,8 @@ export async function enter(mode) {
     if (mode === 'voice') stopMedia();
   }
   ui.state(e.state); redrawSwitches();
+  // Voice, Live & Standby langsung mendengarkan begitu dibuka, seperti mengobrol: tidak perlu mengetuk mikrofon dulu.
+  if (cfg.auto && !cfg.muted && e.state === 'idle' && !isBusy()) e.listen();
 }
 export function leave() {
   if (modes.current === 'chat') return;
@@ -369,7 +371,7 @@ function buildVoiceBar() {
 const POS_KEY = 'neva.standby.v1';
 function buildIsland() {
   let pos = { edge: 'right', frac: 0.3 }; try { Object.assign(pos, JSON.parse(localStorage.getItem(POS_KEY) || '{}')); } catch {}
-  let open = false, sharing = false, curState = 'idle';
+  let open = false, tucked = false, sharing = false, curState = 'idle';
   const cv = h('canvas', { class: 'sbi-wave' });
   const nameEl = h('b', { class: 'sbi-name' }, 'NeVa'), capEl = h('div', { class: 'sbi-cap' }, 'Standby'), tagEl = h('div', { class: 'sbi-tag' });
   const apBox = h('div', { class: 'sbi-ap' });
@@ -380,7 +382,11 @@ function buildIsland() {
     h('div', { class: 'sbi-card' }, h('div', { class: 'sbi-top' }, markSvg('sbi-mark'), nameEl, h('span', { class: 'sp' }),
       h('button', { class: 'sbi-x', title: 'Buka chat penuh', onclick: (e) => { e.stopPropagation(); leave(); } }, icon('chat')), h('button', { class: 'sbi-x', title: 'Tutup Standby', onclick: (e) => { e.stopPropagation(); leave(); } }, icon('x'))),
       cv, capEl, tagEl, apBox,
-      h('div', { class: 'sbi-act' }, h('button', { class: 'btn', onclick: (e) => { e.stopPropagation(); micAction(); } }, icon('mic'), 'Bicara'), h('button', { class: 'btn', onclick: async (e) => { e.stopPropagation(); await toggleShare(); } }, icon('screen'), 'Layar')))));
+      h('div', { class: 'sbi-act' }, h('button', { class: 'btn', onclick: (e) => { e.stopPropagation(); micAction(); } }, icon('mic'), 'Bicara'), h('button', { class: 'btn', title: 'Bisukan / bunyikan mikrofon', onclick: (e) => {
+        e.stopPropagation(); cfg.muted = !cfg.muted; save(); eng.applyCfg();
+        e.currentTarget.replaceChildren(icon(cfg.muted ? 'micoff' : 'mic'), cfg.muted ? 'Bunyikan' : 'Bisu');
+        if (cfg.muted) eng.cancel(); else if (cfg.auto && !isBusy()) eng.listen();
+      } }, icon(cfg.muted ? 'micoff' : 'mic'), cfg.muted ? 'Bunyikan' : 'Bisu'), h('button', { class: 'btn', onclick: async (e) => { e.stopPropagation(); await toggleShare(); } }, icon('screen'), 'Layar')))));
   document.body.append(isl);
   const stopWave = wave(cv, () => eng?.state || 'idle');
 
@@ -423,13 +429,13 @@ function buildIsland() {
     if (!p) return;
     if (p.moved) { const vw = innerWidth, vh = innerHeight, dl = e.clientX, dr = vw - e.clientX, dt = e.clientY, db = vh - e.clientY, m = Math.min(dl, dr, dt, db); pos.edge = m === dt ? 'top' : m === db ? 'bottom' : m === dl ? 'left' : 'right'; pos.frac = pos.edge === 'top' || pos.edge === 'bottom' ? e.clientX / vw : e.clientY / vh; savePos(); place(); return; }
     if (p.held) return;
-    open = !open; autoOpened = false; clearTimeout(closeT); place();
+    open = !open; tucked = !open; autoOpened = false; clearTimeout(closeT); place();
   });
   const onResize = () => place(); addEventListener('resize', onResize);
-  const key = (e) => { if (e.key === 'Escape' && open) { open = false; place(); } };
+  const key = (e) => { if (e.key === 'Escape' && open) { open = false; tucked = true; place(); } };
   document.addEventListener('keydown', key);
   let noteT = 0;
-  function state(s) { curState = s; draw(); if (s === 'listen' && !open) { open = true; autoOpened = true; place(); } clearTimeout(closeT); if (NATIVE && s === 'idle' && autoOpened && open) closeT = setTimeout(() => { if (curState === 'idle' && autoOpened && !apBox.children.length) { open = false; autoOpened = false; place(); } }, 6000); if (Date.now() > noteT) capEl.textContent = s === 'idle' ? (sharing ? 'Layar dibagikan · bicara saja' : 'Standby') : s === 'listen' ? 'Mendengarkan…' : s === 'think' ? 'Berpikir…' : 'Berbicara…'; }
+  function state(s) { curState = s; draw(); if (s === 'listen' && !open && !tucked) { open = true; autoOpened = true; place(); } clearTimeout(closeT); if (NATIVE && s === 'idle' && autoOpened && open) closeT = setTimeout(() => { if (curState === 'idle' && autoOpened && !apBox.children.length) { open = false; autoOpened = false; place(); } }, 6000); if (Date.now() > noteT) capEl.textContent = s === 'idle' ? (sharing ? 'Layar dibagikan · bicara saja' : 'Standby') : s === 'listen' ? 'Mendengarkan…' : s === 'think' ? 'Berpikir…' : 'Berbicara…'; }
   function caption(t, kind) { if (!t) return; if (kind === 'user') capEl.textContent = t; else if (kind === 'ai') capEl.textContent = t; else capEl.textContent = t; }
   function note(m, err) { noteT = Date.now() + 5000; capEl.textContent = m; capEl.classList.toggle('err', !!err); setTimeout(() => capEl.classList.remove('err'), 5100); }
   function approval(ev) { apBox.replaceChildren(...(ev ? [approvalCard(ev)] : [])); if (ev && !open) { open = true; autoOpened = true; place(); } }

@@ -17,6 +17,7 @@ export function createVoice(o) {
   let stream = null, ac = null, micOK = true, micNote = '';
   const Ear = { open: false, proc: null, src: null, sink: null, vad: null, sr: 48000, ring: [], ringMs: 0, rec: null, intent: 'off' };
   let dictCb = null, token = 0, turn = null, listenId = 0, awakeUntil = 0, wakeBusy = false, transcribing = false, pttHeld = false, audio = null;
+  let skipRun = false, utter = null, warnedVoice = false;
   const cache = new Map();
   const cfg = () => o.cfg();
   const awake = () => Math.max(0, awakeUntil - Date.now());
@@ -119,7 +120,7 @@ export function createVoice(o) {
     if (E.state !== 'listen') return;
     const cb = dictCb; dictCb = null;
     if (!res) {
-      if (why === 'nospeech') { setState('idle'); afterIdle(true); o.onNote?.('Tidak ada suara terdengar.'); }
+      if (why === 'nospeech') { setState('idle'); afterIdle(true); if (!handsFree()) o.onNote?.('Tidak ada suara terdengar.'); }
       else if (why === 'short' || why === 'manual') { setState('idle'); afterIdle(true); o.onNote?.('Rekaman terlalu singkat. Coba lagi.'); }
       else setState('idle');
       return;
@@ -132,7 +133,7 @@ export function createVoice(o) {
     if (txt) { metric('stt', r.ms || 0); if (cb) { setState('idle'); o.onCaption?.('', 'user'); cb(txt); return; } submit(txt); return; }
     o.onCaption?.('', 'user'); setState('idle');
     if (err) o.onNote?.(err.code === 'NO_STT' ? 'Pengenalan suara belum disiapkan. Buka Pengaturan → Suara.' : `Pengenalan suara gagal: ${err.message}`, true);
-    else { o.onNote?.('Suara terekam tapi tidak ada ucapan yang dikenali. Coba lebih dekat ke mikrofon.'); afterIdle(true); }
+    else { if (!handsFree()) o.onNote?.('Suara terekam tapi tidak ada ucapan yang dikenali. Coba lebih dekat ke mikrofon.'); afterIdle(true); }
   }
   async function onWakeSeg(res) {
     if (!res || E.state !== 'idle' || !cfg().wake || wakeBusy) return;
@@ -161,17 +162,23 @@ export function createVoice(o) {
 
   async function submit(text) {
     setState('think'); o.onCaption?.(text, 'user');
-    const t = { ss: new Map(), q: [], playing: false, done: false, dead: false, t0: performance.now(), tTok: 0, tAud: 0, said: 0, my: ++token };
-    turn = t; syncIntent();
+    turn = newTurn(); syncIntent();
     const images = o.mode() === 'live' ? [await o.frame?.()].filter(Boolean) : [];
     const ok = await o.ask(text, { images, mode: o.mode() });
     if (!ok) { turn = null; setState('idle'); o.onNote?.('NeVa masih menjawab. Tunggu sebentar atau hentikan dulu.'); }
   }
-  E.say = (text) => { const t = { ss: new Map(), q: [], playing: false, done: true, dead: false, t0: performance.now(), tTok: 0, tAud: 0, said: 0, my: ++token }; turn = t; const s = new SentenceStream(); for (const x of s.finish(text)) { t.q.push(x); t.said++; } pump(t); };
+  const newTurn = () => ({ ss: new Map(), q: [], playing: false, done: false, dead: false, t0: performance.now(), tTok: 0, tAud: 0, said: 0, my: ++token });
+  E.say = (text) => { const t = newTurn(); t.done = true; turn = t; const s = new SentenceStream(); for (const x of s.finish(text)) { t.q.push(x); t.said++; } pump(t); };
 
   // peristiwa dari chat (aliran jawaban)
   E.onChat = (ev) => {
-    const t = turn; if (!t || t.dead || !E.active) return;
+    if (ev.type === 'done' && skipRun) { skipRun = false; return; }          // akhir jawaban yang tadi dihentikan
+    if (!E.active || o.mode() === 'chat') return;                            // mode Chat tetap tanpa suara
+    // Di Voice/Live/Standby SEMUA jawaban dibacakan, juga yang tidak dimulai lewat mikrofon (kirim ulang, lanjutan, masuk mode saat menjawab).
+    if ((!turn || turn.dead) && !skipRun && ev.type === 'text' && (E.state === 'idle' || E.state === 'think')) {
+      turn = newTurn(); setState('think');
+    }
+    const t = turn; if (!t || t.dead) return;
     if (ev.type === 'text') {
       if (!t.tTok && ev.full.trim()) { t.tTok = performance.now(); metric('llm', t.tTok - t.t0); }
       let ss = t.ss.get(ev.id); if (!ss) { ss = new SentenceStream(); t.ss.set(ev.id, ss); }
@@ -203,11 +210,13 @@ export function createVoice(o) {
     else if (t.wait && !t.q.length && !t.dead && t.my === token) { t.wait = false; listen({ noSpeechMs: 12000 }); } // menunggu jawaban izin
   }
   function finishTurn(t) { if (turn !== t) return; turn = null; setState('idle'); afterIdle(false); }
+  // Obrolan lepas tangan (Voice/Live/Standby): selama "Percakapan terus" aktif, mikrofon kembali mendengar walau kamu sempat diam.
+  const handsFree = () => cfg().auto && !cfg().muted && ['voice', 'live', 'standby'].includes(o.mode());
   function afterIdle(timeout) {
     if (!E.active) return;
     const aw = awake() > 0;
     if (aw && !timeout) awakeUntil = Date.now() + cfg().wakeWindow * 1000;
-    if (aw || (cfg().auto && !timeout)) setTimeout(() => { if (E.active && E.state === 'idle' && !cfg().muted && !o.isBusy()) listen({ noSpeechMs: Math.min(9000, Math.max(3000, awake() || 9000)) }); }, 350);
+    if (aw || (cfg().auto && !timeout) || handsFree()) setTimeout(() => { if (E.active && E.state === 'idle' && !cfg().muted && !o.isBusy()) listen({ noSpeechMs: Math.min(9000, Math.max(3000, awake() || 9000)) }); }, 350);
     else o.onTag?.();
   }
 
@@ -218,18 +227,44 @@ export function createVoice(o) {
     if (ttsKind() !== 'browser') {
       try {
         warm(s); const url = await cache.get(s); cache.delete(s); if (!alive()) { URL.revokeObjectURL(url); return; }
-        await new Promise((res) => { const a = new Audio(url); audio = a; a.playbackRate = cfg().rate || 1; const end = () => { URL.revokeObjectURL(url); if (audio === a) audio = null; res(); }; a.onended = end; a.onerror = end; a.play().catch(end); });
+        await new Promise((res, rej) => {
+          const a = new Audio(url); audio = a; a.playbackRate = cfg().rate || 1;
+          const end = (err) => { URL.revokeObjectURL(url); if (audio === a) audio = null; a.onended = a.onerror = a.onpause = null; if (err && alive()) rej(err); else res(); };
+          a.onended = a.onpause = () => end(); a.onerror = () => end(new Error('audio tidak bisa diputar'));
+          a.play().catch((e) => end(e));
+        });
         return;
-      } catch (e) { cache.delete(s); o.onNote?.(`Suara server gagal (${e.message}); memakai suara browser.`, true); }
+      } catch (e) { cache.delete(s); o.onNote?.(`Suara server gagal (${e.message}); memakai suara Windows/browser.`, true); }
     }
+    await speakBrowser(s, alive);
+  }
+  // Daftar suara dimuat belakangan oleh Chromium/WebView2: tunggu sebentar bila masih kosong.
+  async function voices() {
+    let v = speechSynthesis.getVoices();
+    for (let i = 0; !v.length && i < 20; i++) { await sleep(100); v = speechSynthesis.getVoices(); }
+    return v;
+  }
+  async function speakBrowser(s, alive) {
+    if (!('speechSynthesis' in window)) { o.onNote?.('Jendela ini tidak mendukung suara. Pilih mesin suara F5-TTS atau Piper di Pengaturan → Suara.', true); return; }
+    const v = await voices(); if (!alive()) return;
+    const id = v.filter((x) => /^(id|in)([-_]|$)/i.test(x.lang));
+    const pick = (cfg().voiceName && v.find((x) => x.name === cfg().voiceName)) || id.find((x) => /google|online|natural/i.test(x.name)) || id[0] || v.find((x) => x.default) || v[0];
+    if (!id.length && !warnedVoice) { warnedVoice = true; o.onNote?.(v.length ? 'Suara Indonesia belum terpasang di Windows; memakai suara bawaan.' : 'Tidak ada suara di Windows. Tambahkan lewat Pengaturan Windows → Ucapan.', true); }
     await new Promise((res) => {
-      if (!('speechSynthesis' in window) || !alive()) { res(); return; }
-      const u = new SpeechSynthesisUtterance(s); u.lang = 'id-ID'; u.rate = cfg().rate || 1;
-      const v = speechSynthesis.getVoices(); const pick = (cfg().voiceName && v.find((x) => x.name === cfg().voiceName)) || v.find((x) => /^id/i.test(x.lang) && /google|online|natural/i.test(x.name)) || v.find((x) => /^id/i.test(x.lang)); if (pick) u.voice = pick;
-      u.onend = u.onerror = () => res(); speechSynthesis.speak(u);
+      const u = new SpeechSynthesisUtterance(s); utter = u;                 // simpan rujukan: Chromium bisa membuang utterance sebelum selesai
+      if (pick) { u.voice = pick; u.lang = pick.lang; } else u.lang = 'id-ID';
+      u.rate = cfg().rate || 1;
+      let started = false, t1 = 0, t2 = 0;
+      const end = () => { clearTimeout(t1); clearTimeout(t2); if (utter === u) utter = null; res(); };
+      u.onstart = () => { started = true; };
+      u.onend = end;
+      u.onerror = (e) => { if (alive() && !['canceled', 'interrupted'].includes(e?.error)) o.onNote?.(`Suara gagal diputar (${e?.error || 'tidak diketahui'}).`, true); end(); };
+      t1 = setTimeout(() => { if (!started && alive()) { o.onNote?.('Suara tidak keluar. Periksa suara Windows atau pilih F5-TTS/Piper di Pengaturan → Suara.', true); speechSynthesis.cancel(); end(); } }, 5000);
+      t2 = setTimeout(end, 8000 + (s.length * 150) / Math.min(1, u.rate));   // jaga-jaga bila onend tidak pernah datang
+      speechSynthesis.resume(); speechSynthesis.speak(u);
     });
   }
-  function stopSpeak() { token++; if (turn) { turn.dead = true; turn.q.length = 0; } try { speechSynthesis.cancel(); } catch {} try { audio?.pause(); audio = null; } catch {} }
+  function stopSpeak() { token++; if (o.isBusy()) skipRun = true; if (turn) { turn.dead = true; turn.q.length = 0; } try { speechSynthesis.cancel(); } catch {} try { audio?.pause(); audio = null; } catch {} }
   function barge() { metric('barge', (E.metrics.barge || 0) + 1); listenId++; stopSpeak(); turn = null; if (o.isBusy()) o.stopAnswer(); setState('listen'); o.onCaption?.('', 'user'); }
   E.stopSpeak = stopSpeak;
   E.cancel = () => { dictCb = null; listenId++; if (Ear.rec) { Ear.rec.done = null; Ear.rec = null; } stopSpeak(); turn = null; if (o.isBusy()) o.stopAnswer(); setState('idle'); };
