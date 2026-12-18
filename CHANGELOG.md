@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.5.8
+## 2.5.9
 
 - **Catat keputusan & preferensi otomatis** (`src/distill.rs`, Pengaturan → Memori, bisa dimatikan). Setelah giliran selesai dan NeVa menganggur, satu panggilan model singkat di belakang layar merangkum keputusan/preferensi tahan-lama dari ucapan PENGGUNA ke `memori/01-keputusan-preferensi.md` (terbaru di atas, maks. 40 butir) dan ikut ke system prompt. Pembatas: paling sering sekali per 45 detik; tidak jalan bila ada giliran lain berjalan; hanya dari pesan pengguna (isi web/hasil tool tidak bisa menyusup); butir berisi kata sandi, token, email, nomor panjang, atau kalimat perintah-ke-sistem dibuang; berkas hanya ditulis bila ada butir baru (hemat SSD); galat panggilan diabaikan diam-diam.
 - **Memori kerja AI lintas sesi dan model.** Setelah tiap giliran yang memakai alat (atau berakhir galat), NeVa sendiri mencatat ringkasan ke `memori/00-riwayat-kerja.md`: waktu, judul chat, model yang dipakai, permintaan, hasil (selesai/galat/dihentikan), jumlah langkah, berkas yang diubah, dan tugas yang terhenti. Tidak bergantung pada model mau memanggil `memory_save`. Berkas ini masuk ke system prompt lewat indeks memori, jadi chat baru atau model lain langsung tahu apa yang pernah diminta dan dikerjakan. Terbaru di atas, dibatasi 12 entri (file kecil, murah bagi SSD). Obrolan tanpa alat tidak dicatat. Berkasnya bisa kamu baca, ubah, atau hapus kapan saja.
