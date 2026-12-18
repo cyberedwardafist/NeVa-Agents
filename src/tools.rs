@@ -123,9 +123,15 @@ pub fn definitions() -> Vec<ToolDef> {
             schema: json!({ "type": "object", "properties": { "path": { "type": "string" }, "content": { "type": "string" } }, "required": ["path", "content"] }),
         },
         ToolDef {
+            name: "get_weather",
+            risk: "net",
+            description: "Cuaca terkini dan prakiraan 5 hari untuk sebuah tempat (Open-Meteo, tanpa kunci API). Hasilnya berisi blok ```weather: tampilkan blok itu apa adanya di jawaban agar muncul sebagai kartu cuaca.".into(),
+            schema: json!({ "type": "object", "properties": { "place": { "type": "string", "description": "nama kota/tempat" } }, "required": ["place"] }),
+        },
+        ToolDef {
             name: "create_office",
             risk: "write",
-            description: "Buat berkas Word, Excel, atau PowerPoint sesuai akhiran path. .docx: isi content (# judul, ## subjudul, - butir, **tebal**, *miring*, tabel | a | b |). .xlsx: isi sheets (baris pertama menjadi judul kolom; teks berawalan = menjadi rumus). .pptx: isi slides, color opsional (hex 6 digit). Setelah itu tampilkan dengan present_files.".into(),
+            description: "Buat berkas Word, Excel, PowerPoint, atau PDF sesuai akhiran path. .docx dan .pdf: isi content (# judul, ## subjudul, - butir, **tebal**, *miring*, tabel | a | b |; PDF memakai Edge/Chrome bila ada, sehingga tabel dan huruf non-Latin tampil). .xlsx: isi sheets (baris pertama menjadi judul kolom; teks berawalan = menjadi rumus). .pptx: isi slides, color opsional (hex 6 digit). Setelah itu tampilkan dengan present_files.".into(),
             schema: json!({ "type": "object", "properties": { "path": { "type": "string" }, "content": { "type": "string" }, "sheets": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" }, "rows": { "type": "array", "items": { "type": "array" } } } } }, "color": { "type": "string" }, "slides": { "type": "array", "items": { "type": "object", "properties": { "title": { "type": "string" }, "bullets": { "type": "array", "items": { "type": "string" } } } } } }, "required": ["path"] }),
         },
         ToolDef {
@@ -181,6 +187,8 @@ pub fn specs(defs: &[ToolDef]) -> Value {
 pub fn describe(name: &str, a: &Value) -> Option<String> {
     match name {
         "write_file" => Some(format!("Tulis {} ({} karakter)", a["path"].as_str().unwrap_or(""), a["content"].as_str().map(|c| c.chars().count()).unwrap_or(0))),
+        "sdcpp_generate" => Some(format!("Buat {} dengan model lokal", if a["kind"].as_str() == Some("video") { "video" } else { "gambar" })),
+        "get_weather" => Some(format!("Cuaca {}", a["place"].as_str().unwrap_or(""))),
         "create_office" => Some(format!("Buat {}", a["path"].as_str().unwrap_or(""))),
         "edit_file" => Some(format!("Ubah {}", a["path"].as_str().unwrap_or(""))),
         "run_command" => a["command"].as_str().map(String::from),
@@ -226,6 +234,7 @@ pub async fn run(name: &str, a: &Value, ctx: &mut ToolCtx) -> Result<ToolOut, St
         "write_file" => write_file(a, ctx).await,
         "edit_file" => edit_file(a, ctx).await,
         "create_office" => create_office(a, ctx).await,
+        "get_weather" => get_weather(a).await,
         "list_dir" => list_dir(a, ctx).await,
         "search_files" => search_files(a, ctx).await,
         "run_command" => run_command(a, ctx).await,
@@ -285,6 +294,14 @@ async fn write_file(a: &Value, ctx: &ToolCtx) -> Result<ToolOut, String> {
 
 async fn create_office(a: &Value, ctx: &ToolCtx) -> Result<ToolOut, String> {
     let f = resolve_in(&ctx.cwd, a["path"].as_str().unwrap_or(""));
+    if f.extension().map(|e| e.eq_ignore_ascii_case("pdf")).unwrap_or(false) {
+        if let Some(p) = f.parent() {
+            tokio::fs::create_dir_all(p).await.map_err(|e| e.to_string())?;
+        }
+        if crate::office::pdf_via_browser(&f, a["content"].as_str().unwrap_or("")).await.is_ok() {
+            return ok(format!("Membuat {} (PDF penuh: tabel dan huruf apa pun didukung)", f.display()));
+        }
+    }
     let data = crate::office::build(&f.to_string_lossy(), a)?;
     if let Some(p) = f.parent() {
         tokio::fs::create_dir_all(p).await.map_err(|e| e.to_string())?;
@@ -833,4 +850,24 @@ mod ps_tests {
         assert_eq!(ps_chain("echo \"a && b\""), "echo \"a && b\"");
         assert_eq!(ps_chain("dir"), "dir");
     }
+}
+
+async fn get_weather(a: &Value) -> Result<ToolOut, String> {
+    let place = a["place"].as_str().unwrap_or("").trim().to_string();
+    if place.is_empty() {
+        return Err("place kosong.".into());
+    }
+    let c = reqwest::Client::builder().user_agent(UA).timeout(Duration::from_secs(20)).build().map_err(|e| e.to_string())?;
+    let g: Value = c.get("https://geocoding-api.open-meteo.com/v1/search").query(&[("name", place.as_str()), ("count", "1"), ("language", "id")]).send().await.map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())?;
+    let r = &g["results"][0];
+    if r.is_null() {
+        return Err(format!("Tempat \"{place}\" tidak ditemukan."));
+    }
+    let (lat, lon) = (r["latitude"].as_f64().unwrap_or(0.0), r["longitude"].as_f64().unwrap_or(0.0));
+    let url = format!("https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=5");
+    let w: Value = c.get(url).send().await.map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())?;
+    let d = &w["daily"];
+    let days: Vec<Value> = (0..5).map(|i| json!({ "date": d["time"][i], "max": d["temperature_2m_max"][i], "min": d["temperature_2m_min"][i], "rain": d["precipitation_probability_max"][i], "code": d["weather_code"][i] })).collect();
+    let card = json!({ "place": r["name"], "country": r["country"], "now": { "temp": w["current"]["temperature_2m"], "feels": w["current"]["apparent_temperature"], "humidity": w["current"]["relative_humidity_2m"], "wind": w["current"]["wind_speed_10m"], "code": w["current"]["weather_code"] }, "days": days });
+    ok(format!("Tampilkan blok berikut apa adanya di jawaban:\n```weather\n{card}\n```"))
 }

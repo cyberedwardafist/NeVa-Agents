@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.5.7
+
+- Gambar & video: model yang ditambahkan lewat Model → Tambah model kini bisa dipilih di pemilih model chat (id `sd_…` dikenali di `runs.rs`; mesin chat tidak disiapkan dan VRAM-nya dilepas dulu).
+- Animasi pembuatan di chat mengenali `sdcpp_generate` (gambar dan video).
+- Resep Wan 2.2: `--high-noise-steps` dibuang (otomatis dibagi di `--moe-boundary`); seed bawaan kini acak (`-s -1`) alih-alih selalu 42.
+- Perbaikan tampilan: kelas formulir model gambar diganti `.mf-form` supaya tidak menimpa chip bendera di kartu model.
+
 ## 2.5.6
 
 - Voice, Live, dan Standby: semua balasan dibacakan; Chat tetap tanpa suara.

@@ -99,7 +99,7 @@ pub fn which_on_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&paths).map(|p| p.join(name)).find(|f| f.is_file())
 }
 
-fn vulkan_available() -> bool {
+pub(crate) fn vulkan_available() -> bool {
     if !cfg!(windows) {
         return false;
     }
@@ -160,7 +160,7 @@ pub fn explain_failure(log: &[String]) -> Option<String> {
 }
 
 /// Pecah argumen ala shell sederhana, menghormati tanda kutip ganda.
-fn split_args(s: &str) -> Vec<String> {
+pub(crate) fn split_args(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut quoted = false;

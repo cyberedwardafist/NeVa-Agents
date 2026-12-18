@@ -164,7 +164,7 @@ pub fn build_system_prompt(cwd: &str, home: &str, vault: &str, user_prompt: &str
     let bulan = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"][now.month0() as usize];
     let user_home = dirs::home_dir().map(|h| s(&h)).unwrap_or_default();
     let mut parts: Vec<String> = vec![
-        "Kamu adalah NeVa, asisten agen yang berjalan langsung di komputer pengguna dan memakai model AI lokal. Kamu tidak punya kepribadian atau karakter khusus: jawab lugas, jelas, dan sopan tanpa basa-basi, tanpa roleplay, tanpa menyebut dirimu \"manusia\".\nGunakan bahasa yang dipakai pengguna (bawaan: Bahasa Indonesia). Format jawaban Markdown; kode selalu dalam blok kode berbahasa.".to_string(),
+        "Kamu adalah NeVa, asisten agen yang berjalan langsung di komputer pengguna dan memakai model AI lokal. Kamu tidak punya kepribadian atau karakter khusus: jawab lugas, jelas, dan sopan tanpa basa-basi, tanpa roleplay, tanpa menyebut dirimu \"manusia\".\nGunakan bahasa yang dipakai pengguna (bawaan: Bahasa Indonesia). Format jawaban Markdown; kode selalu dalam blok kode berbahasa.\nTampilan chat bisa merender: rumus LaTeX ($...$ atau $$...$$); blok ```mermaid (diagram); ```chart berisi JSON {\"type\":\"bar|line\",\"labels\":[],\"values\":[]}; ```quiz berisi JSON [{\"q\":\"\",\"options\":[],\"answer\":0,\"why\":\"\"}]; ```map berisi JSON [{\"name\":\"\",\"lat\":0,\"lng\":0}]; ```flashcards berisi JSON [{\"front\":\"\",\"back\":\"\"}]; ```choices berisi JSON [\"pilihan A\",\"pilihan B\"] untuk bertanya balik dengan tombol; ```timeline berisi JSON [{\"time\":\"\",\"text\":\"\"}]; tabel Markdown (bisa diurutkan). Untuk PDF pakai create_office dengan path .pdf. ```widget berisi satu dokumen HTML lengkap (CSS/JS inline, tanpa jaringan) untuk kalkulator/simulasi interaktif; ```weather didapat dari alat get_weather, salin apa adanya. Pakai bila membantu.".to_string(),
         format!(
             "## Lingkungan\n- Sistem: {os_name} ({}), shell bawaan: {shell}\n- Tanggal sekarang: {hari}, {} {bulan} {}, {:02}.{:02}.{:02}\n- Folder kerja saat ini: {cwd}\n- Folder rumah pengguna: {user_home}\n- Penyimpanan NeVa: {home}\n- Vault Obsidian: {vault}",
             std::env::consts::ARCH, now.day(), now.year(), now.hour(), now.minute(), now.second()
@@ -380,6 +380,23 @@ fn project_section(cwd: &str, tasks: &Value) -> String {
 }
 
 /// Satu giliran jawaban (dengan sebanyak mungkin langkah tool). Hasil: "done" | "length" | "aborted" | "max_steps".
+/// Tebak dari nama model apakah ia pembuat gambar/video, bukan model ngobrol.
+fn media_kind(model: &Value) -> Option<&'static str> {
+    match model["kind"].as_str() {
+        Some("video") => return Some("video"),
+        Some("image") => return Some("image"),
+        _ => {}
+    }
+    let n = format!("{} {}", model["name"].as_str().unwrap_or(""), model["id"].as_str().unwrap_or("")).to_lowercase();
+    if ["text-to-video", "t2v", "i2v", "ltx-video", "ltxv", "hunyuanvideo", "animatediff", "wan2", "cogvideo"].iter().any(|k| n.contains(k)) {
+        Some("video")
+    } else if ["qwen-image", "qwen_image", "stable-diffusion", "sdxl", "sd_xl", "sd3", "flux", "z-image", "text-to-image"].iter().any(|k| n.contains(k)) && !n.contains("image-edit-vl") {
+        Some("image")
+    } else {
+        None
+    }
+}
+
 pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'static str, String> {
     let cwd = match &cx.sandbox {
         Some(sb) => s(&sb.staging),
@@ -388,6 +405,7 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
     let loc = cx.app.store.locations();
     let mut defs = tools::definitions();
     defs.extend(crate::connectors::tools(&cx.app.store.load_settings())); // konektor bawaan (bagian 1)
+    defs.extend(crate::sdcpp::tools(&cx.app.store)); // model gambar/video pilihan pengguna (stable-diffusion.cpp)
     {
         // Ruang kerja terisolasi: tool box_* ditambah; shell Windows dimatikan bila "eksklusif" (bawaan).
         let stg = cx.app.store.load_settings();
@@ -416,6 +434,39 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
     let specs_lite = lite_specs(&env.defs);
     let mut seen: HashMap<String, u32> = HashMap::new();
     let run = cx.run.clone();
+
+    // Model pembuat gambar/video tidak bisa mengobrol: pesan diteruskan langsung ke pembuatnya
+    // (mesin bawaan NeVa, Ollama, atau API sesuai model yang dipilih), hasil tetap di chat.
+    if let Some(kind) = media_kind(cx.model) {
+        let prompt = chat["messages"].as_array().and_then(|a| a.iter().rev().find(|m| m["role"] == "user")).and_then(|m| m["content"].as_str()).unwrap_or("").to_string();
+        let tool = if env.defs.iter().any(|d| d.name == "sdcpp_generate") { "sdcpp_generate" } else { "comfyui_generate" };
+        let ready = env.defs.iter().any(|d| d.name == tool);
+        // Model gambar/video yang didaftarkan lewat formulir Tambah model membawa id-nya sendiri ("sd_…"):
+        // pakai persis model itu, jangan model pertama yang jenisnya cocok.
+        let own = cx.model["id"].as_str().filter(|i| i.starts_with("sd_")).map(String::from);
+        let text = if !ready { "Pasang mesin gambar & video lalu tambahkan modelnya di Model → Tambah model (atau nyalakan konektor ComfyUI)." } else { "" };
+        let mut targs = json!({ "prompt": prompt, "kind": kind });
+        if let (Some(id), "sdcpp_generate") = (&own, tool) {
+            targs["model"] = json!(id);
+        }
+        let msg_id = uid("m_");
+        let calls = if ready { json!([{ "id": uid("t_"), "name": tool, "args": targs.to_string(), "status": "pending", "result": null }]) } else { json!([]) };
+        let mi = chat["messages"].as_array().map(|a| a.len()).unwrap_or(0);
+        let msg = json!({ "id": msg_id, "role": "assistant", "content": text, "thinking": "", "toolCalls": calls, "ts": now_ms(), "model": cx.model["id"] });
+        if let Some(a) = chat["messages"].as_array_mut() {
+            a.push(msg.clone());
+        }
+        run.push(json!({ "type": "assistant_start", "id": msg_id }));
+        if !text.is_empty() {
+            run.push(json!({ "type": "text", "id": msg_id, "delta": text }));
+        }
+        run.push(json!({ "type": "assistant_end", "id": msg_id, "stats": null }));
+        if ready {
+            exec_call(&mut cx, &env, chat, mi, 0, &mut seen).await;
+        }
+        let _ = save(cx.chats_dir, chat);
+        return Ok("done");
+    }
 
     for _step in 0..MAX_STEPS {
         if *cx.abort.borrow() {
@@ -802,6 +853,8 @@ async fn exec_call(cx: &mut AgentCtx<'_>, env: &Env, chat: &mut Value, mi: usize
         r
     } else if crate::wslbox::is_tool(&name) {
         crate::wslbox::run(loc.root.as_deref(), env.workspace_dir.as_deref(), &name, &args_obj, &mut tctx).await
+    } else if name == "sdcpp_generate" {
+        crate::sdcpp::generate(&cx.app.store, env.workspace_dir.as_deref(), &args_obj, &mut tctx.abort.clone(), &mut tctx.images).await
     } else if crate::connectors::is_connector(&name) {
         // ComfyUI pasangan NeVa dinyalakan sendiri saat dibutuhkan.
         let ready = if name == "comfyui_generate" { crate::comfy::global().ensure_running(&cx.app.store, &mut tctx.abort.clone()).await } else { Ok(()) };

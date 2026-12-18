@@ -1,0 +1,37 @@
+/* Redesain halaman Model: "Gambar & video" dan "Tambah & unduhan" */
+.gm{display:grid;gap:16px;max-width:980px}
+.gm-hero,.gm-card{background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:18px 20px}
+.gm-hero{background:linear-gradient(135deg,var(--accent-soft),var(--surface) 70%)}
+.gm h2,.gm h3,.gm h4{margin:0}.gm h3{font-size:15px}.gm h4{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin-bottom:6px}
+.gm-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.gm-head .grow{flex:1;min-width:200px}.gm-head p{margin:2px 0 0;color:var(--muted)}
+.gm-dot{width:12px;height:12px;border-radius:50%;background:var(--faint)}.gm-dot.ok{background:var(--ok);box-shadow:0 0 0 4px color-mix(in srgb,var(--ok) 25%,transparent)}
+.gm-dot.idle{background:var(--accent)}.gm-dot.run{background:var(--warn);animation:gmp 1.2s ease-in-out infinite}@keyframes gmp{50%{opacity:.35}}
+.gm-dir{display:block;margin-top:10px;font-size:12px;color:var(--faint);overflow-wrap:anywhere}
+.gm-caps{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
+.gm-badge{margin-left:auto;font-size:12px;font-weight:700;padding:3px 10px;border-radius:99px}
+.gm-badge.ok{background:color-mix(in srgb,var(--ok) 22%,transparent);color:var(--ok)}.gm-badge.no{background:var(--warn-soft);color:var(--warn)}
+.gm-req{list-style:none;margin:12px 0 8px;padding:0;display:grid;gap:6px}
+.gm-req li{display:grid;grid-template-columns:20px 1fr;gap:6px;overflow-wrap:anywhere}.gm-req .ok span{color:var(--ok)}.gm-req .no{color:var(--muted)}.gm-req .no span{color:var(--danger)}
+.gm-pack{display:grid;gap:2px;margin:8px 0}.gm-pack span{font-size:12px;color:var(--muted)}
+.gm-h{display:flex;align-items:center;gap:8px;font-size:17px;margin:4px 0 8px}
+.gm-group{margin-bottom:10px;padding:12px 16px}.gm-group .li{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--line)}
+.gm-group .li:first-of-type{border-top:0}.gm-group .li span{display:block;font-size:12px;color:var(--muted)}.gm-group .li b{overflow-wrap:anywhere}
+.gm-chips{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 4px}
+.gm-chips button,.gm-seg button{border:1px solid var(--line2);background:var(--surface2);color:var(--text);border-radius:99px;padding:6px 14px;cursor:pointer;font:inherit;font-size:13px}
+.gm-chips button.on,.gm-seg button.on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:700}
+.gm-seg{display:inline-flex;gap:6px;margin:8px 0 12px;padding:4px;border:1px solid var(--line);border-radius:99px;background:var(--surface2)}.gm-seg button{border:0;background:none}
+/* Tambah & unduhan */
+.mdl-steps{display:flex;gap:10px;list-style:none;padding:0;margin:0 0 16px;flex-wrap:wrap}
+.mdl-steps li{display:flex;align-items:center;gap:8px;padding:6px 14px 6px 6px;border:1px solid var(--line);border-radius:99px;background:var(--surface);color:var(--muted);font-size:13px}
+.mdl-steps b{display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--accent);color:var(--accent-ink);font-size:12px}
+.mdl-add{align-items:start}.mdl-add .mdl-jobs{position:sticky;top:12px}
+.mdl-add .mdl-tile{border-radius:18px;padding:20px}
+.mdl-add .types-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.mdl-add .type{border-radius:14px;transition:transform .12s,border-color .12s}.mdl-add .type:hover{transform:translateY(-2px)}
+.mdl-add .type.sel{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 28%,transparent)}
+@media(max-width:900px){.mdl-add .mdl-jobs{position:static}}
+/* Formulir model gambar & video */
+.mf-form{display:grid;gap:14px}.mf-slot{padding:12px 14px;border:1px solid var(--line);border-radius:14px;background:var(--surface2)}
+.mf-req{color:var(--warn);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em}.mf-opt{color:var(--faint);font-size:11px}
+.mf-slot .gm-seg{margin:6px 0 8px}
+.gm-card>.li{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--line)}.gm-card>.li span{display:block;font-size:12px;color:var(--muted)}

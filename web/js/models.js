@@ -5,6 +5,7 @@ import { S, on, emit } from './store.js';
 import { postGuarded, patchGuarded } from './safety.js';
 import { changeLocation } from './storage-ui.js';
 import { mountImageModels } from './imgmodels.js';
+import { mediaForm } from './mediaform.js';
 
 const STAGE = { bongkar: 'Membongkar dari memori', ekstrak: 'Menyimpan GGUF', daftar: 'Menghapus dari daftar', berkas: 'Menghapus berkas', selesai: 'Selesai', salin: 'Menyalin', unduh: 'Mengunduh', verifikasi: 'Memverifikasi', mesin: 'Memasang mesin', siapkan: 'Menyiapkan', muat: 'Memuat', siap: 'Siap' };
 const STATE_TXT = { queued: 'Mengantre…', downloading: 'Mengunduh', verifying: 'Memverifikasi berkas', preparing: 'Menyiapkan', loading: 'Memuat model ke memori', paused: 'Dijeda', error: 'Gagal', ready: 'Siap dipakai', canceled: 'Dibatalkan' };
@@ -34,14 +35,16 @@ const sign = (rt, cls = '') => h('span', { class: `sg ${rt.cls} ${cls}`.trim(), 
 /** Dialog untuk dipanggil dari tempat lain (chat, beranda). */
 export function openAddModel(opts = {}) {
   let m;
-  const f = addModelForm({ ...opts, isModal: true, done: (ok, kind) => { m.close(); if (ok) location.hash = kind === 'api' ? '#/model' : '#/model/tambah'; } });
+  const f = addModelForm({ ...opts, isModal: true, done: (ok, kind) => { m.close(); if (ok) opts.onAdded?.(); if (ok) location.hash = kind === 'api' ? '#/model' : kind === 'media' ? '#/model/gambar' : '#/model/tambah'; } });
   m = modal(f.el);
   f.focus();
   return m;
 }
 
 /** Form tambah model. done(started, kind) dipanggil saat selesai atau dibatalkan. */
-function addModelForm({ continuation = null, prefill = '', isModal = false, startVia = null, done = () => {} } = {}) {
+function addModelForm({ continuation = null, prefill = '', isModal = false, startVia = null, startKind = null, done = () => {} } = {}) {
+  // Jenis: chat (bawaan) atau gambar/video. Gambar & video memakai bagian formulir sendiri (mediaform.js).
+  let kind = startKind === 'image' || startKind === 'video' ? startKind : 'chat';
   let tab = 'link'; let info = null; let sel = null; let busy = false; let checking = false; let via = RT[startVia] ? startVia : 'llama.cpp';
   // Tipe API: alamat + kunci, ambil daftar model, pilih/ketik nama model.
   let provider = 'openai'; let apiList = null; let apiSel = new Set(); let apiErr = null; let apiLoading = false; let apiQ = '';
@@ -67,11 +70,16 @@ function addModelForm({ continuation = null, prefill = '', isModal = false, star
   const fileField = h('div', { class: 'field' }, h('label', {}, 'Berkas GGUF di komputer / hardisk'), h('div', { class: 'inline' }, filePath, browseBtn),
     h('span', { class: 'hl' }, 'Sudah mengunduh sendiri (mis. lewat FDM) atau menyalin dari hardisk? Pilih berkasnya di sini — tanpa unduh ulang. Boleh tempel path langsung.'));
   const typeEl = h('div', { class: 'types' });
-  const el = h('div', { class: 'addform' }, isModal ? h('h2', {}, 'Tambah model') : null, typeEl, tabsEl,
+  const kindEl = h('div', { class: 'field' }); const mediaHost = h('div');
+  const el = h('div', { class: 'addform' }, isModal ? h('h2', {}, 'Tambah model') : null, kindEl, typeEl, mediaHost, tabsEl,
     continuation ? h('div', { class: 'callout' }, 'Perintahmu tersimpan: ', h('b', {}, `“${continuation.text.slice(0, 90)}${continuation.text.length > 90 ? '…' : ''}”`), ' — akan dijalankan otomatis begitu model siap.') : null,
     linkField, fileField, out, apiBox, foot);
   const close = () => done(false);
   const cancel = () => (isModal ? h('button', { class: 'btn', onclick: close }, 'Batal') : null);
+  const media = mediaForm({ getVia: () => via, getKind: () => kind, done: async (ok) => { if (ok) await refresh(); done(ok, 'media'); }, cancel: () => cancel() });
+  mediaHost.append(media.el);
+  const MEDIA_NOTE = { 'llama.cpp': 'stable-diffusion.cpp · berkas .gguf / .safetensors', ollama: 'Gambar lewat Ollama (eksperimental)', api: 'Gambar lewat server API' };
+  const drawKind = () => kindEl.replaceChildren(h('label', { class: 'lbl' }, 'Jenis model'), h('div', { class: 'seg' }, [['chat', 'Chat'], ['image', 'Gambar'], ['video', 'Video']].map(([k, l]) => h('button', { type: 'button', class: kind === k ? 'on' : '', onclick: () => { if (kind !== k) { kind = k; draw(); } } }, l))));
   const setTab = (t) => { tab = t; info = null; sel = null; out.replaceChildren(); draw(); (t === 'link' ? url : filePath).focus(); };
 
   const check = async () => {
@@ -117,7 +125,7 @@ function addModelForm({ continuation = null, prefill = '', isModal = false, star
     h('label', { class: 'inline' }, makeActive, 'Jadikan model aktif setelah siap'),
   ];
   const TYPE_NOTE = { 'llama.cpp': 'Mesin bawaan NeVa · berkas .gguf', ollama: 'Dikelola Ollama · berkas .gguf', api: 'Server online / jaringan' };
-  const drawTypes = () => typeEl.replaceChildren(h('label', { class: 'lbl' }, 'Jalankan model dengan'), h('div', { class: 'types-row' }, RT_ORDER.map((k) => h('button', { class: `type ${via === k ? 'sel' : ''}`, type: 'button', onclick: () => { if (via !== k) { via = k; draw(); } } }, sign(RT[k], 'sm'), h('b', {}, RT[k].name), h('span', {}, TYPE_NOTE[k])))));
+  const drawTypes = () => typeEl.replaceChildren(h('label', { class: 'lbl' }, 'Jalankan model dengan'), h('div', { class: 'types-row' }, RT_ORDER.map((k) => h('button', { class: `type ${via === k ? 'sel' : ''}`, type: 'button', onclick: () => { if (via !== k) { via = k; draw(); } } }, sign(RT[k], 'sm'), h('b', {}, kind !== 'chat' && k === 'llama.cpp' ? 'Bawaan NeVa' : RT[k].name), h('span', {}, kind !== 'chat' ? MEDIA_NOTE[k] : TYPE_NOTE[k])))));
 
   // ----- tipe API -----
   // Model API umumnya punya konteks besar: pilihan & bawaan berbeda dari model lokal.
@@ -161,7 +169,10 @@ function addModelForm({ continuation = null, prefill = '', isModal = false, star
     } catch (e) { busy = false; draw(true); apiErr = e.message; drawApi(); }
   };
   const draw = (keep) => {
-    drawTypes();
+    drawKind(); drawTypes();
+    const isMedia = kind !== 'chat';
+    mediaHost.hidden = !isMedia; foot.hidden = isMedia;
+    if (isMedia) { tabsEl.hidden = linkField.hidden = fileField.hidden = out.hidden = apiBox.hidden = true; media.render(); return; }
     const isApi = via === 'api';
     tabsEl.hidden = isApi; linkField.hidden = isApi || tab !== 'link'; fileField.hidden = isApi || tab !== 'file'; out.hidden = isApi; apiBox.hidden = !isApi;
     if (isApi) {
@@ -481,7 +492,7 @@ async function extractModel(m) {
 // ===== Halaman 2: Tambah & unduhan =====
 function addView(box) {
   const addBox = h('div'); const jobsBox = h('div'); const jobsHead = h('div', { class: 'mdl-sub' });
-  box.replaceChildren(h('div', { class: 'mdl-cols' },
+  box.replaceChildren(h('ol', { class: 'mdl-steps' }, ['Pilih mesin', 'Isi sumber model', 'Pasang & pantau'].map((s, i) => h('li', {}, h('b', {}, i + 1), s))), h('div', { class: 'mdl-cols mdl-add' },
     h('section', { class: 'mdl-tile' }, h('h3', {}, icon('plus'), 'Tambah model'), h('p', { class: 'small muted' }, 'Pilih tipe model, isi sumbernya, lalu pasang. Unduhan langsung muncul di kolom sebelah.'), addBox),
     h('section', { class: 'mdl-tile mdl-jobs' }, jobsHead, jobsBox)));
   const mountForm = () => {

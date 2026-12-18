@@ -4,6 +4,7 @@
 #![recursion_limit = "256"]
 
 mod agent;
+mod sdcpp;
 mod box_api;
 mod repos;
 mod wslbox;

@@ -32,13 +32,13 @@ struct Def {
 }
 
 /// Naikkan bila katalog bertambah komponen baru: pengguna lama akan melihat layar ini lagi (bila ada yang belum terpasang).
-const REV: u64 = 1;
+const REV: u64 = 2; // 2: + mesin gambar & video (stable-diffusion.cpp)
 
 const GB: u64 = 1_000_000_000;
 const MB: u64 = 1_000_000;
 
 /// Urutan = urutan pemasangan: alat dasar dulu (ComfyUI, suara, dan lainnya memakainya).
-const DEFS: [Def; 9] = [
+const DEFS: [Def; 10] = [
     Def { id: "python", label: "Python", desc: "Python portabel untuk suara, graphify, dan skrip. Tidak menyentuh Python sistem.", group: "wajib", required: true, size: "± 60 MB", bytes: 60 * MB },
     Def { id: "node", label: "Node.js + npm", desc: "node, npm, dan npx. Dipakai server MCP, skill, dan perintah agen.", group: "wajib", required: true, size: "± 100 MB", bytes: 100 * MB },
     Def { id: "uv", label: "uv + uvx", desc: "Pelari paket Python cepat. Dipakai server MCP berbasis Python (mis. Blender).", group: "wajib", required: true, size: "± 60 MB", bytes: 60 * MB },
@@ -46,7 +46,8 @@ const DEFS: [Def; 9] = [
     Def { id: "llama", label: "Mesin llama.cpp", desc: "Menjalankan model berkas .gguf langsung.", group: "mesin", required: false, size: "± 0,5 GB", bytes: GB / 2 },
     Def { id: "ollama", label: "Ollama", desc: "Menjalankan model dari tautan Ollama.", group: "mesin", required: false, size: "± 4 GB", bytes: 4 * GB },
     Def { id: "suara", label: "Suara: F5-TTS + pendengaran", desc: "Bicara (F5-TTS) dan mendengar (distil-whisper), lengkap dengan PyTorch dan modelnya.", group: "suara", required: false, size: "± 8 GB", bytes: 8 * GB },
-    Def { id: "comfyui", label: "ComfyUI", desc: "Mesin pembuat gambar dan video.", group: "media", required: false, size: "± 8 GB", bytes: 8 * GB },
+    Def { id: "sdcpp", label: "Mesin gambar & video (stable-diffusion.cpp)", desc: "Menjalankan model gambar dan video berkas .gguf langsung, sama seperti llama.cpp untuk chat. Model apa pun yang kamu pilih sendiri.", group: "media", required: false, size: "± 50 MB", bytes: 50 * MB },
+    Def { id: "comfyui", label: "ComfyUI (lanjutan)", desc: "Mesin pembuat gambar dan video berbasis workflow.", group: "media", required: false, size: "± 8 GB", bytes: 8 * GB },
     Def { id: "box", label: "Ruang kerja terisolasi (WSL2)", desc: "Distro Linux khusus NeVa untuk repo dan alat berisiko. Butuh WSL2 dan virtualisasi aktif.", group: "ruang", required: false, size: "± 2 GB", bytes: 2 * GB },
 ];
 
@@ -139,6 +140,7 @@ pub(crate) fn have(app: &AppState, id: &str) -> Option<String> {
         "llama" => engine::find_binary(&app.store.load_settings(), &loc.app_root, e).map(|_| "Mesin llama.cpp".to_string()),
         "ollama" => ollama::find_ollama(e).filter(|f| f.managed).map(|_| "Ollama".to_string()),
         "suara" => f5::engine_installed(&app.store).then(|| "Suara".to_string()),
+        "sdcpp" => e.and_then(runtimes::sdcpp_installed).map(|v| format!("stable-diffusion.cpp {v}")),
         "comfyui" => comfy::installed(&app.store).then(|| "ComfyUI".to_string()),
         "box" => wslbox::ready(loc.root.as_deref()).then(|| "Ruang kerja".to_string()),
         _ => None,
@@ -307,6 +309,10 @@ async fn run_item(app: &AppState, id: &'static str, eng: &Path, rx: &mut watch::
         "llama" => engine_job(app, "llama", id, rx).await,
         "ollama" => engine_job(app, "ollama", id, rx).await,
         "suara" => suara_job(app, id, rx).await,
+        "sdcpp" => {
+            let v = runtimes::ensure_sdcpp(eng, &log).await?;
+            Ok(format!("stable-diffusion.cpp {v} terpasang"))
+        }
         "comfyui" => comfy_job(app, id, rx).await,
         "box" => box_job(app, id, rx).await,
         _ => Err("Komponen tidak dikenal.".into()),
@@ -393,7 +399,7 @@ fn items_json(st: &AppState, helper: bool) -> Vec<Value> {
 /// Komponen yang dibutuhkan laptop ini bila dipakai sebagai laptop 2: alat dasar (wajib) + suara, ComfyUI,
 /// dan ruang kerja WSL (bila sistemnya mendukung). llama.cpp dan Ollama tidak termasuk.
 pub(crate) fn wanted_for_helper() -> Vec<&'static str> {
-    DEFS.iter().filter(|d| available(d) && (d.required || ["suara", "comfyui", "box"].contains(&d.id))).map(|d| d.id).collect()
+    DEFS.iter().filter(|d| available(d) && (d.required || ["suara", "sdcpp", "comfyui", "box"].contains(&d.id))).map(|d| d.id).collect()
 }
 
 /// Bentuk yang sama dengan `/api/provision`, ditambah `needs` (nama di rute `/lan/prov/status`).
@@ -476,7 +482,7 @@ mod tests {
             assert!(w.contains(&need), "{need} wajib ikut");
         }
         assert!(!w.contains(&"llama") && !w.contains(&"ollama"), "model AI tidak lewat LAN");
-        assert!(w.contains(&"suara") && w.contains(&"comfyui"));
+        assert!(w.contains(&"suara") && w.contains(&"comfyui") && w.contains(&"sdcpp"));
         // setiap id harus ada di katalog
         assert!(w.iter().all(|id| DEFS.iter().any(|d| d.id == *id)));
     }

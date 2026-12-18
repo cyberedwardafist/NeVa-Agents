@@ -149,13 +149,22 @@ pub struct StartArgs {
 }
 
 pub fn pick_model(app: &AppState, chat: &Value, wanted: Option<&str>) -> Option<Value> {
-    let dir = app.store.dir("models")?;
+    let dir = app.store.dir("models");
     let settings = app.store.load_settings();
-    let by = |id: Option<&str>| id.and_then(|i| registry::get(&dir, i));
+    // Id berawalan "sd_" = model gambar/video dari Model → Tambah model (bukan model obrolan di registry).
+    let by = |id: Option<&str>| {
+        id.and_then(|i| {
+            if i.starts_with("sd_") {
+                crate::sdcpp::run_model(&settings, i)
+            } else {
+                dir.as_ref().and_then(|d| registry::get(d, i))
+            }
+        })
+    };
     by(wanted)
         .or_else(|| by(chat["modelId"].as_str()))
         .or_else(|| by(settings["activeModel"].as_str()))
-        .or_else(|| registry::list(&dir).into_iter().next())
+        .or_else(|| dir.as_ref().and_then(|d| registry::list(d).into_iter().next()))
 }
 
 pub fn start_run(app: &AppState, chat_id: &str, args: StartArgs) -> Result<Value, ApiError> {
@@ -275,8 +284,21 @@ pub async fn prepare_model(app: &AppState, model: &Value, stage: &(dyn Fn(&str) 
 
 async fn execute(app: AppState, run: Arc<Run>, mut chat: Value, model: Value, mode: String) {
     let chats_dir = app.store.dir("chats").unwrap_or_default();
-    run.push(json!({ "type": "status", "text": "Menyiapkan model…" }));
-    let (outcome, error): (String, Option<String>) = match prepare(&app, &model, &run).await {
+    let is_media = model["source"].as_str() == Some("media");
+    let prepared = if is_media {
+        // Model gambar/video tidak punya server obrolan: tidak ada yang perlu disiapkan. Bebaskan VRAM dari model obrolan
+        // supaya sd-cli leluasa memakainya (model obrolan dimuat ulang otomatis pada pesan berikutnya).
+        if !app.ollama.local_in_use() {
+            let settings = app.store.load_settings();
+            app.llama.stop().await;
+            app.ollama.release(&settings).await;
+        }
+        Ok(Target { base_url: String::new(), api_model: String::new(), bearer: None })
+    } else {
+        run.push(json!({ "type": "status", "text": "Menyiapkan model…" }));
+        prepare(&app, &model, &run).await
+    };
+    let (outcome, error): (String, Option<String>) = match prepared {
         Err(e) => {
             let msg = if e == engine::MISSING {
                 "Mesin llama.cpp tidak ditemukan. Pasang ulang NeVa Agents (mesin ikut terbundel), atau isi lokasi llama-server di Pengaturan → Mesin.".to_string()
@@ -287,7 +309,7 @@ async fn execute(app: AppState, run: Arc<Run>, mut chat: Value, model: Value, mo
         }
         Ok(target) => {
             run.push(json!({ "type": "status", "text": Value::Null }));
-            let _busy = app.ollama.busy_guard(model["source"].as_str() != Some("openai"));
+            let _busy = app.ollama.busy_guard(!matches!(model["source"].as_str(), Some("openai" | "media")));
             let settings = app.store.load_settings();
             let loc = app.store.locations();
             let home = loc.root.as_ref().map(|r| s(r)).unwrap_or_default();

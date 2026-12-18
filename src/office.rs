@@ -229,6 +229,193 @@ pub fn build(path: &str, a: &Value) -> Result<Vec<u8>, String> {
         "docx" => docx(a),
         "xlsx" => xlsx(a),
         "pptx" => pptx(a),
-        _ => Err("path harus berakhiran .docx, .xlsx, atau .pptx".into()),
+        "pdf" => pdf(a),
+        _ => Err("path harus berakhiran .docx, .xlsx, .pptx, atau .pdf".into()),
+    }
+}
+
+fn pdf_bytes(s: &str) -> Vec<u8> {
+    let mut o = Vec::new();
+    for c in s.chars() {
+        let b = match c {
+            '•' => b'-',
+            c if (c as u32) < 256 => c as u8,
+            _ => b'?',
+        };
+        if matches!(b, b'(' | b')' | b'\\') {
+            o.push(b'\\');
+        }
+        o.push(b);
+    }
+    o
+}
+
+fn pdf_obj(out: &mut Vec<u8>, offs: &mut Vec<usize>, body: &[u8]) {
+    offs.push(out.len());
+    out.extend(format!("{} 0 obj\n", offs.len()).bytes());
+    out.extend(body);
+    out.extend(b"\nendobj\n");
+}
+
+/// PDF A4 sederhana: teks Latin saja (Helvetica), judul tebal, bungkus baris otomatis.
+fn pdf(a: &Value) -> Result<Vec<u8>, String> {
+    let text = a["content"].as_str().filter(|s| !s.trim().is_empty()).ok_or("content kosong.")?;
+    let mut pages: Vec<Vec<u8>> = vec![Vec::new()];
+    let mut y = 800.0f32;
+    for l in text.lines() {
+        let (t, size, bold) = if let Some(h) = l.strip_prefix("# ") {
+            (h.to_string(), 20.0f32, true)
+        } else if let Some(h) = l.strip_prefix("## ").or_else(|| l.strip_prefix("### ")) {
+            (h.to_string(), 15.0, true)
+        } else if let Some(i) = l.strip_prefix("- ") {
+            (format!("- {i}"), 11.0, false)
+        } else {
+            (l.replace("**", ""), 11.0, false)
+        };
+        let max = (480.0 / (size * 0.5)) as usize;
+        let (mut rows, mut cur) = (Vec::new(), String::new());
+        for w in t.split_whitespace() {
+            if !cur.is_empty() && cur.chars().count() + 1 + w.chars().count() > max {
+                rows.push(std::mem::take(&mut cur));
+            }
+            if !cur.is_empty() {
+                cur.push(' ');
+            }
+            cur += w;
+        }
+        rows.push(cur);
+        for r in rows {
+            y -= size * 1.4;
+            if y < 50.0 {
+                pages.push(Vec::new());
+                y = 800.0 - size * 1.4;
+            }
+            if !r.is_empty() {
+                let p = pages.last_mut().unwrap();
+                p.extend(format!("BT /F{} {} Tf 50 {:.1} Td (", if bold { 2 } else { 1 }, size, y).bytes());
+                p.extend(pdf_bytes(&r));
+                p.extend(b") Tj ET\n");
+            }
+        }
+    }
+    let n = pages.len();
+    let (mut out, mut offs) = (b"%PDF-1.4\n".to_vec(), Vec::new());
+    pdf_obj(&mut out, &mut offs, b"<< /Type /Catalog /Pages 2 0 R >>");
+    let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 6 + 2 * i)).collect();
+    pdf_obj(&mut out, &mut offs, format!("<< /Type /Pages /Count {n} /Kids [{}] >>", kids.join(" ")).as_bytes());
+    pdf_obj(&mut out, &mut offs, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+    pdf_obj(&mut out, &mut offs, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>");
+    for (i, p) in pages.iter().enumerate() {
+        let mut c = format!("<< /Length {} >>\nstream\n", p.len()).into_bytes();
+        c.extend(p);
+        c.extend(b"endstream");
+        pdf_obj(&mut out, &mut offs, &c);
+        let pg = format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents {} 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>", 5 + 2 * i);
+        pdf_obj(&mut out, &mut offs, pg.as_bytes());
+    }
+    let xref = out.len();
+    out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", offs.len() + 1).bytes());
+    for o in &offs {
+        out.extend(format!("{o:010} 00000 n \n").bytes());
+    }
+    out.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF", offs.len() + 1).bytes());
+    Ok(out)
+}
+
+fn inline_html(s: &str) -> String {
+    let (mut out, mut bold) = (String::new(), false);
+    for (i, part) in esc(s).split("**").enumerate() {
+        if i > 0 {
+            out += if bold { "</b>" } else { "<b>" };
+            bold = !bold;
+        }
+        out += part;
+    }
+    if bold {
+        out += "</b>";
+    }
+    out
+}
+
+/// Markdown ringan → HTML siap cetak (judul, butir, tabel, tebal).
+pub fn md_html(text: &str) -> String {
+    let (mut b, mut rows, mut list): (String, Vec<Vec<String>>, bool) = (String::new(), Vec::new(), false);
+    let flush = |b: &mut String, rows: &mut Vec<Vec<String>>, list: &mut bool, keep_list: bool| {
+        if !rows.is_empty() {
+            *b += "<table>";
+            for (i, r) in rows.iter().enumerate() {
+                let t = if i == 0 { "th" } else { "td" };
+                *b += &format!("<tr>{}</tr>", r.iter().map(|c| format!("<{t}>{}</{t}>", inline_html(c))).collect::<String>());
+            }
+            *b += "</table>";
+            rows.clear();
+        }
+        if *list && !keep_list {
+            *b += "</ul>";
+            *list = false;
+        }
+    };
+    for l in text.lines() {
+        let t = l.trim();
+        if t.len() > 1 && t.starts_with('|') && t.ends_with('|') {
+            if !t.chars().all(|c| "|-: ".contains(c)) {
+                rows.push(t[1..t.len() - 1].split('|').map(|c| c.trim().to_string()).collect());
+            }
+            continue;
+        }
+        let is_li = t.starts_with("- ") || t.starts_with("* ");
+        flush(&mut b, &mut rows, &mut list, is_li);
+        if is_li {
+            if !list {
+                b += "<ul>";
+                list = true;
+            }
+            b += &format!("<li>{}</li>", inline_html(&t[2..]));
+        } else if let Some(h) = t.strip_prefix("### ").or_else(|| t.strip_prefix("## ")) {
+            b += &format!("<h2>{}</h2>", inline_html(h));
+        } else if let Some(h) = t.strip_prefix("# ") {
+            b += &format!("<h1>{}</h1>", inline_html(h));
+        } else if !t.is_empty() {
+            b += &format!("<p>{}</p>", inline_html(t));
+        }
+    }
+    flush(&mut b, &mut rows, &mut list, false);
+    format!("<!doctype html><meta charset=\"utf-8\"><style>@page{{size:A4;margin:18mm}}body{{font:11pt/1.5 'Segoe UI',Arial,'Noto Sans',sans-serif;color:#111}}h1{{font-size:22pt}}h2{{font-size:15pt;margin-top:1.2em}}table{{border-collapse:collapse;width:100%;margin:8px 0}}th,td{{border:1px solid #888;padding:4px 8px;text-align:left}}th{{background:#eee}}</style>{b}")
+}
+
+fn find_browser() -> Option<std::path::PathBuf> {
+    let mut c: Vec<String> = vec![
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".into(),
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe".into(),
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe".into(),
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe".into(),
+    ];
+    for n in ["google-chrome", "chromium", "chromium-browser", "microsoft-edge"] {
+        for d in ["/usr/bin", "/usr/local/bin", "/snap/bin"] {
+            c.push(format!("{d}/{n}"));
+        }
+    }
+    c.into_iter().map(std::path::PathBuf::from).find(|p| p.exists())
+}
+
+/// PDF penuh lewat Edge/Chrome tanpa tampilan: tabel, CSS, dan huruf apa pun (Unicode) tercetak benar.
+pub async fn pdf_via_browser(out: &std::path::Path, md: &str) -> Result<(), String> {
+    let exe = find_browser().ok_or("tidak ada Edge/Chrome")?;
+    if md.trim().is_empty() {
+        return Err("content kosong.".into());
+    }
+    let tmp = std::env::temp_dir().join(format!("neva-pdf-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    let html = tmp.join("in.html");
+    std::fs::write(&html, md_html(md)).map_err(|e| e.to_string())?;
+    let mut cmd = tokio::process::Command::new(exe);
+    cmd.arg("--headless=new").arg("--disable-gpu").arg("--no-pdf-header-footer").arg(format!("--user-data-dir={}", tmp.join("profile").display())).arg(format!("--print-to-pdf={}", out.display())).arg(format!("file:///{}", html.to_string_lossy().replace('\\', "/").trim_start_matches('/'))).kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let run = tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output()).await;
+    let _ = std::fs::remove_dir_all(&tmp);
+    match run {
+        Ok(Ok(_)) if out.exists() => Ok(()),
+        _ => Err("browser gagal membuat PDF".into()),
     }
 }

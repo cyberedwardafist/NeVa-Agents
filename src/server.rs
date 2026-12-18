@@ -31,7 +31,7 @@ use crate::{engine, fsbrowse, hf, jobs, mcp, models, registry, runs, safety, san
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MASK: &str = "••••••••";
-const CSP: &str = "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'";
+const CSP: &str = "default-src 'self'; img-src 'self' data: blob: https://tile.openstreetmap.org; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'";
 const FILE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:";
 const FILE_EXT: [&str; 15] = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "mp3", "wav", "ogg", "mp4", "webm", "txt", "md", "json"];
 const SECRETS: [&[&str]; 7] = [
@@ -192,6 +192,7 @@ fn mask_settings(src: &Value) -> Value {
             }
         }
     }
+    crate::sdcpp::strip_keys(&mut c); // kunci API model gambar tidak pernah dikirim ke layar
     c
 }
 
@@ -291,6 +292,89 @@ async fn gate(State(st): State<AppState>, req: Request, next: Next) -> Response 
 
 // ---------------------------------------------------------------- umum
 
+static WIDGETS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, String>>> = std::sync::OnceLock::new();
+
+/// Widget interaktif dari chat: HTML disimpan sementara lalu dilayani dengan CSP ketat
+/// (sandbox opaque, hanya skrip inline, tanpa jaringan sama sekali).
+async fn widget_put(Json(b): Json<Value>) -> Response {
+    let html = b["html"].as_str().unwrap_or("");
+    if html.is_empty() || html.len() > 500_000 {
+        return json_error(StatusCode::BAD_REQUEST, "html tidak valid");
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    html.hash(&mut h);
+    let id = format!("{:x}", h.finish());
+    let mut g = WIDGETS.get_or_init(Default::default).lock().unwrap();
+    if g.len() > 200 {
+        g.clear();
+    }
+    g.insert(id.clone(), html.to_string());
+    Json(json!({ "id": id })).into_response()
+}
+
+async fn widget_get(Path(id): Path<String>) -> Response {
+    let html = WIDGETS.get().and_then(|m| m.lock().unwrap().get(&id).cloned());
+    match html {
+        Some(h) => {
+            let mut r = Response::new(Body::from(h));
+            let hd = r.headers_mut();
+            hd.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+            hd.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'"));
+            r
+        }
+        None => json_error(StatusCode::NOT_FOUND, "widget tidak ditemukan"),
+    }
+}
+
+async fn media_list(State(st): State<AppState>) -> Response {
+    let installed = st.store.locations().dir("engine").as_deref().and_then(crate::runtimes::sdcpp_exe).is_some();
+    Json(json!({ "installed": installed, "models": crate::sdcpp::public_models(&st.store.load_settings()) })).into_response()
+}
+
+async fn media_presets() -> Response {
+    Json(crate::sdcpp::presets_json()).into_response()
+}
+
+async fn media_add(State(st): State<AppState>, body: Bytes) -> Res {
+    let b = parse(&body);
+    let m = crate::sdcpp::validate(&b).map_err(|e| ApiError::bad(e))?;
+    if m["via"].as_str() == Some("api") {
+        // Alamat dan kunci diperiksa seperti model API chat (mis. kunci tidak dikirim lewat http polos).
+        let base = crate::apimodels::clean_base(m["baseUrl"].as_str().unwrap_or(""))?;
+        crate::apimodels::gate_api(&base, m["apiKey"].as_str().is_some_and(|k| !k.is_empty()), b["force"].as_bool() == Some(true))?;
+    }
+    let mut list = crate::sdcpp::models(&st.store.load_settings());
+    list.push(m.clone());
+    st.store.save_settings(&json!({ "media": { "models": list } }))?;
+    Ok(Json(crate::sdcpp::public_model(&m)))
+}
+
+async fn media_del(State(st): State<AppState>, Path(id): Path<String>) -> Response {
+    let mut list = crate::sdcpp::models(&st.store.load_settings());
+    list.retain(|m| m["id"].as_str() != Some(id.as_str()));
+    let _ = st.store.save_settings(&json!({ "media": { "models": list } }));
+    Json(json!({ "ok": true })).into_response()
+}
+
+/// Unduh satu berkas model (utama atau pendamping) dari tautan ke folder model NeVa/media.
+async fn media_fetch(State(st): State<AppState>, body: Bytes) -> Res {
+    let b = parse(&body);
+    let dir = models_dir(&st)?.join("media");
+    let token = st.store.load_settings()["hfToken"].as_str().unwrap_or("").to_string();
+    let e = crate::sdcpp::start_download(dir, b["url"].as_str().unwrap_or(""), token).map_err(|e| ApiError::bad(e))?;
+    Ok(Json(e))
+}
+
+async fn media_downloads() -> Response {
+    Json(json!({ "downloads": crate::sdcpp::downloads() })).into_response()
+}
+
+async fn media_download_cancel(Path(id): Path<String>) -> Response {
+    crate::sdcpp::download_cancel(&id);
+    Json(json!({ "ok": true })).into_response()
+}
+
 async fn health() -> Json<Value> {
     Json(json!({ "ok": true, "version": VERSION }))
 }
@@ -356,6 +440,7 @@ async fn state(State(st): State<AppState>) -> Res {
         "storage": storage_v,
         "vault": { "path": loc.dir("vault").map(|p| s(&p)) },
         "models": models,
+        "mediaModels": crate::sdcpp::public_models(&settings),
         "jobs": st.jobs.list(),
         "engine": eng,
         "skills": loc.dir("skills").map(|d| skills::list_skills(&d).into_iter().map(strip_dir).collect::<Vec<_>>()).unwrap_or_default(),
@@ -1868,6 +1953,14 @@ pub async fn start() -> io::Result<Running> {
 
     let app = Router::new()
         .route("/api/health", get(health))
+        .route("/api/widget", post(widget_put))
+        .route("/api/media/models", get(media_list).post(media_add))
+        .route("/api/media/models/:id", delete(media_del))
+        .route("/api/media/presets", get(media_presets))
+        .route("/api/media/fetch", post(media_fetch))
+        .route("/api/media/downloads", get(media_downloads))
+        .route("/api/media/downloads/:id", delete(media_download_cancel))
+        .route("/widget/:id", get(widget_get))
         .route("/api/state", get(state))
         .route("/api/usage", get(usage_get))
         .route("/api/settings", put(put_settings))

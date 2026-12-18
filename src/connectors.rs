@@ -94,7 +94,7 @@ pub fn tools(settings: &Value) -> Vec<ToolDef> {
         out.push(ToolDef {
             name: "comfyui_generate",
             risk: "net",
-            description: "Buat gambar atau video lewat ComfyUI lokal. Workflow bawaan hanya teks→gambar; video butuh workflow video milik pengguna di Pengaturan → Konektor. Hasil disimpan di folder kerja dan ditampilkan.".into(),
+            description: "Buat gambar atau video lewat ComfyUI lokal. Gambar memakai checkpoint ComfyUI; video memakai workflow bawaan Wan 2.1 teks→video (butuh model Wan, encoder umt5, dan VAE Wan), atau workflow milik pengguna. Hasil disimpan di folder kerja dan ditampilkan.".into(),
             schema: json!({ "type": "object", "properties": { "prompt": { "type": "string" }, "kind": { "type": "string", "enum": ["image", "video"], "description": "isi video bila yang diminta video" }, "negative": { "type": "string" }, "width": { "type": "integer" }, "height": { "type": "integer" }, "steps": { "type": "integer" }, "seed": { "type": "integer" }, "on": { "type": "string", "enum": ["local"] } }, "required": ["prompt"] }),
         });
     }
@@ -278,9 +278,6 @@ pub(crate) async fn comfy_generate(settings: &Value, workspace: Option<&Path>, a
     let url = base(&c["url"]);
     let client = reqwest::Client::new();
     let video = a["kind"].as_str() == Some("video");
-    if video && txt(&c["workflowPath"]).is_empty() {
-        return Err("Video butuh workflow video milikmu. Pilih berkas workflow API di Pengaturan → Konektor → ComfyUI.".into());
-    }
     // Ukuran bawaan dari halaman Model → Gambar & video (GPU kecil lebih cocok 512).
     let mut a = a.clone();
     if let (Some(size), Some(o)) = (c["size"].as_i64().filter(|n| *n > 0), a.as_object_mut()) {
@@ -299,6 +296,8 @@ pub(crate) async fn comfy_generate(settings: &Value, workspace: Option<&Path>, a
         vars.insert("height".into(), json!(a["height"].as_i64().filter(|n| *n > 0).unwrap_or(1024)));
         vars.insert("steps".into(), json!(a["steps"].as_i64().filter(|n| *n > 0).unwrap_or(25)));
         fill_template(&tpl, &vars)
+    } else if video {
+        wan_graph(&client, &url, a, abort).await?
     } else {
         let mut ckpt = txt(&c["checkpoint"]).to_string();
         if ckpt.is_empty() {
@@ -420,4 +419,51 @@ mod tests {
         assert_eq!(describe("buzz_transcribe", &json!({ "file": "r.mp3" })).as_deref(), Some("Buzz transkripsi r.mp3"));
         assert!(describe("comfyui_generate", &json!({})).is_none());
     }
+}
+
+fn node_files(oi: &Value, node: &str, field: &str) -> Vec<String> {
+    oi[node]["input"]["required"][field][0].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect()
+}
+
+fn pick(list: &[String], must: &[&str]) -> Option<String> {
+    list.iter().find(|n| must.iter().all(|m| n.to_lowercase().contains(m))).cloned()
+}
+
+/// Workflow video bawaan: Wan 2.1 teks→video dengan simpul inti ComfyUI. Berkas model dicari otomatis.
+async fn wan_graph(client: &reqwest::Client, url: &str, a: &Value, abort: &mut watch::Receiver<bool>) -> Result<Value, String> {
+    let mut oi = json!({});
+    for n in ["UNETLoader", "CLIPLoader", "VAELoader"] {
+        if let Ok(r) = send(client.get(format!("{url}/object_info/{n}")), abort).await {
+            if let Ok(v) = r.json::<Value>().await {
+                oi[n] = v[n].clone();
+            }
+        }
+    }
+    let unet = node_files(&oi, "UNETLoader", "unet_name");
+    let unet = pick(&unet, &["wan", "t2v"]).or_else(|| pick(&unet, &["wan"]));
+    let clip = pick(&node_files(&oi, "CLIPLoader", "clip_name"), &["umt5"]);
+    let vae = pick(&node_files(&oi, "VAELoader", "vae_name"), &["wan"]);
+    let (Some(unet), Some(clip), Some(vae)) = (unet.clone(), clip.clone(), vae.clone()) else {
+        let mut miss = Vec::new();
+        if unet.is_none() { miss.push("model Wan 2.1 teks→video (folder diffusion_models)"); }
+        if clip.is_none() { miss.push("encoder teks umt5_xxl (folder text_encoders)"); }
+        if vae.is_none() { miss.push("VAE Wan (wan_2.1_vae, folder vae)"); }
+        return Err(format!("Video belum bisa dibuat, ComfyUI belum punya: {}. Tambahkan lewat Model → Gambar & video.", miss.join("; ")));
+    };
+    let r16 = |k: &str, d: i64| (a[k].as_i64().filter(|n| *n > 0).unwrap_or(d) / 16 * 16).max(256);
+    let (w, h) = (r16("width", 832), r16("height", 480));
+    let neg = a["negative"].as_str().filter(|s| !s.is_empty()).unwrap_or("blurry, low quality, distorted, static, watermark, text");
+    Ok(json!({
+        "1": { "class_type": "UNETLoader", "inputs": { "unet_name": unet, "weight_dtype": "default" } },
+        "2": { "class_type": "CLIPLoader", "inputs": { "clip_name": clip, "type": "wan", "device": "default" } },
+        "3": { "class_type": "VAELoader", "inputs": { "vae_name": vae } },
+        "4": { "class_type": "CLIPTextEncode", "inputs": { "text": txt(&a["prompt"]), "clip": ["2", 0] } },
+        "5": { "class_type": "CLIPTextEncode", "inputs": { "text": neg, "clip": ["2", 0] } },
+        "6": { "class_type": "EmptyHunyuanLatentVideo", "inputs": { "width": w, "height": h, "length": a["frames"].as_i64().filter(|n| *n > 0).unwrap_or(33), "batch_size": 1 } },
+        "7": { "class_type": "ModelSamplingSD3", "inputs": { "model": ["1", 0], "shift": 8.0 } },
+        "8": { "class_type": "KSampler", "inputs": { "model": ["7", 0], "seed": a["seed"].as_i64().unwrap_or_else(random_seed), "steps": a["steps"].as_i64().filter(|n| *n > 0).unwrap_or(25), "cfg": 6.0, "sampler_name": "uni_pc", "scheduler": "simple", "positive": ["4", 0], "negative": ["5", 0], "latent_image": ["6", 0], "denoise": 1.0 } },
+        "9": { "class_type": "VAEDecode", "inputs": { "samples": ["8", 0], "vae": ["3", 0] } },
+        "10": { "class_type": "CreateVideo", "inputs": { "images": ["9", 0], "fps": 16.0 } },
+        "11": { "class_type": "SaveVideo", "inputs": { "video": ["10", 0], "filename_prefix": "neva/video", "format": "auto", "codec": "auto" } }
+    }))
 }

@@ -8,6 +8,7 @@ const MCP_GEN = /(generate|create|make|render)_?(an?_)?(image|video)|(image|vide
 /** 'image' | 'video' bila pemanggilan tool ini membuat media, selain itu null. */
 export function mediaKind(name, args = {}) {
   if (name === 'comfyui_generate') return args?.kind === 'video' ? 'video' : 'image';
+  if (name === 'sdcpp_generate') return args?.kind === 'video' || Number(args?.frames) > 0 ? 'video' : 'image'; // mesin bawaan NeVa (stable-diffusion.cpp)
   if (!name.startsWith('mcp__')) return null;
   const tool = name.split('__').at(-1).replace(/-/g, '_');
   if (!MCP_GEN.test(tool)) return null;

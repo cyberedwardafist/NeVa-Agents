@@ -347,3 +347,95 @@ mod tests {
         assert!(digest_of(&json!({})).is_none());
     }
 }
+
+// ---------------------------------------------------------------- stable-diffusion.cpp (mesin gambar & video)
+
+pub fn sdcpp_dir(engine: &Path) -> PathBuf {
+    engine.join("sdcpp")
+}
+
+fn find_in(dir: &Path, names: &[&str], depth: u32) -> Option<PathBuf> {
+    for e in fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if depth < 3 {
+                if let Some(f) = find_in(&p, names, depth + 1) {
+                    return Some(f);
+                }
+            }
+        } else if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| names.iter().any(|x| n.eq_ignore_ascii_case(x))) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// `sd-cli` (rilis baru) atau `sd` (rilis lama).
+pub fn sdcpp_exe(engine: &Path) -> Option<PathBuf> {
+    find_in(&sdcpp_dir(engine), &["sd-cli.exe", "sd.exe", "sd-cli", "sd"], 0)
+}
+
+pub fn sdcpp_installed(engine: &Path) -> Option<String> {
+    sdcpp_exe(engine).map(|_| read_ver(&sdcpp_dir(engine)))
+}
+
+/// Varian Windows x64: Vulkan bila ada pemuatnya (jalan di GPU NVIDIA/AMD/Intel), selain itu CPU (AVX2 → AVX → tanpa AVX).
+pub fn pick_sdcpp(assets: &[Value], vulkan: bool) -> Option<Value> {
+    let usable = |a: &&Value| {
+        a["name"].as_str().is_some_and(|n| {
+            let n = n.to_lowercase();
+            n.ends_with(".zip") && n.contains("win") && n.contains("x64") && !n.contains("cuda") && !n.contains("rocm")
+        })
+    };
+    let order: &[&str] = if vulkan { &["vulkan", "avx2", "avx", "noavx"] } else { &["avx2", "avx", "noavx"] };
+    order.iter().find_map(|k| {
+        assets.iter().filter(usable).find(|a| a["name"].as_str().unwrap_or("").to_lowercase().split(['-', '_', '.']).any(|t| t == *k)).cloned()
+    })
+}
+
+pub async fn ensure_sdcpp(engine: &Path, log: &(dyn Fn(String) + Sync)) -> Result<String, String> {
+    if let Some(v) = sdcpp_installed(engine) {
+        return Ok(v);
+    }
+    need_windows("stable-diffusion.cpp")?;
+    let c = client()?;
+    log("Mencari stable-diffusion.cpp terbaru…".into());
+    let rel = github_latest(&c, "leejet/stable-diffusion.cpp").await?;
+    let assets = rel["assets"].as_array().cloned().unwrap_or_default();
+    let asset = pick_sdcpp(&assets, crate::engine::vulkan_available()).ok_or("Rilis stable-diffusion.cpp tidak punya paket Windows yang cocok.")?;
+    let tag = rel["tag_name"].as_str().unwrap_or("").to_string();
+    let name = asset["name"].as_str().unwrap_or("sd.zip").to_string();
+    let url = asset["browser_download_url"].as_str().ok_or("Rilis tanpa alamat unduhan.")?.to_string();
+    let work = work_dir(engine, ".unduhan-sdcpp")?;
+    let arc = work.join(&name);
+    log(format!("Mengunduh {name}"));
+    fetch_file(&c, &url, &arc, log).await?;
+    if let Err(e) = verify(&arc, digest_of(&asset), "stable-diffusion.cpp", log) {
+        let _ = fs::remove_dir_all(&work);
+        return Err(e);
+    }
+    log("Membongkar…".into());
+    let out = work.join("out");
+    unzip(&arc, &out).await?;
+    place(&content_root(&out), &sdcpp_dir(engine), &tag)?;
+    let _ = fs::remove_dir_all(&work);
+    sdcpp_installed(engine).ok_or_else(|| "Terpasang, tetapi sd-cli.exe tidak ditemukan di paketnya.".to_string())
+}
+
+#[cfg(test)]
+mod sdcpp_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn assets() -> Vec<Value> {
+        ["sd-master-abc-bin-win-avx2-x64.zip", "sd-master-abc-bin-win-avx-x64.zip", "sd-master-abc-bin-win-noavx-x64.zip", "sd-master-abc-bin-win-vulkan-x64.zip", "sd-master-abc-bin-win-cuda12-x64.zip", "cudart-sd-bin-win-cu12-x64.zip", "sd-master-abc-bin-Linux-Ubuntu-24.04-x86_64.zip"]
+            .iter().map(|n| json!({ "name": n })).collect()
+    }
+
+    #[test]
+    fn memilih_vulkan_lalu_cpu() {
+        assert!(pick_sdcpp(&assets(), true).unwrap()["name"].as_str().unwrap().contains("vulkan"));
+        assert!(pick_sdcpp(&assets(), false).unwrap()["name"].as_str().unwrap().contains("avx2"));
+        assert!(pick_sdcpp(&[json!({ "name": "x-win-noavx-x64.zip" })], false).unwrap()["name"].as_str().unwrap().contains("noavx"));
+    }
+}

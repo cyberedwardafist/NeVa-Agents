@@ -17,9 +17,9 @@ const TOOL_LABEL = {
   run_command: 'Jalankan perintah', web_search: 'Cari di web', web_fetch: 'Buka halaman', open_path: 'Buka', launch_app: 'Jalankan aplikasi',
   screenshot: 'Tangkapan layar', send_keys: 'Kirim tombol', use_skill: 'Pakai skill', suggest_skills: 'Saran skill',
   update_tasks: 'Perbarui tugas', present_files: 'Serahkan berkas', memory_save: 'Simpan memori', memory_read: 'Baca memori', anythingllm_ask: 'Tanya AnythingLLM',
-  comfyui_generate: 'Buat gambar/video (ComfyUI)', upscayl_run: 'Upscayl', buzz_transcribe: 'Transkripsi (Buzz)',
+  comfyui_generate: 'Buat gambar/video (ComfyUI)', sdcpp_generate: 'Buat gambar/video', upscayl_run: 'Upscayl', buzz_transcribe: 'Transkripsi (Buzz)',
 };
-const TOOL_ICON = { read_file: 'file', write_file: 'file', edit_file: 'edit', search_files: 'search', run_command: 'term', web_search: 'globe', web_fetch: 'globe', screenshot: 'image', comfyui_generate: 'image', upscayl_run: 'image', list_dir: 'folder', use_skill: 'bolt', suggest_skills: 'bolt', update_tasks: 'menu', present_files: 'download' };
+const TOOL_ICON = { read_file: 'file', write_file: 'file', edit_file: 'edit', search_files: 'search', run_command: 'term', web_search: 'globe', web_fetch: 'globe', screenshot: 'image', comfyui_generate: 'image', sdcpp_generate: 'image', upscayl_run: 'image', list_dir: 'folder', use_skill: 'bolt', suggest_skills: 'bolt', update_tasks: 'menu', present_files: 'download' };
 const MODE_LABEL = { sandbox: 'Ruang aman', tanya: 'Tanya dulu', 'auto-edit': 'Edit otomatis', penuh: 'Akses penuh' };
 const toolLabel = (n) => TOOL_LABEL[n] || (n.startsWith('mcp__') ? n.split('__').slice(1).join(' · ') : n);
 const argSummary = (name, a = {}) => a.command || a.path || a.query || a.url || a.target || a.app || a.prompt || a.question || a.name || a.keys || (a.tasks ? `${a.tasks.length} tugas` : '') || '';
@@ -858,10 +858,13 @@ function setBusy(b) {
   updateSend();
 }
 
+// Model gambar/video dari Model → Tambah model: ikut di state pengaturan (kunci API sudah dibuang server).
+const mediaList = (s) => s.mediaModels || s.settings?.media?.models || [];
+
 export function refreshPills() {
   if (!V?.modelPill) return;
   const s = S.state;
-  const cur = s.models.find((m) => m.id === (V.modelId || s.settings.activeModel)) || activeModel();
+  const cur = s.models.find((m) => m.id === (V.modelId || s.settings.activeModel)) || mediaList(s).find((m) => m.id === V.modelId) || activeModel();
   const loaded = !!(cur && cur.loaded);
   V.modelPill.replaceChildren(h('span', { class: `chip led ${loaded ? 'on' : ''}`, style: { padding: 0, border: 0, width: '8px', height: '8px', borderRadius: '50%', background: loaded ? 'var(--ok)' : 'var(--faint)' } }), h('span', {}, cur ? cur.name : 'Pilih model'), icon('chevd'));
   V.modePill.replaceChildren(icon('shield'), h('span', {}, MODE_LABEL[s.settings.permissionMode]));
@@ -873,6 +876,7 @@ function pickModel(anchor) {
   const s = S.state; const cur = V.modelId || s.settings.activeModel;
   menu(anchor, [
     ...s.models.map((m) => ({ label: m.name, sub: `${m.source === 'local' ? bytes(m.size) : m.source}${m.quant ? ' · ' + m.quant : ''}`, sel: m.id === cur, run: async () => { V.modelId = m.id; await put('/api/settings', { activeModel: m.id }); if (V.chat) await patch(`/api/chats/${V.chat.id}`, { modelId: m.id }); emit('state'); } })),
+    ...(mediaList(s).length ? ['-', ...mediaList(s).map((m) => ({ label: m.name, sub: `${m.kind === 'video' ? 'Video' : 'Gambar'} · ${m.via === 'ollama' ? 'Ollama' : m.via === 'api' ? 'API' : 'Bawaan NeVa'}`, sel: m.id === cur, run: async () => { V.modelId = m.id; if (V.chat) await patch(`/api/chats/${V.chat.id}`, { modelId: m.id }); emit('state'); } }))] : []),
     s.models.length ? '-' : null,
     { label: 'Model lokal…', sub: 'Tempel tautan GGUF Hugging Face', icon: 'plus', run: () => openAddModel({}) },
     { label: 'Kelola model', icon: 'box', run: () => { location.hash = '#/model'; } },
@@ -912,6 +916,8 @@ async function attach(files) {
   renderAttach(); updateSend();
 }
 function renderAttach() { paintAttachRow(V.attachRow, V.files, updateSend, { onOpen: (f) => openFile(f) }); }
+
+document.addEventListener('neva-send', (e) => { V.ta.value = e.detail; submit(); });
 
 async function submit() {
   if (V.busy) return;
