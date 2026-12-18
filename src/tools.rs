@@ -834,10 +834,11 @@ pub fn memory_index(dir: &Path) -> String {
     let mut parts: Vec<String> = Vec::new();
     for n in names.iter().take(30) {
         let txt = std::fs::read_to_string(dir.join(n)).unwrap_or_default();
-        let body: String = txt.trim().chars().take(900).collect();
+        let cap = if n == crate::journal::FILE { 1800 } else if n == crate::distill::FILE { 2000 } else { 900 }; // catatan otomatis dapat jatah lebih besar
+        let body: String = txt.trim().chars().take(cap).collect();
         parts.push(format!("## {}\n{body}", n.trim_end_matches(".md")));
     }
-    parts.join("\n\n").chars().take(6000).collect()
+    parts.join("\n\n").chars().take(7500).collect()
 }
 
 #[cfg(test)]

@@ -1154,7 +1154,7 @@ async fn download_segmented(url: &str, dest: &Path, size_hint: u64, token: &str,
     }
     drop(tx);
     let mut first_err: Option<JErr> = None;
-    let mut ticker = tokio::time::interval(Duration::from_millis(1500));
+    let mut ticker = tokio::time::interval(Duration::from_millis(5000)); // posisi unduhan: cukup tiap 5 dtk (hemat tulis SSD; paling buruk 5 dtk diunduh ulang saat lanjut)
     loop {
         tokio::select! {
             got = rx.recv() => {

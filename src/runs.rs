@@ -194,6 +194,17 @@ pub fn start_run(app: &AppState, chat_id: &str, args: StartArgs) -> Result<Value
     if tasks_done {
         chat["tasks"] = json!([]);
     }
+    // Tugas yang terhenti (galat/dibatalkan/belum selesai) hanya dilanjutkan bila pengguna memintanya; pesan lain tidak ikut membawanya.
+    let mut tasks_event: Option<Value> = tasks_done.then(|| json!([]));
+    if !text.trim().is_empty() {
+        if crate::taskpark::is_continue(&text) {
+            if crate::taskpark::restore(&mut chat) {
+                tasks_event = Some(chat["tasks"].clone());
+            }
+        } else if crate::taskpark::park(&mut chat) {
+            tasks_event = Some(json!([]));
+        }
+    }
     // Skill yang disematkan: hanya yang ada dan aktif; disimpan di pesan ({id, name}) supaya tampil sebagai chip dan ikut terkirim ke model.
     let mut pins: Vec<Value> = Vec::new();
     if let (Some(ids), Some(base)) = (args.skills.as_ref(), app.store.dir("skills")) {
@@ -237,8 +248,8 @@ pub fn start_run(app: &AppState, chat_id: &str, args: StartArgs) -> Result<Value
     });
     app.runs.map.lock().unwrap().insert(chat_id.to_string(), run.clone());
     run.push(json!({ "type": "run_start", "model": model["id"] }));
-    if tasks_done {
-        run.push(json!({ "type": "tasks", "tasks": [] }));
+    if let Some(t) = tasks_event {
+        run.push(json!({ "type": "tasks", "tasks": t }));
     }
     let out = json!({ "runId": run.id, "modelId": model["id"] });
     tokio::spawn(execute(app.clone(), run, chat, model, mode));
@@ -298,6 +309,7 @@ async fn execute(app: AppState, run: Arc<Run>, mut chat: Value, model: Value, mo
         run.push(json!({ "type": "status", "text": "Menyiapkan model…" }));
         prepare(&app, &model, &run).await
     };
+    let mut distill_target: Option<Target> = None; // untuk ringkasan keputusan otomatis setelah giliran selesai
     let (outcome, error): (String, Option<String>) = match prepared {
         Err(e) => {
             let msg = if e == engine::MISSING {
@@ -308,6 +320,7 @@ async fn execute(app: AppState, run: Arc<Run>, mut chat: Value, model: Value, mo
             ("error".to_string(), Some(msg))
         }
         Ok(target) => {
+            distill_target = Some(target.clone());
             run.push(json!({ "type": "status", "text": Value::Null }));
             let _busy = app.ollama.busy_guard(!matches!(model["source"].as_str(), Some("openai" | "media")));
             let settings = app.store.load_settings();
@@ -354,10 +367,20 @@ async fn execute(app: AppState, run: Arc<Run>, mut chat: Value, model: Value, mo
         }
     };
 
+    // Giliran berakhir dengan tugas belum selesai (galat, dihentikan, model berhenti): jangan biarkan berputar selamanya.
+    if crate::taskpark::park(&mut chat) {
+        run.push(json!({ "type": "tasks", "tasks": [] }));
+    }
     let _ = save(&chats_dir, &mut chat);
+    if let Some(mem) = app.store.dir("memory") {
+        crate::journal::record(&mem, &chat, &outcome, error.as_deref(), model["name"].as_str().unwrap_or("")); // riwayat kerja otomatis (lintas sesi/model)
+    }
     crate::server::vault_sync(&app, &chat);
     run.set_state("finished");
     run.push(json!({ "type": "done", "outcome": outcome, "error": error }));
+    if let Some(t) = distill_target {
+        tokio::spawn(crate::distill::after_run(app.clone(), t, chat.clone(), outcome.clone()));
+    }
 
     // Bersihkan dari daftar setelah semua pelanggan sempat membaca akhir aliran.
     let chat_id = run.chat_id.clone();

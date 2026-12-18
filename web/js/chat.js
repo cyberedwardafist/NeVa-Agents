@@ -190,7 +190,7 @@ async function load(id) {
   }
   renderTop();
   renderAll(msgs, chat.pending);
-  renderTasks(chat.tasks);
+  renderTasks(chat.run || allDone(chat.tasks) ? chat.tasks : []); // tugas yang terhenti tidak ditampilkan saat tidak ada pekerjaan berjalan
   finalize(msgs);
   if (chat.run) subscribe(); else { hideActivity(); showReview(chat.review); }
   scrollEnd(true);
@@ -731,12 +731,13 @@ function handle(ev) {
     case 'review': V.review = ev.review; break;
     case 'done': {
       hideActivity(); V.es?.close(); V.es = null; setBusy(false);
+      if (V.tasks?.length && !allDone(V.tasks)) renderTasks([]); // pekerjaan berhenti → daftar berputar disembunyikan (tersimpan, kembali bila diminta lanjut)
       clearApprovals();
       finalize();
       if (!ev.error) showReview(V.review);
       V.review = null;
       chatBus.emit({ type: 'done', error: ev.error || null, outcome: ev.outcome, fulls: Object.fromEntries([...V.refs].map(([k, r]) => [k, r.msg.content || ''])) });
-      if (ev.error) V.list.append(h('div', { class: 'callout err' }, ev.error));
+      if (ev.error) V.list.append(h('div', { class: 'callout err' }, h('div', {}, ev.error), h('button', { class: 'btn sm', style: { marginTop: '8px' }, onclick: (e) => { e.currentTarget.closest('.callout').remove(); ask('lanjutkan'); } }, 'Lanjutkan')));
       else if (ev.outcome === 'max_steps') V.list.append(h('div', { class: 'callout warn' }, 'Berhenti: batas langkah tercapai. Tulis "lanjutkan" untuk meneruskan.'));
       else if (ev.outcome === 'length') V.list.append(h('div', { class: 'callout warn' }, 'Jawaban terpotong karena batas konteks. Naikkan ukuran konteks model di halaman Model.'));
       emit('chats'); get(`/api/chats/${V.chat.id}`).then((c) => { if (V && V.chat?.id === c.id) { V.chat.title = c.title; renderTop(); } });
@@ -808,6 +809,16 @@ function clearApprovals() {
   V.dock?.replaceChildren();
 }
 
+// Sama persis dengan taskpark::is_continue di Rust (pesan pendek: kata lanjut di mana saja; panjang: di 6 kata pertama).
+function isContinue(text) {
+  const t = String(text || '').trim().toLowerCase();
+  if (!t) return false;
+  const all = t.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const w = [...t].length <= 60 ? all : all.slice(0, 6);
+  const ONE = ['lanjut', 'lanjutkan', 'lanjutin', 'teruskan', 'terusin', 'continue', 'resume', 'retry', 'ulangi', 'gas', 'lanjutkeun'];
+  if (w.some((x, i) => ONE.includes(x) && w[i + 1] !== 'usia')) return true;
+  return w.some((x, i) => [['coba', 'lagi'], ['go', 'on'], ['kerjakan', 'lagi'], ['terus', 'kerjakan']].some(([a, b]) => x === a && w[i + 1] === b));
+}
 const allDone = (tasks) => !!tasks?.length && tasks.every((t) => t.status === 'completed');
 
 function renderTasks(tasks) {
@@ -937,6 +948,7 @@ async function submit() {
     const sentPins = V.pins.splice(0); V.paintPins();
     if (V.list.querySelector('.hero2')) V.list.replaceChildren();
     V.list.append(userBubble(text, [], Date.now(), '', null, sentPins));
+    if (V.tasks?.length && !allDone(V.tasks) && !isContinue(text)) renderTasks([]); // pesan baru yang tidak berhubungan tidak membawa tugas lama
     const doneTasks = allDone(V.tasks) ? V.tasks : null;
     if (doneTasks) renderTasks([]); // tugas lama sudah selesai; daftar baru muncul kalau model membuatnya
     if (models.length) showActivity();

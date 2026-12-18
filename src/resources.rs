@@ -570,6 +570,17 @@ pub fn gpu_budgets(hw: &Hw, c: &Cfg, use_free: bool) -> Vec<(Gpu, u64)> {
         .collect()
 }
 
+/// `use_free`: batasi juga dengan RAM yang benar-benar kosong sekarang. RAM terlalu penuh membuat Windows/Linux memakai
+/// pagefile/swap di SSD (menulis terus-menerus = menggerus SSD dan membuat semuanya macet), jadi dihindari sejak perencanaan.
+pub fn ram_budget_now(hw: &Hw, c: &Cfg, use_free: bool) -> u64 {
+    let b = ram_budget(hw, c);
+    if use_free && hw.ram_free > 0 {
+        b.min(hw.ram_free.saturating_sub(512 * MIB))
+    } else {
+        b
+    }
+}
+
 pub fn ram_budget(hw: &Hw, c: &Cfg) -> u64 {
     if hw.ram_total == 0 {
         return if c.ram_max > 0 { c.ram_max } else { u64::MAX / 4 };
@@ -669,7 +680,7 @@ fn speed_of(mode: &str) -> &'static str {
 pub fn plan(meta: &Meta, weights: u64, mmproj: u64, ctx_want: u64, hw: &Hw, c: &Cfg, use_free: bool) -> Plan {
     let budgets = gpu_budgets(hw, c, use_free);
     let vram_b: u64 = budgets.iter().map(|(_, b)| *b).sum();
-    let ram_b = ram_budget(hw, c);
+    let ram_b = ram_budget_now(hw, c, use_free);
     let kv_tok = meta.kv_per_token(weights);
     let floor = if c.shrink_ctx { MIN_CTX.min(ctx_want) } else { ctx_want };
 
@@ -873,6 +884,20 @@ fn hw_json(hw: &Hw, c: &Cfg) -> Value {
     })
 }
 
+/// Hasil `detect` yang dipakai ulang 5 detik: pratinjau tab memanggilnya tiap ketikan, dan tiap panggilan memulai
+/// proses nvidia-smi/PowerShell. Pemuatan model dan tombol “Periksa ulang” selalu mengukur baru.
+async fn detect_cached(dir: Option<&Path>, manual_vram: u64) -> Hw {
+    static C: std::sync::Mutex<Option<(std::time::Instant, u64, Hw)>> = std::sync::Mutex::new(None);
+    if let Some((t, m, hw)) = C.lock().unwrap().as_ref() {
+        if *m == manual_vram && t.elapsed() < Duration::from_secs(5) {
+            return hw.clone();
+        }
+    }
+    let hw = detect(dir, manual_vram).await;
+    *C.lock().unwrap() = Some((std::time::Instant::now(), manual_vram, hw.clone()));
+    hw
+}
+
 fn model_dir(st: &AppState) -> Option<std::path::PathBuf> {
     st.store.dir("models")
 }
@@ -915,7 +940,7 @@ pub async fn post_plan(State(st): State<AppState>, body: Bytes) -> Res {
     let m = registry::get(&dir, &id).ok_or_else(|| ApiError::bad("Model tidak ada."))?;
     let (first, weights, mm) = model_files(&m).ok_or_else(|| ApiError::bad("Model ini bukan berkas GGUF lokal (model API/Ollama dihitung oleh penyedianya)."))?;
     let meta = tokio::task::spawn_blocking(move || read_meta(&first)).await?.unwrap_or_default();
-    let hw = detect(Some(&dir), cfg.vram_manual).await;
+    let hw = detect_cached(Some(&dir), cfg.vram_manual).await;
     let ctx = b["ctx"].as_u64().filter(|c| *c >= 256).or(m["ctx"].as_u64()).unwrap_or(8192);
     let p = plan(&meta, weights, mm, ctx, &hw, &cfg, false);
     Ok(Json(json!({
@@ -1063,6 +1088,19 @@ mod tests {
         let p = plan(&dense(40), 16 * GIB, 0, 8192, &h, &cfg(), false);
         assert_eq!(p.tensor_split.len(), 2);
         assert!(p.tensor_split[0] > p.tensor_split[1]);
+    }
+
+    #[test]
+    fn ram_hampir_penuh_tidak_dianggarkan_agar_tidak_memicu_pagefile() {
+        let mut h = hw(32, 8);
+        h.ram_free = 6 * GIB; // aplikasi lain memakai 26 GB
+        assert!(ram_budget_now(&h, &cfg(), true) <= 6 * GIB - 512 * MIB);
+        assert!(ram_budget_now(&h, &cfg(), false) > 20 * GIB);
+        let mut c = cfg();
+        c.ssd_stream = false;
+        // model 30 GB tidak boleh dipaksa masuk RAM yang hanya kosong 6 GB
+        let p = plan(&moe(48), 30 * GIB, 0, 8192, &h, &c, true);
+        assert!(!p.fits, "{:?}", p.mode);
     }
 
     #[test]

@@ -36,13 +36,42 @@ pub fn write_secret(path: &Path, data: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Sidik jari isi terakhir yang NeVa tulis per berkas (di memori). Dipakai agar tulisan identik tidak diulang:
+/// menulis ulang berkas yang isinya sama hanya menggerus umur SSD (kelas bug yang sama dengan `models_cache.json` di Codex).
+fn last_written() -> &'static Mutex<std::collections::HashMap<PathBuf, (u64, usize)>> {
+    static M: std::sync::OnceLock<Mutex<std::collections::HashMap<PathBuf, (u64, usize)>>> = std::sync::OnceLock::new();
+    M.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn fingerprint(data: &str) -> (u64, usize) {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    data.hash(&mut h);
+    (h.finish(), data.len())
+}
+
+/// Tulis atomik (berkas sementara + rename). Dilewati bila isinya sama persis dengan tulisan terakhir
+/// DAN berkas masih ada dengan ukuran yang sama (kalau dihapus/diubah pihak lain, tetap ditulis ulang).
 pub fn atomic_write(file: &Path, data: &str) -> io::Result<()> {
+    let fp = fingerprint(data);
+    if last_written().lock().map(|m| m.get(file) == Some(&fp)).unwrap_or(false)
+        && fs::metadata(file).map(|m| m.len() == data.len() as u64).unwrap_or(false)
+    {
+        return Ok(());
+    }
     if let Some(p) = file.parent() {
         fs::create_dir_all(p)?;
     }
     let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
     fs::write(&tmp, data)?;
-    fs::rename(&tmp, file)
+    fs::rename(&tmp, file)?;
+    if let Ok(mut m) = last_written().lock() {
+        if m.len() > 1024 {
+            m.clear(); // batasi memori; paling buruk satu tulisan identik terulang
+        }
+        m.insert(file.to_path_buf(), fp);
+    }
+    Ok(())
 }
 
 /// Gabung rekursif: objek digabung per kunci, selain itu nilai baru menimpa (sama dengan `merge` di config.js).
@@ -77,6 +106,7 @@ pub fn default_settings(workspace: Option<&Path>) -> Value {
         "workspaces": ws,
         "alwaysAllow": [],
         "activeModel": null,
+        "memory": { "autoDistill": true },
         "engine": {
             "kind": "llama.cpp",
             "llamaServerPath": "",

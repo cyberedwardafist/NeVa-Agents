@@ -48,10 +48,39 @@ pub fn get_chat(dir: &Path, id: &str) -> Option<Value> {
     read_json(&file(dir, id))
 }
 
+/// Waktu simpan terakhir per chat (di memori), untuk membatasi titik simpan sementara.
+fn last_saved() -> &'static std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>> {
+    static M: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>> = std::sync::OnceLock::new();
+    M.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
 pub fn save(dir: &Path, chat: &mut Value) -> std::io::Result<()> {
     chat["updatedAt"] = json!(now_ms());
     let id = chat["id"].as_str().unwrap_or("").to_string();
-    atomic_write(&file(dir, &id), &serde_json::to_string(chat).unwrap_or_default())
+    atomic_write(&file(dir, &id), &serde_json::to_string(chat).unwrap_or_default())?;
+    if let Ok(mut m) = last_saved().lock() {
+        if m.len() > 256 {
+            m.clear();
+        }
+        m.insert(id, std::time::Instant::now());
+    }
+    Ok(())
+}
+
+/// Jarak minimum antar titik simpan sementara.
+pub const CHECKPOINT_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Titik simpan sementara di tengah giliran agen: dilewati bila chat ini baru disimpan kurang dari `CHECKPOINT_EVERY` lalu.
+/// Menulis ulang seluruh berkas chat tiap langkah (bisa puluhan kali per menit pada loop tool yang cepat) menggerus SSD,
+/// padahal simpan akhir giliran (`save`) selalu dijalankan. Paling buruk, pekerjaan ≤5 detik terakhir hilang bila aplikasi mati
+/// mendadak di tengah giliran; berkasnya sendiri tidak pernah rusak karena penulisan tetap atomik.
+pub fn save_checkpoint(dir: &Path, chat: &mut Value) -> std::io::Result<()> {
+    let id = chat["id"].as_str().unwrap_or("");
+    let recent = last_saved().lock().ok().and_then(|m| m.get(id).map(|t| t.elapsed() < CHECKPOINT_EVERY)).unwrap_or(false);
+    if recent {
+        return Ok(());
+    }
+    save(dir, chat)
 }
 
 pub fn list_chats(dir: &Path) -> Vec<Value> {
@@ -114,4 +143,27 @@ pub fn search_chats(dir: &Path, q: &str) -> Vec<Value> {
     }
     res.truncate(30);
     res
+}
+
+#[cfg(test)]
+mod tests_checkpoint {
+    use super::*;
+
+    #[test]
+    fn titik_simpan_sementara_dibatasi_tapi_simpan_akhir_selalu_jalan() {
+        let d = std::env::temp_dir().join(format!("nevachat{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let mut c = json!({ "id": "c_tes", "messages": [] });
+        save(&d, &mut c).unwrap(); // simpan awal
+        c["messages"] = json!([{ "id": "m1" }]);
+        save_checkpoint(&d, &mut c).unwrap(); // baru saja disimpan → dilewati
+        assert_eq!(get_chat(&d, "c_tes").unwrap()["messages"].as_array().unwrap().len(), 0);
+        save(&d, &mut c).unwrap(); // simpan akhir tidak pernah dilewati
+        assert_eq!(get_chat(&d, "c_tes").unwrap()["messages"].as_array().unwrap().len(), 1);
+        // chat lain tidak terpengaruh
+        let mut c2 = json!({ "id": "c_lain", "messages": [{ "id": "x" }] });
+        save_checkpoint(&d, &mut c2).unwrap();
+        assert!(get_chat(&d, "c_lain").is_some());
+        let _ = fs::remove_dir_all(&d);
+    }
 }

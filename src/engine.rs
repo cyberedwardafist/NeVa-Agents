@@ -19,6 +19,7 @@ pub type Bus = broadcast::Sender<(String, Value)>;
 
 pub const BIN: &str = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
 
+#[derive(Clone)]
 pub struct Target {
     pub base_url: String,
     pub api_model: String,

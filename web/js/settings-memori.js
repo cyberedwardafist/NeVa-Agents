@@ -4,6 +4,7 @@ import { h, icon, toast, bytes, confirmBox } from './util.js';
 import { get, put, post } from './api.js';
 import { S } from './store.js';
 import { changeLocation } from './storage-ui.js';
+import { toggle } from './ext.js';
 
 const PALETTE = ['#2E6B6A', '#D49A2A', '#4F7BD9', '#9A6BD6', '#D9627A', '#4FAE72', '#C4793A', '#7A8794'];
 const slug = (t) => String(t).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-|-$/g, '') || 'umum';
@@ -156,5 +157,12 @@ export async function mountMemori(box) {
     adder, memGrid);
   drawMem();
 
-  box.replaceChildren(h('div', { class: 'bento' }, hero, tidy, h('div', { class: 'w12', style: { gridColumn: '1/-1' } }, cards), vault, memTile));
+  // ---------- Ingatan otomatis ----------
+  const autoOn = S.state.settings?.memory?.autoDistill !== false;
+  const autoTile = h('section', { class: 'tile w12 rs-card' },
+    h('label', { class: 'rs-row rs-sw' },
+      h('span', { class: 'rs-l' }, 'Catat keputusan & preferensi otomatis', h('em', {}, 'Setelah giliran selesai dan NeVa menganggur, satu panggilan model singkat merangkum pilihan yang kamu sebut (mis. “pakai warna hijau”) ke memori/01-keputusan-preferensi.md, supaya chat baru atau model lain ikut tahu. Hanya dari ucapanmu, rahasia dan data pribadi dibuang, maksimal 40 butir. Riwayat pekerjaan (memori/00-riwayat-kerja.md) selalu dicatat tanpa panggilan model.')),
+      toggle(autoOn, async (v) => { try { await put('/api/settings', { memory: { autoDistill: v } }); toast(v ? 'Pencatatan otomatis aktif' : 'Pencatatan otomatis dimatikan', 'ok'); } catch (e) { toast(e.message, 'err'); } })));
+
+  box.replaceChildren(h('div', { class: 'bento' }, hero, tidy, h('div', { class: 'w12', style: { gridColumn: '1/-1' } }, cards), vault, autoTile, memTile));
 }

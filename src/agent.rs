@@ -18,7 +18,7 @@ use crate::models::ctx_of;
 use crate::permissions;
 use crate::runs::Run;
 use crate::server::AppState;
-use crate::store::{now_ms, save, uid};
+use crate::store::{now_ms, save_checkpoint, uid};
 use crate::tools::{self, ToolCtx, ToolDef};
 
 const MAX_STEPS: usize = 200; // proyek besar butuh banyak langkah per giliran
@@ -347,7 +347,7 @@ fn detect_self_source() -> Option<PathBuf> {
 
 /// Tambahan system prompt untuk mode chat: aturan proyek besar, cara memperbarui NeVa sendiri, rencana tugas aktif, dan isi PROYEK.md
 /// (tiga terakhir bertahan walau riwayat percakapan dipangkas).
-fn project_section(cwd: &str, tasks: &Value) -> String {
+fn project_section(cwd: &str, tasks: &Value, parked: &Value) -> String {
     let mut out = format!("\n\n{PROJECT_RULES}");
 
     let sumber = match detect_self_source() {
@@ -368,6 +368,10 @@ fn project_section(cwd: &str, tasks: &Value) -> String {
             };
             out.push_str(&format!("- {mark} {}\n", t["text"].as_str().unwrap_or("")));
         }
+    }
+
+    if let Some(n) = crate::taskpark::parked_note(parked) {
+        out.push_str(&n);
     }
 
     if let Ok(note) = std::fs::read_to_string(Path::new(cwd).join(PROJECT_NOTE)) {
@@ -464,7 +468,7 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
         if ready {
             exec_call(&mut cx, &env, chat, mi, 0, &mut seen).await;
         }
-        let _ = save(cx.chats_dir, chat);
+        let _ = save_checkpoint(cx.chats_dir, chat);
         return Ok("done");
     }
 
@@ -477,7 +481,7 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
         let memory = env.memory_dir.as_deref().map(tools::memory_index).unwrap_or_default();
         let mut sys_text = build_system_prompt(&cwd, cx.home, cx.vault, &user_prompt, cx.mode, &memory, &env.skills_dir.as_deref().map(|b| crate::skills::skills_prompt(b, ask_skills)).unwrap_or_default());
         if cx.mode == "chat" {
-            sys_text.push_str(&project_section(&cwd, &chat["tasks"]));
+            sys_text.push_str(&project_section(&cwd, &chat["tasks"], &chat["tasksParked"]));
         }
         if env.defs.iter().any(|d| d.name == "box_exec") {
             sys_text.push_str("\n\n");
@@ -622,7 +626,7 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
             }
         }
         run.push(json!({ "type": "assistant_end", "id": msg_id, "stats": stats }));
-        let _ = save(cx.chats_dir, chat);
+        let _ = save_checkpoint(cx.chats_dir, chat);
 
         match failure {
             Some(None) => return Ok("aborted"),
@@ -644,7 +648,7 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
             }
             exec_call(&mut cx, &env, chat, mi, ci, &mut seen).await;
         }
-        let _ = save(cx.chats_dir, chat);
+        let _ = save_checkpoint(cx.chats_dir, chat);
     }
     Ok("max_steps")
 }
@@ -869,6 +873,7 @@ async fn exec_call(cx: &mut AgentCtx<'_>, env: &Env, chat: &mut Value, mi: usize
         Ok(out) => {
             if let Some(t) = out.tasks {
                 chat["tasks"] = t.clone();
+                crate::taskpark::drop_parked(chat);
                 run.push(json!({ "type": "tasks", "tasks": t }));
             }
             let st = if out.is_error { "error" } else { "done" };
@@ -887,7 +892,7 @@ mod tests_ringan {
 
     #[test]
     fn prompt_ringan_jauh_lebih_kecil_dari_penuh() {
-        let penuh = build_system_prompt("/w", "/h", "/v", "", "chat", "", "") + &project_section("/w", &Value::Null);
+        let penuh = build_system_prompt("/w", "/h", "/v", "", "chat", "", "") + &project_section("/w", &Value::Null, &Value::Null);
         let ringan = build_system_prompt_lite("/w", "", "chat", "");
         assert!(est_tokens(&ringan) < 600, "{}", est_tokens(&ringan));
         assert!(est_tokens(&ringan) * 3 < est_tokens(&penuh));
