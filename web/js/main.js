@@ -76,6 +76,7 @@ function listenGlobal() {
   const es = new EventSource('/api/events');
   es.addEventListener('job', (e) => emit('job', JSON.parse(e.data)));
   es.addEventListener('engine', (e) => { const d = JSON.parse(e.data); Object.assign(S.state.engine, d); emit('engine', d); emit('state'); });
+  es.addEventListener('resources', (e) => { const d = JSON.parse(e.data); toast(d.message, d.level === 'err' ? 'err' : d.level === 'warn' ? 'warn' : ''); });
   es.addEventListener('mcp', (e) => { S.state.mcp = JSON.parse(e.data); });
 }
 

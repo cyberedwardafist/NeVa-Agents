@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.5.8
+
+- **Sumber daya (Pengaturan → Sumber daya).** Atur RAM, VRAM (per GPU), dan SSD seperti di Magnitude (`memoryLimits`):
+  - Batas maksimum + cadangan untuk RAM dan VRAM; GPU bisa dimatikan satu per satu; GPU AMD terdeteksi otomatis (registri driver di Windows, sysfs di Linux; GPU terintegrasi dilewati karena memakai RAM). Ukuran VRAM manual hanya cadangan bila tidak ada yang terbaca.
+  - SSD: bobot yang tidak muat di RAM+VRAM boleh mengalir dari SSD (mmap), plus cadangan ruang SSD yang dijaga saat mengunduh model.
+  - Perencana (`src/resources.rs`) membaca metadata GGUF (layer, KV-cache, jumlah expert MoE) lalu menentukan `-ngl`, `--n-cpu-moe`, `--no-mmap`, `--tensor-split`, konteks, dan `CUDA_VISIBLE_DEVICES`; konteks dikecilkan otomatis bila perlu.
+  - Pratinjau langsung per model di tab (tanpa perlu menyimpan). API: `GET/PUT /api/resources`, `POST /api/resources/plan`.
+  - Semua jalan otomatis, tanpa terminal: `nvidia-smi`/PowerShell dipanggil NeVa sendiri, dan `CUDA_VISIBLE_DEVICES` dipasang NeVa pada proses llama-server. Kegagalan mengukur perangkat, model yang tidak muat, konteks yang diturunkan, atau aliran SSD yang lambat muncul sebagai pemberitahuan di layar (kanal peristiwa `resources`) dan di tab, dengan tombol “Periksa ulang perangkat”.
+  - Bawaannya mati: bila tidak diaktifkan, pemuatan model tidak berubah. `gpuLayers` per model dan argumen tambahan tetap menang atas rencana.
+
 ## 2.5.7
 
 - Gambar & video: model yang ditambahkan lewat Model → Tambah model kini bisa dipilih di pemilih model chat (id `sd_…` dikenali di `runs.rs`; mesin chat tidak disiapkan dan VRAM-nya dilepas dulu).

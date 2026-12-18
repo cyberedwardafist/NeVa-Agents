@@ -117,7 +117,7 @@ export const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t);
 export function toast(msg, kind = '') {
   const t = h('div', { class: `toast ${kind}` }, msg);
   document.getElementById('toasts').append(t);
-  setTimeout(() => t.remove(), kind === 'err' ? 7000 : 3800);
+  setTimeout(() => t.remove(), kind === 'err' || kind === 'warn' ? 8000 : 3800);
 }
 
 export function menu(anchor, items, { align = 'left', up = false } = {}) {

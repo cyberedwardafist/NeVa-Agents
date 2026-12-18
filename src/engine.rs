@@ -336,7 +336,7 @@ impl Llama {
         v
     }
 
-    fn build_args(&self, model: &Value, settings: &Value, fit: bool, port: u16) -> Vec<String> {
+    fn build_args(&self, model: &Value, settings: &Value, fit: bool, port: u16, plan: Option<&crate::resources::Applied>) -> Vec<String> {
         let paths: Vec<&str> = model["paths"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         let mut a: Vec<String> = vec![
             "-m".into(), paths.first().unwrap_or(&"").to_string(),
@@ -348,19 +348,48 @@ impl Llama {
             a.push("--mmproj".into());
             a.push(mm.to_string());
         }
+        let extra = format!("{} {}", settings["engine"]["extraArgs"].as_str().unwrap_or(""), model["extraArgs"].as_str().unwrap_or(""));
+        let has = |names: &[&str]| extra.split_whitespace().any(|t| names.iter().any(|n| t == *n || t.starts_with(&format!("{n}="))));
+        // Rencana Sumber Daya (Pengaturan → Sumber daya): hanya mengisi yang belum diatur manual per model / lewat argumen tambahan.
+        let user_ngl = matches!(model["gpuLayers"].as_i64(), Some(n) if n >= 0) || has(&["-ngl", "--n-gpu-layers", "--gpu-layers"]);
+        let planned = plan.filter(|p| p.ngl.is_some() && !user_ngl);
+        if let Some(p) = plan {
+            if p.ctx > 0 && !has(&["-c", "--ctx-size"]) {
+                if let Some(i) = a.iter().position(|x| x == "-c") {
+                    a[i + 1] = p.ctx.to_string();
+                }
+            }
+        }
         match model["gpuLayers"].as_i64() {
             Some(n) if n >= 0 => {
                 a.push("-ngl".into());
                 a.push(n.to_string());
             }
             _ => {
-                if !fit {
+                if let Some(n) = planned.and_then(|p| p.ngl) {
+                    a.push("-ngl".into());
+                    a.push(n.to_string());
+                } else if !fit {
                     a.push("-ngl".into());
                     a.push("99".into());
                 }
             }
         }
-        let extra = format!("{} {}", settings["engine"]["extraArgs"].as_str().unwrap_or(""), model["extraArgs"].as_str().unwrap_or(""));
+        if let Some(p) = planned {
+            if let Some(n) = p.n_cpu_moe {
+                if !has(&["--n-cpu-moe", "-ncmoe", "--cpu-moe", "-cmoe"]) {
+                    a.push("--n-cpu-moe".into());
+                    a.push(n.to_string());
+                }
+            }
+            if p.no_mmap && !has(&["--no-mmap"]) {
+                a.push("--no-mmap".into());
+            }
+            if p.tensor_split.len() > 1 && !has(&["--tensor-split", "-ts"]) {
+                a.push("--tensor-split".into());
+                a.push(p.tensor_split.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(","));
+            }
+        }
         a.extend(split_args(extra.trim()));
         a
     }
@@ -397,7 +426,14 @@ impl Llama {
 
         let port = free_port().map_err(|e| format!("Tidak ada port kosong: {e}"))?;
         let fit = self.supports_fit(&bin).await;
-        let args = self.build_args(model, settings, fit, port);
+        let applied = crate::resources::for_engine(model, settings, None).await;
+        if let Some(p) = &applied {
+            on_phase(Phase::new("rencana", p.summary.clone()));
+            for (level, message) in &p.notices {
+                let _ = self.bus.send(("resources".into(), json!({ "level": level, "message": message })));
+            }
+        }
+        let args = self.build_args(model, settings, fit, port, applied.as_ref());
         {
             let mut g = self.st.lock().unwrap();
             g.model_id = Some(id.clone());
@@ -413,6 +449,11 @@ impl Llama {
 
         let mut cmd = Command::new(&bin);
         cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        if let Some(p) = &applied {
+            for (k, v) in &p.env {
+                cmd.env(k, v);
+            }
+        }
         if let Some(dir) = bin.parent() {
             cmd.current_dir(dir);
         }
@@ -514,6 +555,42 @@ mod phase_tests {
 
     fn lst() -> Arc<Mutex<LState>> {
         Arc::new(Mutex::new(LState { child: None, port: 0, model_id: None, state: "idle", log: vec![], fit: None, load_dots: 0, load_phase: "", load_layers: None }))
+    }
+
+    fn applied(ngl: Option<i64>, moe: Option<u64>) -> crate::resources::Applied {
+        crate::resources::Applied { ctx: 4096, ngl, n_cpu_moe: moe, no_mmap: true, tensor_split: vec![0.7, 0.3], env: vec![], summary: String::new(), notices: vec![] }
+    }
+
+    fn llama() -> Llama {
+        Llama::new(broadcast::channel(4).0)
+    }
+
+    #[tokio::test]
+    async fn rencana_sumber_daya_mengisi_argumen() {
+        let m = json!({ "id": "x", "paths": ["/m/a.gguf"], "ctx": 16384 });
+        let a = llama().build_args(&m, &json!({}), true, 9000, Some(&applied(Some(99), Some(12)))).join(" ");
+        assert!(a.contains("-c 4096"), "{a}");
+        assert!(a.contains("-ngl 99") && a.contains("--n-cpu-moe 12") && a.contains("--no-mmap") && a.contains("--tensor-split 0.7,0.3"), "{a}");
+    }
+
+    #[tokio::test]
+    async fn pilihan_manual_menang_atas_rencana() {
+        // gpuLayers per model dan argumen tambahan pengguna tidak ditimpa
+        let m = json!({ "id": "x", "paths": ["/m/a.gguf"], "ctx": 16384, "gpuLayers": 7, "extraArgs": "--n-cpu-moe 3 --no-mmap -c 2048" });
+        let a = llama().build_args(&m, &json!({}), true, 9000, Some(&applied(Some(99), Some(12)))).join(" ");
+        assert!(a.contains("-c 16384"), "ctx model dipertahankan: {a}"); // -c di extraArgs menang (muncul belakangan)
+        assert!(a.contains("-ngl 7") && !a.contains("-ngl 99"), "{a}");
+        assert_eq!(a.matches("--n-cpu-moe").count(), 1, "{a}");
+        assert_eq!(a.matches("--no-mmap").count(), 1, "{a}");
+    }
+
+    #[tokio::test]
+    async fn tanpa_rencana_perilaku_lama() {
+        let m = json!({ "id": "x", "paths": ["/m/a.gguf"], "ctx": 8192 });
+        let fit = llama().build_args(&m, &json!({}), true, 9000, None).join(" ");
+        assert!(!fit.contains("-ngl"), "{fit}");
+        let nofit = llama().build_args(&m, &json!({}), false, 9000, None).join(" ");
+        assert!(nofit.contains("-ngl 99") && nofit.contains("-c 8192"), "{nofit}");
     }
 
     #[tokio::test]

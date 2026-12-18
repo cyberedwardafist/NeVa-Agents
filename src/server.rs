@@ -1965,6 +1965,8 @@ pub async fn start() -> io::Result<Running> {
         .route("/api/usage", get(usage_get))
         .route("/api/settings", put(put_settings))
         .route("/api/storage", get(storage_get))
+        .route("/api/resources", get(crate::resources::get_resources).put(crate::resources::put_resources))
+        .route("/api/resources/plan", post(crate::resources::post_plan))
         .route("/api/setup/info", get(setup_info))
         .route("/api/setup/storage", post(setup_storage))
         .route("/api/fs/mkdir", post(fs_mkdir))

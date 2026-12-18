@@ -173,18 +173,24 @@ fn models_root(app: &AppState) -> Result<PathBuf, ApiError> {
     app.store.dir("models").ok_or_else(|| ApiError::bad("Pilih lokasi penyimpanan dulu."))
 }
 
-fn check_free(root: &Path, need: u64) -> Result<(), ApiError> {
+/// `reserve` = sisa SSD minimum yang dijaga (Pengaturan → Sumber daya → SSD); 0 = tidak ada.
+fn check_free(root: &Path, need: u64, reserve: u64) -> Result<(), ApiError> {
     if let Some(free) = storage::disk_free(root) {
-        if need > 0 && (free as f64) < need as f64 * 1.02 + 256.0 * 1024.0 * 1024.0 {
+        if need > 0 && (free as f64) < need as f64 * 1.02 + 256.0 * 1024.0 * 1024.0 + reserve as f64 {
             return Err(ApiError::bad(format!(
-                "Ruang disk kurang: butuh ± {:.1} GB, tersisa {:.1} GB di {}.",
+                "Ruang disk kurang: butuh ± {:.1} GB{}, tersisa {:.1} GB di {}.",
                 need as f64 / 1e9,
+                if reserve > 0 { format!(" (+ cadangan SSD {:.1} GB)", reserve as f64 / 1e9) } else { String::new() },
                 free as f64 / 1e9,
                 root.display()
             )));
         }
     }
     Ok(())
+}
+
+fn ssd_reserve(app: &AppState) -> u64 {
+    crate::resources::ssd_reserve(&app.store.load_settings())
 }
 
 pub struct ModelOpts {
@@ -214,7 +220,7 @@ pub fn create_model_job(app: &AppState, v: &Variant, o: ModelOpts) -> Result<Val
     let name = o.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| v.name.clone()).trim().to_string();
     // llama.cpp: folder model NeVa. Ollama: folder GGUF khusus (Ollama menyalin ke penyimpanannya sendiri).
     let root = if o.via == "ollama" { app.store.dir("ollamaGguf").ok_or_else(|| ApiError::bad("Pilih lokasi penyimpanan dulu."))? } else { models_root(app)? };
-    check_free(&root, v.size + o.mmproj.as_ref().map(|m| m.size).unwrap_or(0))?;
+    check_free(&root, v.size + o.mmproj.as_ref().map(|m| m.size).unwrap_or(0), ssd_reserve(app))?;
     let base = |p: &str| p.rsplit('/').next().unwrap_or("").to_string();
     let files: Vec<Value> = v.files.iter().map(|f| json!({ "name": base(&f.path), "url": f.url, "size": f.size, "sha256": f.sha256, "done": 0 })).collect();
     let mm = o.mmproj.as_ref().map(|m| json!({ "name": base(&m.path), "url": m.url, "size": m.size, "sha256": m.sha256, "done": 0 })).unwrap_or(Value::Null);
@@ -253,7 +259,7 @@ pub fn create_local_job(app: &AppState, info: &Value, o: LocalOpts) -> Result<Va
         .collect();
     let total: u64 = parts.iter().map(|p| p.1).sum::<u64>() + o.mmproj.as_ref().map(|m| m.1).unwrap_or(0);
     if o.mode == "copy" {
-        check_free(&root, total).map_err(|e| ApiError::bad(format!("{} Pilih \"Pakai di tempat\".", e.error)))?;
+        check_free(&root, total, ssd_reserve(app)).map_err(|e| ApiError::bad(format!("{} Pilih \"Pakai di tempat\".", e.error)))?;
     }
     let files: Vec<Value> = parts
         .iter()
@@ -327,7 +333,7 @@ pub fn create_extract_job(app: &AppState, model_id: &str) -> Result<Value, ApiEr
     let (_, size) = crate::tidy::model_blob(app, &m).ok_or_else(|| ApiError::bad("Model ini tidak ada (lagi) di Ollama NeVa, jadi tidak ada yang bisa diekstrak."))?;
     let name = m["name"].as_str().unwrap_or(model_id).to_string();
     let dest = free_dest(&mdir.join(EXTRACT_DIR), &gguf_file_name(&name));
-    check_free(&mdir, size)?;
+    check_free(&mdir, size, ssd_reserve(app))?;
     let fname = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let job = json!({
         "id": uid("j_"), "kind": "extract", "name": name, "modelId": model_id, "dest": s(&dest),
@@ -618,7 +624,7 @@ async fn run_uninstall(app: &AppState, id: &str) -> Result<(), JErr> {
                     };
                     let done_already = tokio::fs::metadata(&dest).await.map(|md| md.len() == size).unwrap_or(false);
                     if !done_already {
-                        check_free(&mdir, size).map_err(|e| JErr::Fail(e.error))?;
+                        check_free(&mdir, size, ssd_reserve(app)).map_err(|e| JErr::Fail(e.error))?;
                         upd(app, id, true, |j| {
                             j["stage"] = json!("ekstrak");
                             j["total"] = json!(size);

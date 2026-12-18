@@ -22,6 +22,7 @@ mod mcp;
 mod models;
 mod permissions;
 mod registry;
+mod resources;
 mod safety;
 mod runs;
 mod sandbox;

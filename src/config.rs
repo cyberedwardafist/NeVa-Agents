@@ -93,6 +93,14 @@ pub fn default_settings(workspace: Option<&Path>) -> Value {
             "tts": { "kind": "browser", "binary": "", "model": "", "url": "", "apiKey": "", "openaiModel": "tts-1", "voice": "", "rate": 1,
                      "f5": { "voiceId": "", "preset": "indof5", "ckpt": "", "vocab": "", "nfe": 32, "speed": 1, "device": "auto" } }
         },
+        "resources": {
+            "enabled": false,
+            "ram": { "maxGb": 0, "reserveGb": 0 },
+            "vram": { "maxGb": 0, "reserveGb": 0, "manualTotalGb": 0 },
+            "gpus": {},
+            "ssd": { "stream": true, "reserveGb": 0 },
+            "shrinkCtx": true
+        },
         "pythonOwn": true,
         "lan": { "share": false, "port": 8899, "key": "", "helper": "", "exec": true, "media": true, "voice": true },
         "hfToken": "",
