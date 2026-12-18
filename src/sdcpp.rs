@@ -296,7 +296,7 @@ pub async fn generate(st: &Store, workspace: Option<&Path>, a: &Value, abort: &m
     let limit = Duration::from_secs(if video { 60 * 60 } else { 20 * 60 });
     let status = tokio::select! {
         r = child.wait() => r.map_err(|e| e.to_string())?,
-        _ = abort.wait_for(|v| *v) => { let _ = child.kill().await; return Err("Dibatalkan".into()); }
+        _ = crate::chatstream::wait_abort(abort) => { let _ = child.kill().await; return Err("Dibatalkan".into()); }
         _ = tokio::time::sleep(limit) => { let _ = child.kill().await; return Err("Terlalu lama, dihentikan.".into()); }
     };
     let text = log.await.unwrap_or_default();
@@ -364,7 +364,7 @@ async fn generate_remote(settings: &Value, m: &Value, a: &Value, out: &Path, abo
     let who = if via_of(m) == "ollama" { "Ollama" } else { "Server API" };
     let resp = tokio::select! {
         r = rq.send() => r.map_err(|e| format!("{who} tidak bisa dihubungi: {e}"))?,
-        _ = abort.wait_for(|v| *v) => return Err("Dibatalkan".into()),
+        _ = crate::chatstream::wait_abort(abort) => return Err("Dibatalkan".into()),
     };
     let code = resp.status();
     let v: Value = resp.json().await.map_err(|e| format!("Balasan {who} bukan JSON: {e}"))?;
