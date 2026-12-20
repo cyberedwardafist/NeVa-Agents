@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.6.2
+
+- Menu Mode di komposer tidak lagi memuat daftar model kedua: model dipilih lewat tombol model di sebelahnya. Daftar model hanya ikut di menu Mode pada layar sempit, saat tombol model disembunyikan.
+- Mode Live: tombol X di pojok kanan atas dihapus (bertabrakan dengan tombol tema). Keluar lewat Esc atau menu Mode → Chat.
+
 ## 2.6.1
 
 - Tidak ada lagi pop-up: `modal()` dan `confirmBox()` kini membuka layar yang menggantikan isi halaman, dengan panah kembali dan bilah tindakan di bawah (Esc juga menutup). `confirm()` bawaan browser diganti.

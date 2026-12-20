@@ -253,10 +253,13 @@ const modelItems = () => {
   const list = S.state?.models || [], act = currentModel()?.id;
   return list.length ? list.map((m) => ({ label: m.name, sel: m.id === act, run: () => setActiveModel(m) })) : [{ label: 'Belum ada model', sub: 'Tambahkan di halaman Model' }];
 };
-// Pilihan mode + model dalam satu menu (di layar sempit, tombol model disembunyikan, jadi menu ini tetap bisa ganti model).
+// Menu mode (plus daftar model hanya di layar sempit, saat tombol model disembunyikan).
 function modeMenu(anchor) {
   const modeItems = ['chat', 'voice', 'live', 'standby'].map((m) => ({ label: LABEL[m], sub: DESC[m], icon: ICON[m], sel: modes.current === m, run: () => (m === 'chat' ? leave() : enter(m)) }));
-  menu(anchor, [{ head: 'Mode' }, ...modeItems, '-', { head: 'Model' }, ...modelItems()], { up: true, align: 'right' });
+  // Daftar model hanya ikut di menu ini bila tombol model terpisah disembunyikan (layar sempit); selain itu cukup satu tempat.
+  const mb = anchor.parentElement?.querySelector('.vc-model');
+  const modelGone = !mb || getComputedStyle(mb).display === 'none';
+  menu(anchor, modelGone ? [{ head: 'Mode' }, ...modeItems, '-', { head: 'Model' }, ...modelItems()] : [{ head: 'Mode' }, ...modeItems], { up: true, align: 'right' });
 }
 
 function dots(canvas, getState) {
@@ -361,7 +364,7 @@ function buildOverlay(mode) {
   const aiLn = h('div', { class: 'vo-ai' }), apBox = h('div', { class: 'vo-ap' });
   const btnEnd = h('button', { class: 'vo-x', type: 'button', title: 'Selesai — kembali ke chat (Esc)', 'aria-label': 'Selesai', onclick: () => leave() }, icon('x'));
   const btnSide = h('button', { class: 'ic-btn vo-side', type: 'button', title: 'Buka sidebar (Ctrl B)', 'aria-label': 'Buka/tutup sidebar', onclick: toggleSidebar }, icon('panel'));
-  const top = h('div', { class: 'vo-top' }, btnSide, h('span', { class: 'vo-mode' }, icon(live ? 'live' : 'voice'), live ? 'Live' : 'Voice'), h('span', { class: 'sp' }), btnEnd);
+  const top = h('div', { class: 'vo-top' }, btnSide, h('span', { class: 'vo-mode' }, icon(live ? 'live' : 'voice'), live ? 'Live' : 'Voice'), h('span', { class: 'sp' }), live ? null : btnEnd); // Live: tanpa tombol X (bertabrakan dengan tombol tema); keluar lewat menu Mode → Chat atau Esc
   const center = h('div', { class: 'vo-center' }, apBox, aiLn);
   const dockRow = h('div', { class: 'vo-dockrow' });
   let btnCam, btnScr, btnFlip, btnPause, offMsg, capT = 0;
