@@ -1,4 +1,4 @@
-import { h, icon, markSvg, menu, modal, toast, bytes } from './util.js';
+import { h, icon, markSvg, menu, modal, toast, bytes, confirmBox } from './util.js';
 import { toggleSidebar } from './sidebar.js';
 import { get, post, patch, put } from './api.js';
 import { S, on, emit, activeModel } from './store.js';
@@ -218,7 +218,7 @@ function renderTop() {
   V.top.replaceChildren(
     h('button', { class: 'ic-btn burger', onclick: toggleSidebar, 'aria-label': 'Buka/tutup sidebar', title: 'Buka/tutup sidebar (Ctrl B)' }, icon('menu')),
     chat ? h('input', { class: 'title-edit', value: chat.title, onchange: async (e) => { const t = e.target.value.trim() || chat.title; chat.title = t; await patch(`/api/chats/${chat.id}`, { title: t }); emit('chats'); }, 'aria-label': 'Judul percakapan' }) : h('h1', {}, ''),
-    chat ? h('button', { class: 'ic-btn', title: 'Hapus percakapan', onclick: async () => { if (!confirm('Hapus percakapan ini?')) return; await fetch(`/api/chats/${chat.id}`, { method: 'DELETE' }); emit('chats'); location.hash = '#/'; } }, icon('trash')) : null,
+    chat ? h('button', { class: 'ic-btn', title: 'Hapus percakapan', onclick: async () => { if (!(await confirmBox('Hapus percakapan ini?', 'Percakapan dihapus permanen.'))) return; await fetch(`/api/chats/${chat.id}`, { method: 'DELETE' }); emit('chats'); location.hash = '#/'; } }, icon('trash')) : null,
   );
 }
 

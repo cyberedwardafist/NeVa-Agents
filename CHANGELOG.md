@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.6.1
+
+- Tidak ada lagi pop-up: `modal()` dan `confirmBox()` kini membuka layar yang menggantikan isi halaman, dengan panah kembali dan bilah tindakan di bawah (Esc juga menutup). `confirm()` bawaan browser diganti.
+- Pemasangan skill, server MCP, konektor, dan repo berupa layar: isi form, proses (mengambil, mengekstrak, memeriksa, catatan), lalu Setujui/Tolak; selesai atau ditolak kembali ke daftar.
+- Kontrol bawaan browser diberi gaya NeVa: input angka (stepper), pilihan (menu sendiri), slider, kotak centang, radio, kolom cari.
+- Pemeriksaan keamanan di luar halaman Ekstensi tampil di layar penuh, bukan dialog.
+
 ## 2.6.0
 
 - Kenaikan versi dari 2.5.9 ke 2.6.0 (rilis ini memuat perubahan yang sebelumnya bernomor 2.6.2 dan 2.6.3).

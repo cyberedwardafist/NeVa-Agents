@@ -1,6 +1,7 @@
 // Tab "Repo": ruang kerja terisolasi (neva-box) + repo orang lain yang dijalankan di dalamnya.
 import { h, icon, toast, confirmBox, modal } from './util.js';
-import { get, post, put, del } from './api.js';
+import { get, post, put, del, api } from './api.js';
+import { installFlow } from './flow.js';
 import { postGuarded } from './safety.js';
 
 let pollT = null;
@@ -19,7 +20,7 @@ export async function repoTab(box) {
     try { [st, rp] = await Promise.all([get('/api/box'), get('/api/repos')]); }
     catch (e) { root.replaceChildren(h('div', { class: 'callout err' }, e.message)); return; }
     try { lan = await get('/api/lan'); } catch { lan = null; } // tanpa info LAN, sakelar laptop 2 tidak tampil
-    root.replaceChildren(wherePanel(st, lan, paint), boxCard(st, paint), st.ready ? repoSection(rp.repos, paint, st.where === 'helper') : introRepo());
+    root.replaceChildren(wherePanel(st, lan, paint), boxCard(st, paint), st.ready ? repoSection(rp.repos, paint, st.where === 'helper', root) : introRepo());
     if (st.install?.running) { stopRepoPoll(); pollT = setTimeout(paint, 1500); }
   };
   await paint();
@@ -222,9 +223,9 @@ async function openLog() {
 }
 
 // ---------- daftar repo ----------
-function repoSection(repos, reload, remote) {
+function repoSection(repos, reload, remote, host) {
   const wrap = h('div');
-  const bar = h('div', { class: 'apps-bar' }, h('span', { class: 'small muted' }, `${repos.length} repo${remote ? ' · ruang kerja di laptop 2' : ''}`), h('span', { class: 'grow' }), h('button', { class: 'btn pri', onclick: () => openAdd(reload) }, icon('plus'), 'Tambah repo'));
+  const bar = h('div', { class: 'apps-bar' }, h('span', { class: 'small muted' }, `${repos.length} repo${remote ? ' · ruang kerja di laptop 2' : ''}`), h('span', { class: 'grow' }), h('button', { class: 'btn pri', onclick: () => openAdd(reload, host) }, icon('plus'), 'Tambah repo'));
   const list = repos.length
     ? h('div', { class: 'sgrid' }, repos.map((r) => repoRow(r, reload)))
     : h('div', { class: 'empty' }, h('b', {}, 'Belum ada repo'), 'Tekan Tambah repo lalu tempel alamat GitHub atau pilih berkas zip lewat tombol folder. NeVa memindainya dulu. Setelah itu cukup minta lewat chat, mis. "pasang dan jalankan repo X".');
@@ -241,11 +242,11 @@ function repoRow(r, reload) {
     h('span', { class: `tag ${badge[1]}`, style: { flex: 'none' } }, badge[0]));
 }
 
-function openAdd(reload) {
+/** Layar tambah repo (menggantikan daftar, bukan pop-up). */
+function openAdd(reload, host) {
   let picked = null; // berkas .zip yang dipilih lewat tombol folder (File dari penjelajah berkas)
-  const IDLE = 'Ambil & periksa';
   const src = h('input', { class: 'inp mono', placeholder: 'https://github.com/pemilik/repo   atau   D:\\folder\\repo', spellcheck: 'false' });
-  const btn = h('button', { class: 'btn pri' }, IDLE);
+  let source = '';
 
   // zip: tombol kotak kecil berikon folder -> membuka penjelajah berkas, seperti tombol unggah
   const fileIn = h('input', { type: 'file', accept: '.zip,application/zip,application/x-zip-compressed', hidden: true });
@@ -269,11 +270,6 @@ function openAdd(reload) {
     setPicked(f);
   });
 
-  const m = modal(h('div', {}, h('h2', {}, 'Tambah repo'), h('p', { class: 'lead' }, 'Repo diambil ke dalam ruang kerja (bukan ke komputermu) dan dipindai sebelum apa pun dijalankan. Alamat repo harus https biasa. Folder di komputermu bisa ditulis lokasinya; berkas .zip dipilih lewat tombol folder.'),
-    h('div', { class: 'field' }, h('label', {}, 'Alamat repo atau lokasi folder'), src),
-    h('div', { class: 'field' }, h('label', {}, 'Atau unggah berkas zip'), h('div', { class: 'zip-row' }, pickBtn, zipHint, zipChip), fileIn),
-    h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: () => m.close() }, 'Batal'), btn)));
-
   // zip dikirim ke penyimpanan NeVa dulu (penjelajah berkas hanya memberi isi berkas, bukan lokasinya), lalu diperiksa seperti biasa
   const upload = async (f) => {
     const r = await fetch(`/api/upload?name=${encodeURIComponent(f.name)}`, { method: 'POST', body: f, credentials: 'same-origin', headers: { 'Content-Type': 'application/octet-stream' } });
@@ -281,20 +277,24 @@ function openAdd(reload) {
     if (!r.ok) throw new Error(j.error || `Galat ${r.status}`);
     return j.path;
   };
-  const go = async () => {
-    if (!picked && !src.value.trim()) return toast('Isi alamat repo, atau pilih berkas zip lewat tombol folder.', 'err');
-    btn.disabled = true;
-    try {
-      let source = src.value.trim();
-      if (picked) { btn.textContent = 'Mengunggah zip…'; source = await upload(picked); }
-      btn.textContent = 'Mengambil dan memindai…';
-      const r = await postGuarded('/api/repos', { source });
-      if (!r) { btn.disabled = false; btn.textContent = IDLE; return; }
-      m.close(); toast(`Repo ${r.id} ditambahkan. Sekarang minta lewat chat untuk memasang/menjalankannya.`, 'ok'); reload();
-    } catch (e) { toast(e.message, 'err'); btn.disabled = false; btn.textContent = IDLE; }
-  };
-  btn.onclick = go; src.addEventListener('keydown', (e) => e.key === 'Enter' && go());
-  setTimeout(() => src.focus(), 30);
+  const flow = installFlow(host, {
+    title: 'Tambah repo',
+    lead: 'Repo diambil ke dalam ruang kerja (bukan ke komputermu) dan dipindai sebelum apa pun dijalankan. Alamat repo harus https biasa. Folder di komputermu bisa ditulis lokasinya; berkas .zip dipilih lewat tombol folder.',
+    submitLabel: 'Ambil & periksa',
+    installLabel: 'Menambahkan repo',
+    form: h('div', {},
+      h('div', { class: 'field' }, h('label', {}, 'Alamat repo atau lokasi folder'), src),
+      h('div', { class: 'field' }, h('label', {}, 'Atau unggah berkas zip'), h('div', { class: 'zip-row' }, pickBtn, zipHint, zipChip), fileIn)),
+    focus: src,
+    steps: () => (picked ? ['Mengunggah zip', 'Mengambil ke ruang kerja', 'Memindai keamanan'] : ['Mengambil ke ruang kerja', 'Memindai keamanan']),
+    validate: () => (!picked && !src.value.trim() ? 'Isi alamat repo, atau pilih berkas zip lewat tombol folder.' : null),
+    prepare: async (note) => { source = src.value.trim(); if (picked) { note('Mengunggah zip…'); source = await upload(picked); } },
+    request: (extra) => api('POST', '/api/repos', { source, ...extra }),
+    discard: (token) => post('/api/repos/discard', { token }).catch(() => {}),
+    doneMsg: (r) => `Repo ${r.id} ditambahkan. Sekarang minta lewat chat untuk memasang/menjalankannya.`,
+    onExit: reload,
+  });
+  src.addEventListener('keydown', (e) => e.key === 'Enter' && flow.submit());
 }
 
 function openDetail(r, reload) {

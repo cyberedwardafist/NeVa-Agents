@@ -145,14 +145,43 @@ export function menu(anchor, items, { align = 'left', up = false } = {}) {
   return m;
 }
 
+// Tidak ada pop-up: modal() membuka layar yang menggantikan isi halaman (#main), dengan panah kembali di kiri atas.
+// Judul (h2) dan teks pengantar diangkat ke atas, tombol di .foot menjadi bilah tindakan di bawah. Esc / panah = tutup.
+const modalStack = [];
 export function modal(content, { onClose } = {}) {
-  const root = document.getElementById('modal-root');
-  const scrim = h('div', { class: 'scrim', onmousedown: (e) => { if (e.target === scrim) close(); } }, h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true' }, content));
-  const close = () => { scrim.remove(); document.removeEventListener('keydown', key); onClose?.(); };
-  const key = (e) => { if (e.key === 'Escape') close(); };
-  document.addEventListener('keydown', key);
-  root.append(scrim);
-  return { close, el: scrim };
+  const main = document.getElementById('main') || document.body;
+  const hidden = [...main.children].map((c) => [c, c.style.display]); hidden.forEach(([c]) => { c.style.display = 'none'; });
+  const back = h('button', { class: 'flow-back', type: 'button', title: 'Kembali', 'aria-label': 'Kembali', onclick: () => close() }, icon('back'));
+  const top = h('div', { class: 'flow-top' }, back);
+  const own = content.querySelector?.(':scope > h2');
+  if (own) top.append(own);
+  const lead = content.querySelector?.(':scope > .lead, :scope > * > .lead');
+  const leadEl = own && lead && lead.parentElement === content ? lead : null;
+  const foot = [...(content.querySelectorAll?.(':scope > .foot, :scope > * > .foot') || [])].pop();
+  const card = h('div', { class: 'flow-card flow-modal-card' }, content);
+  const view = h('div', { class: 'flow flow-takeover', role: 'dialog', 'aria-modal': 'true' }, top);
+  if (leadEl) { leadEl.classList.add('flow-lead'); view.append(leadEl); }
+  view.append(card);
+  if (foot) { foot.classList.remove('foot'); foot.classList.add('flow-bar'); view.append(foot); }
+  let closed = false;
+  const api = {};
+  const close = () => {
+    if (closed) return; closed = true;
+    document.removeEventListener('keydown', key, true);
+    const i = modalStack.indexOf(api); if (i >= 0) modalStack.splice(i, 1);
+    view.remove(); hidden.forEach(([c, d]) => { c.style.display = d; });
+    onClose?.();
+  };
+  const key = (e) => {
+    if (!view.isConnected) { close(); return; } // halaman diganti dari luar
+    if (e.key === 'Escape' && modalStack[modalStack.length - 1] === api && !document.querySelector('.selmenu')) { e.preventDefault(); e.stopPropagation(); close(); }
+  };
+  document.addEventListener('keydown', key, true);
+  Object.assign(api, { close, el: view });
+  modalStack.push(api);
+  main.append(view);
+  view.scrollTop = 0;
+  return api;
 }
 
 export function confirmBox(title, text, okLabel = 'Hapus', danger = true) {

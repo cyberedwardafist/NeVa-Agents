@@ -1,6 +1,7 @@
 import { h, icon, toast, confirmBox, modal } from './util.js';
 import { toggleSidebar } from './sidebar.js';
-import { get, post, del } from './api.js';
+import { get, post, del, api } from './api.js';
+import { installFlow } from './flow.js';
 import { postGuarded } from './safety.js';
 import { S, emit } from './store.js';
 import { skillMode, setSkillMode } from './skillpick.js';
@@ -8,10 +9,13 @@ import { refresh } from './models.js';
 import { repoTab, stopRepoPoll } from './repo.js';
 
 let tab = 'skill';
+let curBody = null; // isi tab yang aktif: layar pemasangan menggantikan isi ini, lalu daftar dimuat ulang
+const rerender = () => ({ skill: skillTab, mcp: mcpTab, konektor: connTab, repo: repoTab })[tab](curBody).catch((e) => curBody.replaceChildren(h('div', { class: 'callout err' }, e.message)));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function mountExt(main, sub) {
   if (['skill', 'mcp', 'konektor', 'repo'].includes(sub)) tab = sub;
-  const body = h('div');
+  const body = h('div'); curBody = body;
   const tabs = h('div', { class: 'tabs' }, [['skill', 'Skill'], ['mcp', 'Server MCP'], ['konektor', 'Konektor'], ['repo', 'Repo']].map(([k, l]) => h('button', { class: tab === k ? 'on' : '', onclick: () => { location.hash = `#/ekstensi/${k}`; } }, l)));
   const root = h('div', { class: 'page' }, h('div', { class: 'page-in' }, h('h1', {}, 'Ekstensi'),
     h('p', { class: 'lead' }, 'Tambahkan kemampuan untuk NeVa: skill (instruksi kerja), server MCP (alat eksternal), konektor (aplikasi yang dihubungkan ke NeVa), dan repo (program orang lain yang dijalankan di ruang kerja terisolasi).'), tabs, body));
@@ -29,24 +33,23 @@ const SK_AUTO_OPEN = 6; // grup dengan skill lebih banyak dari ini tertutup seca
 const hueOf = (s) => { let x = 0; for (const c of String(s)) x = (x * 31 + c.charCodeAt(0)) >>> 0; return `hsl(${x % 360} 45% 46%)`; };
 const srcLabel = (s) => (s === 'lokal' ? 'Lokal' : s.replace('__', ' / '));
 
-/** Dialog pasang skill dari GitHub. done() setelah selesai. */
-function openInstallSkill(done) {
+/** Layar pasang skill dari GitHub (menggantikan daftar, bukan pop-up). */
+function openInstallSkill() {
   const url = h('input', { class: 'inp mono', placeholder: 'https://github.com/pemilik/repo', spellcheck: 'false' });
-  const btn = h('button', { class: 'btn pri' }, 'Pasang');
-  const m = modal(h('div', {}, h('h2', {}, 'Pasang skill dari GitHub'), h('p', { class: 'lead' }, 'NeVa mengunduh repo, mencari semua folder yang berisi SKILL.md, lalu memasangnya. Formatnya sama dengan skill Claude.'),
-    h('div', { class: 'field' }, h('label', {}, 'Alamat repo'), url, h('span', { class: 'hl' }, 'Bisa juga menunjuk subfolder: github.com/pemilik/repo/tree/main/nama-folder')),
-    h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: () => m.close() }, 'Batal'), btn)));
-  const go = async () => {
-    if (!url.value.trim()) return toast('Isi alamat repo dulu.', 'err');
-    btn.disabled = true; btn.textContent = 'Mengunduh…';
-    try {
-      const r = await postGuarded('/api/skills/install', { url: url.value.trim() });
-      if (!r) { btn.disabled = false; btn.textContent = 'Pasang'; return; } // dibatalkan di pemeriksaan keamanan
-      m.close(); toast(`${r.count} skill terpasang dari ${srcLabel(r.source)}`, 'ok'); await refresh(); done(); }
-    catch (e) { toast(e.message, 'err'); btn.disabled = false; btn.textContent = 'Pasang'; }
-  };
-  btn.onclick = go; url.addEventListener('keydown', (e) => e.key === 'Enter' && go());
-  setTimeout(() => url.focus(), 30);
+  const flow = installFlow(curBody, {
+    title: 'Pasang skill dari GitHub',
+    lead: 'NeVa mengunduh repo, mencari semua folder yang berisi SKILL.md, lalu memasangnya. Formatnya sama dengan skill Claude.',
+    form: h('div', { class: 'field' }, h('label', {}, 'Alamat repo'), url, h('span', { class: 'hl' }, 'Bisa juga menunjuk subfolder: github.com/pemilik/repo/tree/main/nama-folder')),
+    focus: url,
+    steps: ['Mengambil repo dari GitHub', 'Mengekstrak arsip', 'Memeriksa keamanan'],
+    validate: () => (url.value.trim() ? null : 'Isi alamat repo dulu.'),
+    request: (extra) => api('POST', '/api/skills/install', { url: url.value.trim(), ...extra }),
+    discard: (token) => post('/api/skills/discard', { token }).catch(() => {}),
+    doneMsg: (r) => `${r.count} skill terpasang dari ${srcLabel(r.source)}`,
+    onDone: () => refresh(),
+    onExit: rerender,
+  });
+  url.addEventListener('keydown', (e) => e.key === 'Enter' && flow.submit());
 }
 
 /** Dialog rincian satu skill: isi, berkas pendukung, hapus. */
@@ -118,7 +121,7 @@ async function skillTab(box) {
       : 'Otomatis: NeVa memuat skill yang cocok sendiri. Kamu tetap bisa menyematkan skill ke pesan dengan mengetik / di kotak chat.')),
     h('div', { class: 'seg' }, [['otomatis', 'Otomatis'], ['tanya', 'Tanya dulu']].map(([k, l]) => h('button', { class: `chip ${skillMode() === k ? 'on' : ''}`, onclick: async () => { if (skillMode() === k) return; try { await setSkillMode(k); } catch (e) { toast(e.message, 'err'); } paintMode(); } }, l))));
   paintMode();
-  box.replaceChildren(modeRow, h('div', { class: 'apps-bar' }, q, sum, h('span', { class: 'grow' }), h('button', { class: 'btn pri', onclick: () => openInstallSkill(load) }, icon('plus'), 'Pasang skill')), chips, grid);
+  box.replaceChildren(modeRow, h('div', { class: 'apps-bar' }, q, sum, h('span', { class: 'grow' }), h('button', { class: 'btn pri', onclick: () => openInstallSkill() }, icon('plus'), 'Pasang skill')), chips, grid);
   paintChips();
   await load();
 }
@@ -166,7 +169,7 @@ async function mcpTab(box, fresh) {
   if (!fresh) getLan().then((l) => { const was = lastLan?.paired; lastLan = l; if (l && (l.paired || was) && tab === 'mcp' && box.isConnected) mcpTab(box, l); });
   box.replaceChildren(
     h('div', { class: 'apps-bar' }, h('span', { class: 'small muted' }, `${servers.length} server · ${servers.filter((s) => s.status === 'siap').length} tersambung`), h('span', { class: 'grow' }),
-      h('button', { class: 'btn pri', onclick: () => openAddCustom(reload) }, icon('plus'), 'Tambah server')),
+      h('button', { class: 'btn pri', onclick: () => openAddCustom() }, icon('plus'), 'Tambah server')),
     servers.length ? h('div', { class: 'list' }, servers.map((s) => h('div', { class: 'li' },
       h('span', { class: `adot ${STATUS[s.status]?.[0] || ''}` }),
       h('div', { class: 'grow' }, h('b', {}, s.name), s.runOn === 'helper' && s.remote ? h('span', { class: 'tag', style: { marginLeft: '8px' } }, 'di laptop 2') : null, h('span', { class: 'wrap' }, s.error ? `Galat: ${s.error}` : `${s.status} · ${s.tools.length} alat${s.tools.length ? ': ' + s.tools.slice(0, 5).map((t) => t.name).join(', ') + (s.tools.length > 5 ? '…' : '') : ''}`), h('span', {}, s.config.url || `${s.config.command} ${(s.config.args || []).join(' ')}`)),
@@ -186,8 +189,8 @@ const STATUS = { siap: ['ok', 'Terhubung'], menyambung: ['busy', 'Menyambung…'
 function splitArgs(s) { return [...String(s).matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3]); }
 function parseKV(text, sep) { const o = {}; for (const line of String(text).split('\n')) { const i = line.indexOf(sep); if (i > 0 && line.trim()) o[line.slice(0, i).trim()] = line.slice(i + 1).trim(); } return o; }
 
-/** Dialog hubungkan/perbarui satu aplikasi dari katalog. done() dipanggil setelah tersimpan. */
-export function openConnect(app, done) {
+/** Layar hubungkan/perbarui satu aplikasi dari katalog (menggantikan daftar, bukan pop-up). */
+export function openConnect(app) {
   const cur = S.state.settings.connectors?.[app.id] || {};
   const inputs = {};
   const fields = (app.fields || []).map((f) => {
@@ -196,21 +199,21 @@ export function openConnect(app, done) {
     inputs[f.key] = h('input', { class: 'inp', type: f.secret ? 'password' : 'text', value: val, placeholder: f.secret && app.kind === 'builtin' && cur[f.key] ? 'tersimpan — kosongkan bila tidak diubah' : (f.placeholder || ''), autocomplete: 'off', spellcheck: 'false' });
     return h('div', { class: 'field' }, h('label', {}, f.label, f.optional ? h('span', { class: 'faint', style: { fontWeight: 400 } }, ' (opsional)') : null), inputs[f.key], f.hint ? h('span', { class: 'hl' }, f.hint) : null);
   });
-  const btn = h('button', { class: 'btn pri' }, app.kind === 'mcp' ? 'Hubungkan' : 'Simpan & aktifkan');
-  const m = modal(h('div', {}, h('div', { class: 'appmodal-h' }, h('div', { class: 'appav', style: { '--c': app.color } }, initials(app.name)), h('div', {}, h('h2', {}, app.name), h('p', { class: 'lead', style: { margin: 0 } }, app.desc))),
-    app.help ? h('div', { class: 'callout', style: { marginTop: '14px' } }, app.help) : null,
-    fields.length ? h('div', { style: { marginTop: '16px' } }, fields) : h('p', { class: 'small muted', style: { marginTop: '14px' } }, 'Tidak ada yang perlu diisi. Tekan Hubungkan.'),
-    h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: () => m.close() }, 'Batal'), btn)));
-  btn.onclick = async () => {
-    const values = Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value]));
-    btn.disabled = true; btn.textContent = 'Menghubungkan…';
-    try {
-      if (!(await postGuarded(`/api/apps/${app.id}/connect`, { values }))) { btn.disabled = false; btn.textContent = app.kind === 'mcp' ? 'Hubungkan' : 'Simpan & aktifkan'; return; } // dibatalkan di pemeriksaan keamanan
-      m.close(); toast(`${app.name} dihubungkan`, 'ok'); await refresh(); done?.();
-    }
-    catch (e) { toast(e.message, 'err'); btn.disabled = false; btn.textContent = app.kind === 'mcp' ? 'Hubungkan' : 'Simpan & aktifkan'; }
-  };
-  setTimeout(() => Object.values(inputs)[0]?.focus(), 30);
+  installFlow(curBody, {
+    title: app.name,
+    lead: app.desc,
+    submitLabel: app.kind === 'mcp' ? 'Hubungkan' : 'Simpan & aktifkan',
+    installLabel: 'Menghubungkan',
+    form: h('div', {}, app.help ? h('div', { class: 'callout', style: { marginTop: 0 } }, app.help) : null,
+      fields.length ? h('div', { style: { marginTop: '8px' } }, fields) : h('p', { class: 'small muted' }, 'Tidak ada yang perlu diisi. Tekan Hubungkan.')),
+    focus: Object.values(inputs)[0],
+    steps: ['Memeriksa isian', 'Memeriksa keamanan'],
+    request: (extra) => api('POST', `/api/apps/${app.id}/connect`, { values: Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value])), ...extra }),
+    discard: (token) => post('/api/skills/discard', { token }).catch(() => {}),
+    doneMsg: () => `${app.name} dihubungkan`,
+    onDone: () => refresh(),
+    onExit: rerender,
+  });
 }
 
 /** Dialog kelola aplikasi yang sudah terhubung. e = { app?, server?, builtinOn? } */
@@ -225,7 +228,7 @@ function openManage(e, reload) {
     acts.push(h('button', { class: 'btn', onclick: act(() => post(`/api/mcp/${s.name}/restart`), 'Menyambung ulang') }, icon('refresh'), 'Sambung ulang'));
     acts.push(h('button', { class: 'btn', onclick: act(() => post(`/api/mcp/${s.name}/toggle`, { disabled: s.status !== 'mati' }), s.status === 'mati' ? 'Dinyalakan' : 'Dimatikan') }, s.status === 'mati' ? 'Nyalakan' : 'Matikan'));
   }
-  if (app && (app.fields || []).length) acts.push(h('button', { class: 'btn', onclick: () => { m.close(); openConnect(app, reload); } }, 'Ubah pengaturan'));
+  if (app && (app.fields || []).length) acts.push(h('button', { class: 'btn', onclick: () => { m.close(); openConnect(app); } }, 'Ubah pengaturan'));
   acts.push(h('button', { class: 'btn danger', onclick: async () => {
     if (!(await confirmBox(`Putuskan ${name}?`, app?.kind === 'builtin' ? 'Konektor dinonaktifkan; isian pengaturan tetap tersimpan.' : 'Konfigurasinya dihapus dan alatnya tidak lagi tersedia untuk NeVa.', 'Putuskan'))) return;
     await act(() => (app ? post(`/api/apps/${app.id}/disconnect`) : del(`/api/mcp/${s.name}`)), `${name} diputus`)();
@@ -239,8 +242,8 @@ function openManage(e, reload) {
     h('div', { class: 'foot', style: { justifyContent: 'space-between', flexWrap: 'wrap' } }, h('div', { class: 'inline', style: { margin: 0, flexWrap: 'wrap' } }, acts), h('button', { class: 'btn', onclick: () => m.close() }, 'Tutup'))));
 }
 
-/** Dialog tambah aplikasi kustom (server MCP apa pun). */
-function openAddCustom(reload) {
+/** Layar tambah aplikasi kustom (server MCP apa pun), menggantikan daftar. */
+function openAddCustom() {
   let mode = 'cmd';
   const name = h('input', { class: 'inp', placeholder: 'mis. aplikasi-saya', spellcheck: 'false' });
   const cmd = h('input', { class: 'inp mono', placeholder: 'npx', spellcheck: 'false' });
@@ -262,35 +265,38 @@ function openAddCustom(reload) {
   const nameUrl = panes.url.querySelector('input');
   const seg = h('div', { class: 'tabs', style: { margin: '14px 0' } }, [['cmd', 'Program lokal'], ['url', 'Alamat URL'], ['json', 'Tempel JSON']].map(([k, l]) => h('button', { class: k === mode ? 'on' : '', onclick: (ev) => { mode = k; seg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === ev.currentTarget)); for (const [pk, p] of Object.entries(panes)) p.style.display = pk === k ? '' : 'none'; } }, l)));
   for (const [k, p] of Object.entries(panes)) p.style.display = k === 'cmd' ? '' : 'none';
-  const go = h('button', { class: 'btn pri' }, 'Tambahkan');
-  const m = modal(h('div', {}, h('h2', {}, 'Tambah aplikasi'), h('p', { class: 'lead' }, 'Hubungkan aplikasi atau layanan apa pun yang punya server MCP. Alatnya otomatis tersedia untuk NeVa.'), seg, panes.cmd, panes.url, panes.json,
-    h('p', { class: 'small muted' }, 'Mencari server lain? Daftar server MCP komunitas: ', h('a', { href: 'https://github.com/modelcontextprotocol/servers', target: '_blank', rel: 'noopener' }, 'github.com/modelcontextprotocol/servers')),
-    h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: () => m.close() }, 'Batal'), go)));
-  go.onclick = async () => {
-    try {
-      let config;
-      if (mode === 'json') { try { config = JSON.parse(json.value); } catch (e) { throw new Error('JSON tidak valid: ' + e.message); } }
-      else {
-        const nm = (mode === 'cmd' ? name : nameUrl).value.trim();
-        if (!nm) throw new Error('Isi nama aplikasi.');
-        if (mode === 'cmd') { if (!cmd.value.trim()) throw new Error('Isi perintah.'); config = { mcpServers: { [nm]: { command: cmd.value.trim(), args: splitArgs(args.value), env: parseKV(env.value, '='), runOn: runOn.value } } }; }
-        else { if (!url.value.trim()) throw new Error('Isi alamat URL.'); config = { mcpServers: { [nm]: { url: url.value.trim(), headers: parseKV(hdr.value, ':') } } }; }
-      }
-      go.disabled = true; go.textContent = 'Menambahkan…';
-      const r = await postGuarded('/api/mcp', { config });
-      if (!r) { go.disabled = false; go.textContent = 'Tambahkan'; return; } // dibatalkan di pemeriksaan keamanan
-      m.close(); toast(`Ditambahkan: ${r.added.join(', ')}`, 'ok'); await refresh(); reload();
-    } catch (e) { toast(e.message, 'err'); go.disabled = false; go.textContent = 'Tambahkan'; }
+  const build = () => {
+    if (mode === 'json') { try { return JSON.parse(json.value); } catch (e) { throw new Error('JSON tidak valid: ' + e.message); } }
+    const nm = (mode === 'cmd' ? name : nameUrl).value.trim();
+    if (!nm) throw new Error('Isi nama aplikasi.');
+    if (mode === 'cmd') { if (!cmd.value.trim()) throw new Error('Isi perintah.'); return { mcpServers: { [nm]: { command: cmd.value.trim(), args: splitArgs(args.value), env: parseKV(env.value, '='), runOn: runOn.value } } }; }
+    if (!url.value.trim()) throw new Error('Isi alamat URL.');
+    return { mcpServers: { [nm]: { url: url.value.trim(), headers: parseKV(hdr.value, ':') } } };
   };
+  installFlow(curBody, {
+    title: 'Tambah aplikasi',
+    lead: 'Hubungkan aplikasi atau layanan apa pun yang punya server MCP. Alatnya otomatis tersedia untuk NeVa.',
+    submitLabel: 'Tambahkan',
+    installLabel: 'Menambahkan',
+    form: h('div', {}, seg, panes.cmd, panes.url, panes.json,
+      h('p', { class: 'small muted' }, 'Mencari server lain? Daftar server MCP komunitas: ', h('a', { href: 'https://github.com/modelcontextprotocol/servers', target: '_blank', rel: 'noopener' }, 'github.com/modelcontextprotocol/servers'))),
+    focus: name,
+    steps: ['Memeriksa isian', 'Memeriksa keamanan'],
+    validate: () => { try { build(); return null; } catch (e) { return e.message; } },
+    request: (extra) => api('POST', '/api/mcp', { config: build(), ...extra }),
+    discard: (token) => post('/api/skills/discard', { token }).catch(() => {}),
+    doneMsg: (r) => `Ditambahkan: ${r.added.join(', ')}`,
+    onDone: async () => { await refresh(); await sleep(600); },
+    onExit: rerender,
+  });
 }
-
 function appCard(e, reload) {
   const a = e.app; const s = e.server;
   const name = a?.name || s.name;
   const on = !!(s || e.builtinOn);
   const [tone, label] = s ? (STATUS[s.status] || ['', s.status]) : e.builtinOn ? ['ok', 'Aktif'] : [null, null];
   const sub = a?.cat || 'Kustom';
-  return h('button', { class: 'appcard', onclick: () => (on ? openManage(e, reload) : openConnect(a, reload)) },
+  return h('button', { class: 'appcard', onclick: () => (on ? openManage(e, reload) : openConnect(a)) },
     h('div', { class: 'top' }, h('div', { class: 'appav', style: { '--c': a?.color || '#64748b' } }, initials(name)), h('div', { style: { minWidth: 0 } }, h('b', {}, name), h('div', { class: 'sub' }, sub))),
     h('p', {}, a?.desc || (s.config.url || `${s.config.command} ${(s.config.args || []).join(' ')}`)),
     on ? h('div', { class: 'st' }, h('span', { class: `adot ${tone}` }), label, s?.status === 'siap' ? h('span', { class: 'faint' }, `· ${s.tools.length} alat`) : null, h('span', { class: 'faint', style: { marginLeft: 'auto' } }, 'Kelola'))
@@ -320,7 +326,7 @@ async function connTab(box) {
     const shown = all.filter(match);
     const on = shown.filter((e) => e.server || e.builtinOn); const off = shown.filter((e) => !(e.server || e.builtinOn));
     sum.textContent = `${all.filter((e) => e.server || e.builtinOn).length} terhubung · ${data.apps.length} tersedia`;
-    const add = h('button', { class: 'appcard add', onclick: () => openAddCustom(load) }, icon('plus'), h('b', {}, 'Tambah aplikasi lain'), h('span', { class: 'small' }, 'Server MCP apa pun: program lokal, URL, atau JSON'));
+    const add = h('button', { class: 'appcard add', onclick: () => openAddCustom() }, icon('plus'), h('b', {}, 'Tambah aplikasi lain'), h('span', { class: 'small' }, 'Server MCP apa pun: program lokal, URL, atau JSON'));
     grid.replaceChildren(
       on.length ? h('div', {}, h('div', { class: 'apps-h' }, `TERHUBUNG (${on.length})`), h('div', { class: 'agrid' }, on.map((e) => appCard(e, load)))) : null,
       off.length ? h('div', {}, h('div', { class: 'apps-h' }, on.length ? 'TERSEDIA' : `TERSEDIA (${off.length})`), h('div', { class: 'agrid' }, off.map((e) => appCard(e, load)))) : null,
@@ -337,7 +343,7 @@ async function connTab(box) {
       if (servers.some((s) => s.status === 'menyambung')) pollT = setTimeout(() => { if (box.isConnected) load(); }, 1200);
     } catch (err) { grid.replaceChildren(h('div', { class: 'callout err' }, err.message)); }
   }
-  box.replaceChildren(h('div', { class: 'apps-bar' }, q, sum, h('span', { class: 'grow' }), h('button', { class: 'btn pri', onclick: () => openAddCustom(load) }, icon('plus'), 'Tambah aplikasi')), cats, grid);
+  box.replaceChildren(h('div', { class: 'apps-bar' }, q, sum, h('span', { class: 'grow' }), h('button', { class: 'btn pri', onclick: () => openAddCustom() }, icon('plus'), 'Tambah aplikasi')), cats, grid);
   await load();
 }
 void emit;

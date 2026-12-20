@@ -1,0 +1,90 @@
+/* Kontrol formulir bergaya NeVa. Tidak ada kontrol bawaan browser yang tampil polos:
+   angka (stepper sendiri), pilihan (menu sendiri), slider, kotak centang, radio, kolom cari, tombol berkas, bilah gulir. */
+:root{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark}}
+
+::placeholder{color:var(--faint);opacity:1}
+.inp:disabled,.inp[disabled]{opacity:.5;cursor:not-allowed}
+.inp:hover:not(:disabled):not(:focus){border-color:var(--faint)}
+
+/* ---------- angka: sembunyikan spinner bawaan, ganti stepper NeVa ---------- */
+input[type=number]{-moz-appearance:textfield;appearance:textfield}
+input[type=number]::-webkit-outer-spin-button,input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;appearance:none;margin:0;display:none}
+.numbox{position:relative;display:block;width:100%;min-width:0}
+.numbox>input.inp{padding-right:34px;width:100%}
+.numbox .nb-ctl{position:absolute;top:3px;right:3px;bottom:3px;width:26px;display:flex;flex-direction:column;gap:2px}
+.numbox .nb-b{flex:1;min-height:0;display:grid;place-items:center;padding:0;border:0;border-radius:6px;background:transparent;color:var(--muted);cursor:pointer;transition:background .12s,color .12s}
+.numbox .nb-b:hover{background:var(--accent-soft);color:var(--accent)}
+.numbox .nb-b:active{transform:scale(.92)}
+.numbox .nb-b:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.numbox .nb-b svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.numbox.off .nb-ctl{opacity:.4;pointer-events:none}
+
+/* ---------- pilihan: tombol + menu NeVa (menggantikan menu bawaan OS) ---------- */
+select.sel-native{display:none!important}
+.sel-btn{display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:left;cursor:pointer;min-width:0;width:100%;position:relative}
+.sel-btn .sel-t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sel-btn .sel-t.ph{color:var(--faint)}
+.sel-btn .sel-c{flex:none;width:14px;height:14px;fill:none;stroke:var(--muted);stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;transition:transform .15s}
+.sel-btn[aria-expanded=true] .sel-c{transform:rotate(180deg)}
+.sel-btn[aria-expanded=true]{border-color:var(--accent2);box-shadow:0 0 0 3px var(--accent-soft)}
+.sel-btn:disabled{opacity:.5;cursor:not-allowed}
+.selmenu{position:fixed;z-index:120;background:var(--glass2,var(--surface));-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);border:1px solid var(--edge,var(--line));border-radius:12px;box-shadow:var(--shadow);padding:5px;overflow:auto;animation:selIn .12s ease}
+@keyframes selIn{from{opacity:0;transform:translateY(-4px)}}
+.selmenu .so{display:flex;align-items:center;gap:8px;width:100%;text-align:left;border:0;background:none;color:var(--text);border-radius:8px;padding:7px 10px;cursor:pointer;font-size:14px}
+.selmenu .so .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.selmenu .so svg{flex:none;width:14px;height:14px;fill:none;stroke:var(--accent);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;opacity:0}
+.selmenu .so.on svg{opacity:1}
+.selmenu .so.on{font-weight:600}
+.selmenu .so.hi,.selmenu .so:hover:not(:disabled){background:var(--accent-soft)}
+.selmenu .so:disabled{opacity:.4;cursor:not-allowed}
+.selmenu .sg{font:600 11px var(--sans);letter-spacing:.06em;text-transform:uppercase;color:var(--muted);padding:8px 10px 3px}
+
+/* ---------- slider ---------- */
+input[type=range]{-webkit-appearance:none;appearance:none;height:22px;background:transparent;cursor:pointer;accent-color:var(--accent);--p:50%}
+input[type=range]:focus{outline:none}
+input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:99px;background:linear-gradient(to right,var(--accent) var(--p),var(--line2) var(--p))}
+input[type=range]::-moz-range-track{height:6px;border-radius:99px;background:var(--line2)}
+input[type=range]::-moz-range-progress{height:6px;border-radius:99px;background:var(--accent)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:18px;height:18px;margin-top:-6px;border-radius:50%;background:var(--surface,#fff);border:2px solid var(--accent);box-shadow:0 1px 4px rgba(0,0,0,.25);transition:transform .12s}
+input[type=range]::-moz-range-thumb{width:14px;height:14px;border-radius:50%;background:var(--surface,#fff);border:2px solid var(--accent);box-shadow:0 1px 4px rgba(0,0,0,.25)}
+input[type=range]:hover::-webkit-slider-thumb{transform:scale(1.12)}
+input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px var(--accent-soft)}
+input[type=range]:disabled{opacity:.45;cursor:not-allowed}
+
+/* ---------- kotak centang & radio (sakelar .switch tetap dipakai apa adanya) ---------- */
+input[type=checkbox]:not(.switch input),input[type=radio]{-webkit-appearance:none;appearance:none;flex:none;width:18px;height:18px;margin:0;border:1.5px solid var(--line2);background:var(--surface);display:inline-grid;place-content:center;cursor:pointer;vertical-align:middle;transition:background .12s,border-color .12s,box-shadow .12s}
+input[type=checkbox]:not(.switch input){border-radius:6px}
+input[type=radio]{border-radius:50%}
+input[type=checkbox]:not(.switch input)::after{content:"";width:9px;height:5px;border-left:2.4px solid var(--accent-ink);border-bottom:2.4px solid var(--accent-ink);transform:rotate(-45deg) scale(0);margin-top:-2px;transition:transform .12s}
+input[type=radio]::after{content:"";width:8px;height:8px;border-radius:50%;background:var(--accent-ink);transform:scale(0);transition:transform .12s}
+input[type=checkbox]:not(.switch input):checked,input[type=radio]:checked{background:var(--accent);border-color:var(--accent)}
+input[type=checkbox]:not(.switch input):checked::after{transform:rotate(-45deg) scale(1)}
+input[type=radio]:checked::after{transform:scale(1)}
+input[type=checkbox]:not(.switch input):hover,input[type=radio]:hover{border-color:var(--accent2)}
+input[type=checkbox]:not(.switch input):focus-visible,input[type=radio]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+input[type=checkbox]:disabled,input[type=radio]:disabled{opacity:.45;cursor:not-allowed}
+
+/* ---------- kolom cari: tombol hapus bawaan diganti ---------- */
+input[type=search]{-webkit-appearance:none;appearance:none}
+input[type=search]::-webkit-search-decoration{display:none}
+input[type=search]::-webkit-search-cancel-button{-webkit-appearance:none;appearance:none;width:14px;height:14px;margin-left:6px;cursor:pointer;opacity:.6;background:no-repeat center/contain url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2.6' stroke-linecap='round'%3E%3Cpath d='M6 6l12 12M18 6L6 18'/%3E%3C/svg%3E")}
+input[type=search]::-webkit-search-cancel-button:hover{opacity:1}
+
+/* ---------- tombol "pilih berkas" bawaan, bila ada input file yang terlihat ---------- */
+input[type=file]{font:inherit;color:var(--muted)}
+input[type=file]::file-selector-button{font:inherit;font-weight:500;color:var(--text);background:var(--surface);border:1px solid var(--line2);border-radius:9px;padding:6px 12px;margin-right:10px;cursor:pointer;transition:background .12s,border-color .12s}
+input[type=file]::file-selector-button:hover{background:var(--accent-soft);border-color:var(--accent2)}
+
+/* ---------- warna isian otomatis browser (autofill) ---------- */
+input:-webkit-autofill{-webkit-text-fill-color:var(--text);box-shadow:0 0 0 40px var(--surface) inset;caret-color:var(--text)}
+
+/* ---------- progress & meter ---------- */
+progress{-webkit-appearance:none;appearance:none;height:8px;border:0;border-radius:99px;overflow:hidden;background:var(--line2)}
+progress::-webkit-progress-bar{background:var(--line2)}
+progress::-webkit-progress-value{background:var(--accent);border-radius:99px}
+progress::-moz-progress-bar{background:var(--accent);border-radius:99px}
+
+/* ---------- bilah gulir Firefox ---------- */
+*{scrollbar-width:thin;scrollbar-color:var(--line2) transparent}

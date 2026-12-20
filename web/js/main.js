@@ -1,4 +1,4 @@
-import { h, icon, markSvg, brandLockup, toast, groupLabel, debounce, bytes, eta } from './util.js';
+import { h, icon, markSvg, brandLockup, toast, groupLabel, debounce, bytes, eta, confirmBox } from './util.js';
 import { get, post, del } from './api.js';
 import { S, on, emit, activeModel } from './store.js';
 import { mountChat, teardown as teardownChat } from './chat.js';
@@ -14,6 +14,7 @@ import { applyLook, toggleTheme, isDark } from './look.js';
 import { toggleSidebar } from './sidebar.js';
 import { startLanGuard } from './lan-screen.js';
 import './scenes.js';
+import './controls.js';
 applyLook();
 
 const main = document.getElementById('main');
@@ -159,7 +160,7 @@ async function drawList() {
     if (g !== last && !searchQ) { listEl.append(h('div', { class: 'grp' }, g)); last = g; }
     listEl.append(h('div', { class: `chat-item ${S.route.id === c.id ? 'active' : ''}`, title: c.snippet || c.title, onclick: () => { location.hash = `#/c/${c.id}`; } },
       c.pending || runIds.has(c.id) ? h('span', { class: 'dot' }) : null, h('span', { class: 't' }, c.title),
-      h('button', { class: 'x', title: 'Hapus', onclick: async (e) => { e.stopPropagation(); if (!confirm(`Hapus “${c.title}”?`)) return; await del(`/api/chats/${c.id}`); S.chats = await get('/api/chats'); if (S.route.id === c.id) location.hash = '#/'; else drawList(); } }, icon('x'))));
+      h('button', { class: 'x', title: 'Hapus', onclick: async (e) => { e.stopPropagation(); if (!(await confirmBox(`Hapus “${c.title}”?`, 'Percakapan dihapus permanen.'))) return; await del(`/api/chats/${c.id}`); S.chats = await get('/api/chats'); if (S.route.id === c.id) location.hash = '#/'; else drawList(); } }, icon('x'))));
   }
 }
 
