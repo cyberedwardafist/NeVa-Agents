@@ -186,6 +186,8 @@ pub fn public_model(m: &Value, settings: &Value, loaded: bool) -> Value {
         "files": m["files"].as_array().map(|a| a.len()),
         "loaded": loaded,
     });
+    out["caps"] = m["caps"].clone();
+    out["mediaOut"] = m["mediaOut"].clone();
     if openai {
         out["baseUrl"] = json!(base);
         out["apiHost"] = json!(host_of(base));

@@ -329,7 +329,16 @@ async fn widget_get(Path(id): Path<String>) -> Response {
 
 async fn media_list(State(st): State<AppState>) -> Response {
     let installed = st.store.locations().dir("engine").as_deref().and_then(crate::runtimes::sdcpp_exe).is_some();
-    Json(json!({ "installed": installed, "models": crate::sdcpp::public_models(&st.store.load_settings()) })).into_response()
+    let s = st.store.load_settings();
+    Json(json!({
+        "installed": installed,
+        "models": crate::sdcpp::public_models(&s),
+        "active": { "image": crate::sdcpp::active_id(&s, "image"), "video": crate::sdcpp::active_id(&s, "video") },
+        "ask": crate::sdcpp::ask_first(&s),
+        "engine": media_engine_json(),
+        "comfy": { "installed": crate::comfy::installed(&st.store) },
+    }))
+    .into_response()
 }
 
 async fn media_presets() -> Response {
@@ -344,10 +353,77 @@ async fn media_add(State(st): State<AppState>, body: Bytes) -> Res {
         let base = crate::apimodels::clean_base(m["baseUrl"].as_str().unwrap_or(""))?;
         crate::apimodels::gate_api(&base, m["apiKey"].as_str().is_some_and(|k| !k.is_empty()), b["force"].as_bool() == Some(true))?;
     }
-    let mut list = crate::sdcpp::models(&st.store.load_settings());
+    let mut m = m;
+    // Model ComfyUI: berkas dari komputer disalin ke folder model ComfyUI (satu per satu); ComfyUI dipasang otomatis bila belum ada.
+    if m["via"].as_str() == Some("comfy") {
+        let items: Vec<(String, String)> = m["copy"].as_array().into_iter().flatten().filter_map(|c| Some((c["path"].as_str()?.to_string(), c["type"].as_str()?.to_string()))).collect();
+        if let Some(o) = m.as_object_mut() {
+            o.remove("copy");
+        }
+        if !crate::comfy::installed(&st.store) {
+            let _ = crate::comfy::start_install(&st);
+        }
+        let app = st.clone();
+        tokio::spawn(async move {
+            for (path, ty) in items {
+                loop {
+                    match crate::comfy::add_local(&app.store, &path, &ty, false) {
+                        Err(e) if e.contains("Masih ada model") => tokio::time::sleep(std::time::Duration::from_millis(500)).await,
+                        _ => break, // berhasil, atau berkasnya sudah ada di ComfyUI
+                    }
+                }
+                while crate::comfy::transfer_running() {
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                }
+            }
+        });
+    }
+    let before = st.store.load_settings();
+    let kind = if m["kind"].as_str() == Some("video") { "video" } else { "image" };
+    // Model pertama untuk sebuah jenis langsung terpilih; berikutnya pengguna yang memilih.
+    let first_of_kind = crate::sdcpp::active_id(&before, kind).is_none();
+    let mut list = crate::sdcpp::models(&before);
     list.push(m.clone());
     st.store.save_settings(&json!({ "media": { "models": list } }))?;
+    if first_of_kind || b["makeActive"].as_bool() == Some(true) {
+        st.store.save_settings(&json!({ "media": { "active": { kind: m["id"].clone() } } }))?;
+    }
+    // Mesin dipasang saat instalasi; bila belum ada (mis. pemasangan dilewati), dipasang di latar begitu model pertama masuk.
+    ensure_media_engine(&st);
     Ok(Json(crate::sdcpp::public_model(&m)))
+}
+
+/// Keadaan pemasangan mesin gambar & video: (sedang jalan, keterangan, galat terakhir).
+static MEDIA_ENGINE: std::sync::Mutex<(bool, String, String)> = std::sync::Mutex::new((false, String::new(), String::new()));
+
+fn media_engine_json() -> Value {
+    let g = MEDIA_ENGINE.lock().unwrap();
+    json!({ "running": g.0, "detail": g.1, "error": g.2 })
+}
+
+/// Pasang mesin stable-diffusion.cpp di latar belakang bila belum ada. Aman dipanggil berulang.
+pub(crate) fn ensure_media_engine(st: &AppState) {
+    let Some(eng) = st.store.locations().dir("engine") else { return };
+    if crate::runtimes::sdcpp_exe(&eng).is_some() {
+        return;
+    }
+    {
+        let mut g = MEDIA_ENGINE.lock().unwrap();
+        if g.0 {
+            return;
+        }
+        *g = (true, "Menyiapkan…".into(), String::new());
+    }
+    tokio::spawn(async move {
+        let r = crate::runtimes::ensure_sdcpp(&eng, &|l: String| MEDIA_ENGINE.lock().unwrap().1 = l).await;
+        *MEDIA_ENGINE.lock().unwrap() = (false, String::new(), r.err().unwrap_or_default());
+    });
+}
+
+/// Pasang (atau coba lagi) mesin gambar & video dari layar Model.
+async fn media_engine_install(State(st): State<AppState>) -> Response {
+    ensure_media_engine(&st);
+    Json(media_engine_json()).into_response()
 }
 
 async fn media_del(State(st): State<AppState>, Path(id): Path<String>) -> Response {
@@ -355,6 +431,32 @@ async fn media_del(State(st): State<AppState>, Path(id): Path<String>) -> Respon
     list.retain(|m| m["id"].as_str() != Some(id.as_str()));
     let _ = st.store.save_settings(&json!({ "media": { "models": list } }));
     Json(json!({ "ok": true })).into_response()
+}
+
+/// Pilih model yang dipakai untuk satu jenis: { kind: "image"|"video", id }.
+async fn media_active(State(st): State<AppState>, body: Bytes) -> Res {
+    let b = parse(&body);
+    let kind = match b["kind"].as_str() {
+        Some(k @ ("image" | "video")) => k,
+        _ => return Err(ApiError::bad("Jenis harus image atau video.")),
+    };
+    let id = b["id"].as_str().unwrap_or("");
+    let s = st.store.load_settings();
+    let ok = crate::sdcpp::models(&s).iter().any(|m| m["id"].as_str() == Some(id) && (m["kind"].as_str() == Some("video")) == (kind == "video"));
+    if !ok {
+        return Err(ApiError::bad("Model itu tidak ada di daftar."));
+    }
+    st.store.save_settings(&json!({ "media": { "active": { kind: id } } }))?;
+    Ok(Json(json!({ "ok": true, "active": { "image": crate::sdcpp::active_id(&st.store.load_settings(), "image"), "video": crate::sdcpp::active_id(&st.store.load_settings(), "video") } })))
+}
+
+/// Cara NeVa memilih model saat gambar/video diminta di chat: { ask: true } = tanya dulu, false = langsung model terpilih.
+async fn media_config(State(st): State<AppState>, body: Bytes) -> Res {
+    let b = parse(&body);
+    if let Some(a) = b["ask"].as_bool() {
+        st.store.save_settings(&json!({ "media": { "ask": if a { "tanya" } else { "otomatis" } } }))?;
+    }
+    Ok(Json(json!({ "ok": true, "ask": crate::sdcpp::ask_first(&st.store.load_settings()) })))
 }
 
 /// Unduh satu berkas model (utama atau pendamping) dari tautan ke folder model NeVa/media.
@@ -1956,6 +2058,9 @@ pub async fn start() -> io::Result<Running> {
         .route("/api/widget", post(widget_put))
         .route("/api/media/models", get(media_list).post(media_add))
         .route("/api/media/models/:id", delete(media_del))
+        .route("/api/media/engine", post(media_engine_install))
+        .route("/api/media/active", put(media_active))
+        .route("/api/media/config", put(media_config))
         .route("/api/media/presets", get(media_presets))
         .route("/api/media/fetch", post(media_fetch))
         .route("/api/media/downloads", get(media_downloads))
@@ -2069,6 +2174,11 @@ pub async fn start() -> io::Result<Running> {
     });
 
     crate::lan::autostart(&st).await;
+
+    // Sudah ada model gambar/video tapi mesinnya belum ada (mis. pemasangan dilewati): pasang diam-diam di latar belakang.
+    if !crate::sdcpp::models(&st.store.load_settings()).is_empty() {
+        ensure_media_engine(&st);
+    }
 
     // Sambungkan server MCP di latar belakang (lambat bila perlu mengunduh paket).
     if let Some(dir) = st.store.dir("mcp") {

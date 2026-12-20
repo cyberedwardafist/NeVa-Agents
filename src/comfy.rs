@@ -78,6 +78,11 @@ fn venv_python(root: &Path) -> PathBuf {
 fn marker(root: &Path) -> PathBuf {
     root.join(".siap")
 }
+/// Apakah ada salinan/unduhan model yang sedang berjalan.
+pub fn transfer_running() -> bool {
+    global().transfer.lock().unwrap().state == "running"
+}
+
 pub fn installed(st: &Store) -> bool {
     root(st).is_ok_and(|r| marker(&r).exists() && venv_python(&r).exists() && r.join("ComfyUI").join("main.py").exists())
 }
@@ -279,7 +284,7 @@ async fn alive(url: &str) -> bool {
     c.get(format!("{}/system_stats", url.trim_end_matches('/'))).timeout(Duration::from_secs(2)).send().await.is_ok_and(|r| r.status().is_success())
 }
 
-fn url_of(st: &Store) -> String {
+pub(crate) fn url_of(st: &Store) -> String {
     let u = st.load_settings()["connectors"]["comfyui"]["url"].as_str().unwrap_or("").to_string();
     if u.is_empty() { format!("http://127.0.0.1:{PORT}") } else { u }
 }

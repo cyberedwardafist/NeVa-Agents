@@ -94,7 +94,7 @@ svg.i{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.8;stro
 button.chip:hover{border-color:var(--line2);background:var(--surface2)}
 .chip .led{width:8px;height:8px;border-radius:50%;background:var(--faint)}
 .chip .led.on{background:var(--ok)}.chip .led.busy{background:var(--warn);animation:pulse 1s infinite}
-.menu{position:absolute;z-index:40;background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:6px;min-width:260px;max-height:60vh;overflow:auto}
+.menu{position:absolute;z-index:58;background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:6px;min-width:260px;max-height:60vh;overflow:auto}
 .menu .it{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;cursor:pointer;border:0;background:none;width:100%;text-align:left}
 .menu .it:hover{background:var(--bg2)}.menu .it .sub{font-size:12px;color:var(--muted)}
 .menu hr{border:0;border-top:1px solid var(--line);margin:6px 2px}

@@ -69,6 +69,11 @@ impl Run {
         self.ask_kind("skill_pick", req, abort, "[]").await
     }
 
+    /// Minta pengguna memilih model gambar/video (atau model chat sendiri). Jawaban = JSON `{"choice":"<id>|chat","remember":bool}`.
+    pub async fn ask_media(&self, req: Value, abort: &mut watch::Receiver<bool>) -> String {
+        self.ask_kind("media_pick", req, abort, "{}").await
+    }
+
     async fn ask_kind(&self, kind: &str, mut req: Value, abort: &mut watch::Receiver<bool>, fallback: &str) -> String {
         let id = uid("ap_");
         let (tx, rx) = oneshot::channel::<String>();

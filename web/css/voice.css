@@ -1,42 +1,59 @@
-/* Mode Voice · Live · Standby */
+/* Mode Voice · Live · Standby
+   Voice dan Live memakai satu dock (.vc) seperti Neural Agents. Live menambah kamera di belakang, tombol bulat di kiri-kanan dock, dan teks balasan.
+   Semua ditata dengan flex (tanpa posisi absolut untuk teks/tombol), jadi tidak ada yang saling menumpuk. */
 
 .vo{position:absolute;inset:0;z-index:30;display:flex;flex-direction:column;background:var(--bg);animation:vofade .25s ease}
 @keyframes vofade{from{opacity:0}to{opacity:1}}
-.vo-cam{position:absolute;inset:0;overflow:hidden;background:#000}
-.vo-video{width:100%;height:100%;object-fit:cover;display:none}
+.vo-cam{position:absolute;inset:0;z-index:0;overflow:hidden;background:#000}
+.vo-video{width:100%;height:100%;object-fit:cover;display:none;background:#000}
+.vo-video.mirror{transform:scaleX(-1)}
+.vo-video.scr{object-fit:contain}
 .vo.has-video .vo-video{display:block}
-.vo.live.has-video::before{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,.55),rgba(0,0,0,.05) 30%,rgba(0,0,0,.05) 55%,rgba(0,0,0,.7));z-index:1;pointer-events:none}
-.vo.live.has-video{color:#fff}
-.vo.live.has-video .vo-user,.vo.live.has-video .vo-st,.vo.live.has-video .vo-mode{color:rgba(255,255,255,.85)}
-.vo-top,.vo-center,.vo-bar{position:relative;z-index:2}
-.vo-top{display:flex;align-items:center;gap:10px;padding:14px 18px}
+.vo.paused .vo-video{filter:brightness(.55)}
+.vo-off{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:var(--bg);color:var(--muted);font-size:14px;text-align:center;padding:0 24px}
+.vo.has-video .vo-off{display:none}
+.vo-off-mark{width:72px;height:auto;opacity:.9;animation:vofloat 3.2s ease-in-out infinite}
+@keyframes vofloat{50%{transform:translateY(-6px)}}
+.vo.live.has-video::before{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,.55),rgba(0,0,0,.05) 24%,rgba(0,0,0,.05) 60%,rgba(0,0,0,.6));z-index:1;pointer-events:none}
+.vo-top,.vo-center,.vo-dockrow{position:relative;z-index:2}
+.vo-top{display:flex;align-items:center;gap:10px;padding:14px 18px;flex:none}
 .vo-top .sp{flex:1}
 .vo-mode{display:inline-flex;align-items:center;gap:7px;font:600 14px var(--sans);color:var(--muted)}
 .vo-mode .i{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-.vo-tag{font-size:12.5px;padding:3px 10px;border-radius:99px;border:1px solid var(--line2);background:var(--surface);color:var(--muted)}
+.vo.live.has-video .vo-mode{color:rgba(255,255,255,.9)}
+.vo-x{width:38px;height:38px;border-radius:50%;border:1px solid var(--line2);background:var(--surface);color:var(--text);display:grid;place-items:center}
+.vo-x .i{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round}
+.vo.live.has-video .vo-x{background:rgba(18,22,21,.55);border-color:rgba(255,255,255,.2);color:#fff}
+.vo-tag{font-size:12.5px;padding:3px 10px;border-radius:99px;border:1px solid var(--line2);background:var(--surface);color:var(--muted);white-space:nowrap}
 .vo-tag.awake{border-color:var(--ok);color:var(--ok)}.vo-tag.standby{color:var(--accent)}.vo-tag.mute{border-color:var(--danger);color:var(--danger)}
 .vo-met{font:12px var(--mono);color:var(--faint)}
-.vo-center{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:0 24px}
-.vo.live.has-video .vo-center{justify-content:flex-end;padding-bottom:12px}
-.vo-wave{width:min(520px,86%);height:120px}
-.vo.live.has-video .vo-wave{height:64px}
-.vo-cap{width:min(720px,100%);text-align:center;display:flex;flex-direction:column;gap:8px}
-.vo-user{color:var(--muted);font-size:15px;min-height:1.4em}
-.vo-ai{font:500 22px/1.35 var(--serif);max-height:34vh;overflow:auto}
-.vo.live .vo-ai{font-size:19px}
-.vo-st{color:var(--faint);font-size:13.5px}.vo-st.err{color:var(--danger)}
-.vo-ap{width:min(520px,100%)}
-.vo-bar{display:flex;align-items:center;justify-content:center;gap:14px;padding:12px 18px 28px}
-.vo-b{width:46px;height:46px;border-radius:50%;border:1px solid var(--line2);background:var(--surface);color:var(--text);display:grid;place-items:center;box-shadow:var(--shadow)}
-.vo-b .i,.vo-mic .i{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
-.vo-b.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
-.vo-b.end{width:38px;height:38px;box-shadow:none}
-.vo-mic{width:72px;height:72px;border-radius:50%;border:0;background:var(--accent);color:var(--accent-ink);display:grid;place-items:center;box-shadow:0 6px 26px rgba(46,107,106,.35);transition:transform .15s}
-.vo-mic:hover{transform:scale(1.04)}
-.vo-mic.live{animation:vopulse 1.4s ease-in-out infinite}
-@keyframes vopulse{0%,100%{box-shadow:0 0 0 0 rgba(46,107,106,.45)}50%{box-shadow:0 0 0 16px rgba(46,107,106,0)}}
-.vo[data-s=speak] .vo-mic{background:var(--warn)}
-@media(prefers-reduced-motion:reduce){.vo,.vo-mic.live{animation:none}}
+/* tengah: teks balasan menumpuk dari bawah, tepat di atas dock */
+.vo-center{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:10px;padding:0 24px 14px}
+.vo:not(.live) .vo-center{justify-content:center}
+.vo-ai{width:min(720px,100%);max-height:34vh;overflow:auto;text-align:center;font:500 22px/1.4 var(--serif)}
+.vo-ai:empty{display:none}
+.vo.live .vo-ai{width:auto;max-width:min(620px,100%);padding:8px 14px;border-radius:14px;font:500 16px/1.45 var(--sans);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;background:var(--glass2);color:var(--text);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+.vo.live.has-video .vo-ai{background:rgba(0,0,0,.5);color:#fff}
+.vo-ap{width:min(520px,100%)}.vo-ap:empty{display:none}
+/* baris bawah: [kamera][layar] [dock] [balik][jeda] */
+.vo-dockrow{flex:none;display:flex;align-items:center;justify-content:center;gap:10px;width:100%;max-width:940px;margin:0 auto;box-sizing:border-box;padding:0 18px 22px}
+.vo:not(.live) .vo-dockrow{max-width:820px}
+.vo-dockrow>.vc{flex:1;min-width:0;max-width:none;margin:0}
+.vo-side-g{display:flex;gap:10px;flex:none}
+.vo-round{flex:none;width:46px;height:46px;border-radius:50%;display:grid;place-items:center;padding:0;border:1px solid var(--edge);background:var(--glass2);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);color:var(--text);box-shadow:var(--shadow);transition:transform .15s,background .15s}
+.vo-round .i{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.vo-round:hover{transform:scale(1.06);background:var(--accent-soft)}
+.vo-round.on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.vo-round.ghost{visibility:hidden;pointer-events:none}
+.vo-round:focus-visible,.vo-x:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.vo.live.has-video .vo-round{background:rgba(18,22,21,.62);border-color:rgba(255,255,255,.2);color:#fff}
+.vo.live.has-video .vo-round.on{background:var(--accent);color:var(--accent-ink)}
+@media (max-width:700px){.vo-round{width:40px;height:40px}.vo-side-g{gap:6px}.vo-dockrow{gap:6px;padding:0 10px 16px}.vo-center{padding:0 14px 12px}}
+/* jendela sempit: dock satu baris penuh, tombol kamera/layar/balik/jeda turun ke baris di bawahnya (bukan berdesakan di kiri-kanan dock) */
+@media (max-width:520px){.vo-dockrow{flex-wrap:wrap}.vo-dockrow>.vc{order:-1;flex:1 1 100%}}
+@media(prefers-reduced-motion:reduce){.vo,.vo-off-mark{animation:none}}
+/* Voice/Live/Standby: pet disembunyikan (di atas dock ia menimpa tombol dan menangkap klik) */
+html.live-on .pet{display:none!important}
 
 /* Standby: pulau melayang */
 .sbi{position:fixed;z-index:60;background:#171A19;color:#ECE9E1;border-radius:20px;box-shadow:0 8px 30px rgba(0,0,0,.35);overflow:hidden;touch-action:none;user-select:none;cursor:pointer;
@@ -72,58 +89,52 @@
 html.sb-collapsed .vo-top .vo-side{display:inline-flex}
 @media (max-width:820px){.vo-top .vo-side{display:inline-flex}}
 
-/* Voice di dalam komposer chat: pita titik menggantikan kotak ketik */
+/* Dock bersama Voice/Live: status di atas, satu baris kontrol di bawah. Voice menaruhnya di dalam komposer chat (pita titik menggantikan kotak ketik). */
 .composer-wrap.voicing>.composer:not(.vc),.composer-wrap.voicing>.hint{display:none}
-.vc{display:flex;flex-direction:column;gap:6px;padding:10px 14px 10px;animation:vofade .2s ease}
+.vc{container-type:inline-size;display:flex;flex-direction:column;gap:6px;padding:10px 14px 10px;animation:vofade .2s ease}
 .vc-top{display:flex;align-items:center;gap:10px;min-height:22px;padding:0 4px}
 .vc-st{flex:1;min-width:0;font-size:13.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .vc-st.user{color:var(--text)}.vc-st.err{color:var(--danger)}
-.vc-row{display:flex;align-items:center;gap:6px}
-.vc-wave{flex:1;min-width:0;height:44px;margin:0 8px}
-.vc-b{width:34px;height:34px;flex:none;border:0;border-radius:9px;background:none;color:var(--muted);display:grid;place-items:center}
-.vc-b:hover{background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--text)}
+.vc-row{display:flex;align-items:center;gap:6px;min-width:0}
+.vc-wave{flex:1;min-width:24px;height:44px;margin:0 8px}
+.vc-b,.vc-sel,.vc-model{flex:none;height:34px;border:0;border-radius:10px;background:none;color:var(--muted);display:inline-flex;align-items:center;justify-content:center}
+.vc-b{width:34px}
+.vc-sel,.vc-model{gap:6px;padding:0 8px;font:500 13.5px var(--sans);white-space:nowrap}
+.vc-model span{max-width:170px;overflow:hidden;text-overflow:ellipsis}
+.vc-b:hover,.vc-sel:hover,.vc-model:hover{background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--text)}
 .vc-b.on{color:var(--accent);background:var(--accent-soft)}
+.vc-b:disabled{opacity:.45;cursor:default}
 .vc-b .i,.vc-mic .i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.vc-sel .i,.vc-model .i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .vc-mic{width:52px;height:52px;flex:none;border:0;border-radius:50%;background:var(--accent);color:var(--accent-ink);display:grid;place-items:center;box-shadow:0 4px 16px color-mix(in srgb,var(--accent) 35%,transparent);transition:transform .15s}
 .vc-mic:hover{transform:scale(1.05)}
 .vc-mic.live{animation:vopulse 1.4s ease-in-out infinite}
+@keyframes vopulse{0%,100%{box-shadow:0 0 0 0 rgba(46,107,106,.45)}50%{box-shadow:0 0 0 16px rgba(46,107,106,0)}}
 .vc[data-s=speak] .vc-mic{background:var(--warn)}
 .vc button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+/* dock sempit: tombol model disembunyikan dulu (model tetap bisa diganti lewat menu mode), lalu nama mode */
+@container (max-width:620px){.vc-model{display:none}}
+@container (max-width:470px){.vc-sel span{display:none}.vc-wave{margin:0 2px}}
+/* dock sangat sempit: sembunyikan tombol sekunder bertahap supaya tidak meluap atau menumpuk (tombol utama mik, bisu, mode tetap) */
+@container (max-width:300px){.vc-cfg{display:none}}
+@container (max-width:262px){.vc-auto{display:none}}
+/* versi Live: dock ramping, kaca */
+.vo.live .vc{padding:8px 14px 8px;border-radius:28px;gap:2px}
+.vo.live .vc-wave{height:36px}
+.vo.live .vc-mic{width:44px;height:44px}
+.vo.live.has-video .vc{background:rgba(18,22,21,.62);border-color:rgba(255,255,255,.2);color:#fff}
+.vo.live.has-video .vc-st,.vo.live.has-video .vc-b,.vo.live.has-video .vc-sel,.vo.live.has-video .vc-model{color:rgba(255,255,255,.85)}
+.vo.live.has-video .vc-st.user{color:#fff}
+.vo.live.has-video .vc-b.on{color:#fff;background:rgba(255,255,255,.2)}
+.vo.live.has-video .vc-b:hover,.vo.live.has-video .vc-sel:hover,.vo.live.has-video .vc-model:hover{background:rgba(255,255,255,.14);color:#fff}
+.vo.paused .vc-wave{opacity:.35}
 @media (prefers-reduced-motion:reduce){.vc,.vc-mic.live{animation:none}}
+.menu .mh{padding:8px 12px 4px;font:600 11.5px var(--sans);letter-spacing:.05em;text-transform:uppercase;color:var(--faint)}
 
 /* tombol dikte: menyala saat mendengarkan */
 .ic-btn.mic.rec{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);animation:vopulse 1.4s ease-in-out infinite}
 .ic-btn.mic.busy{opacity:.55}
 @media (prefers-reduced-motion:reduce){.ic-btn.mic.rec{animation:none}}
-
-/* Live: [kamera] [layar] [pill kontrol] [jeda] */
-.vo-bar.dk{gap:12px;padding:26px 18px 28px;max-width:min(1000px,100%);width:100%;margin:0 auto;box-sizing:border-box;justify-content:stretch}
-.dk-round{flex:none;width:52px;height:52px;border-radius:50%;display:grid;place-items:center;padding:0;border:1px solid var(--edge);background:var(--glass);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);color:var(--text);box-shadow:var(--shadow);transition:background .15s,color .15s}
-.dk-round .i{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
-.dk-round:hover{background:var(--accent-soft)}
-.dk-round.on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
-.dk-pill{flex:1;min-width:0;height:56px;display:flex;align-items:center;gap:6px;padding:0 10px 0 12px;border-radius:999px;border:1px solid var(--edge);background:var(--glass);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);box-shadow:var(--shadow)}
-.dk-ic,.dk-mini,.dk-auto{flex:none;width:38px;height:38px;border-radius:12px;border:0;background:transparent;color:var(--text);display:grid;place-items:center;padding:0;box-shadow:none;transition:background .15s,color .15s}
-.dk-ic .i,.dk-mini .i,.dk-auto .i{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
-.dk-ic[hidden]{display:none}
-.dk-ic:hover,.dk-mini:hover,.dk-auto:hover{background:var(--accent-soft)}
-.dk-mini.on{color:var(--danger)}
-.dk-auto.on{background:var(--accent-soft);color:var(--accent)}
-.dk-dots{flex:1;min-width:40px;height:30px}
-.dk-pill .vo-mic{width:46px;height:46px;flex:none;margin:0 6px;box-shadow:0 4px 16px rgba(46,107,106,.35)}
-.dk-pill .vo-mic .i{width:20px;height:20px}
-.dk-model{flex:none;max-width:190px;display:inline-flex;align-items:center;gap:6px;height:38px;padding:0 8px 0 10px;border:0;border-radius:12px;background:transparent;color:var(--muted);font:500 14px var(--sans)}
-.dk-model span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dk-model .i{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;flex:none}
-.dk-model:hover{background:var(--accent-soft);color:var(--text)}
-.vo.paused .dk-dots{opacity:.35}
-.vo-bar.dk button:disabled{opacity:.45;cursor:default}
-.vo-bar.dk button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.vo.live.has-video .dk-round,.vo.live.has-video .dk-pill{background:rgba(18,22,21,.62);border-color:rgba(255,255,255,.2);color:#fff}
-.vo.live.has-video .dk-round.on{background:var(--accent);color:var(--accent-ink)}
-.vo.live.has-video .dk-ic,.vo.live.has-video .dk-mini{color:#fff}
-.vo.live.has-video .dk-model{color:rgba(255,255,255,.8)}
-@media (max-width:700px){.dk-model{display:none}.dk-dots{min-width:8px}.dk-pill .vo-mic{margin:0 2px}.vo-bar.dk{gap:8px;padding:20px 10px 22px}.dk-round{width:44px;height:44px}.dk-pill{gap:2px;padding:0 6px}.dk-ic,.dk-mini,.dk-auto{width:34px;height:34px}}
 
 /* Standby di jendela NeVa: seluruh jendela = pulau (Dynamic Island) di tengah-atas layar. Jendela transparan, hanya pulau yang tampak. */
 html.standby-native,html.standby-native body{background:transparent!important}

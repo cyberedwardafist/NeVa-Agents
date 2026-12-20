@@ -18,6 +18,8 @@ const RT = {
   api: { key: 'api', cls: 'api', ic: 'api', name: 'API', sub: 'Model yang dijalankan di server lain lewat API (OpenAI, OpenRouter, LM Studio, dll.)' },
 };
 const RT_ORDER = ['llama.cpp', 'ollama', 'api'];
+// ComfyUI hanya untuk model gambar/video (bukan chat), jadi tidak masuk RT_ORDER.
+RT.comfy = { key: 'comfy', cls: 'cpp', ic: 'bolt', name: 'ComfyUI', sub: 'Gambar/video lewat ComfyUI (workflow dibuat NeVa)' };
 const rtOf = (m) => (m.via === 'ollama' ? RT.ollama : m.via === 'api' ? RT.api : RT['llama.cpp']);
 // Tipe awal form Tambah bila dibuka dari tombol di grup yang kosong.
 let wantVia = null;
@@ -78,7 +80,7 @@ function addModelForm({ continuation = null, prefill = '', isModal = false, star
   const cancel = () => (isModal ? h('button', { class: 'btn', onclick: close }, 'Batal') : null);
   const media = mediaForm({ getVia: () => via, getKind: () => kind, done: async (ok) => { if (ok) await refresh(); done(ok, 'media'); }, cancel: () => cancel() });
   mediaHost.append(media.el);
-  const MEDIA_NOTE = { 'llama.cpp': 'stable-diffusion.cpp · berkas .gguf / .safetensors', ollama: 'Gambar lewat Ollama (eksperimental)', api: 'Gambar lewat server API' };
+  const MEDIA_NOTE = { 'llama.cpp': 'stable-diffusion.cpp · berkas .gguf / .safetensors', ollama: 'Gambar lewat Ollama (eksperimental)', api: 'Gambar lewat server API', comfy: 'ComfyUI · .safetensors / .ckpt' };
   const drawKind = () => kindEl.replaceChildren(h('label', { class: 'lbl' }, 'Jenis model'), h('div', { class: 'seg' }, [['chat', 'Chat'], ['image', 'Gambar'], ['video', 'Video']].map(([k, l]) => h('button', { type: 'button', class: kind === k ? 'on' : '', onclick: () => { if (kind !== k) { kind = k; draw(); } } }, l))));
   const setTab = (t) => { tab = t; info = null; sel = null; out.replaceChildren(); draw(); (t === 'link' ? url : filePath).focus(); };
 
@@ -125,7 +127,7 @@ function addModelForm({ continuation = null, prefill = '', isModal = false, star
     h('label', { class: 'inline' }, makeActive, 'Jadikan model aktif setelah siap'),
   ];
   const TYPE_NOTE = { 'llama.cpp': 'Mesin bawaan NeVa · berkas .gguf', ollama: 'Dikelola Ollama · berkas .gguf', api: 'Server online / jaringan' };
-  const drawTypes = () => typeEl.replaceChildren(h('label', { class: 'lbl' }, 'Jalankan model dengan'), h('div', { class: 'types-row' }, RT_ORDER.map((k) => h('button', { class: `type ${via === k ? 'sel' : ''}`, type: 'button', onclick: () => { if (via !== k) { via = k; draw(); } } }, sign(RT[k], 'sm'), h('b', {}, kind !== 'chat' && k === 'llama.cpp' ? 'Bawaan NeVa' : RT[k].name), h('span', {}, kind !== 'chat' ? MEDIA_NOTE[k] : TYPE_NOTE[k])))));
+  const drawTypes = () => typeEl.replaceChildren(h('label', { class: 'lbl' }, 'Jalankan model dengan'), h('div', { class: 'types-row' }, (kind !== 'chat' ? [...RT_ORDER, 'comfy'] : RT_ORDER).map((k) => h('button', { class: `type ${via === k ? 'sel' : ''}`, type: 'button', onclick: () => { if (via !== k) { via = k; draw(); } } }, sign(RT[k], 'sm'), h('b', {}, kind !== 'chat' && k === 'llama.cpp' ? 'Bawaan NeVa' : RT[k].name), h('span', {}, kind !== 'chat' ? MEDIA_NOTE[k] : TYPE_NOTE[k])))));
 
   // ----- tipe API -----
   // Model API umumnya punya konteks besar: pilihan & bawaan berbeda dari model lokal.
@@ -313,6 +315,19 @@ export function mountModels(main, sub = 'terpasang') {
 let fltRt = 'semua'; let fltQ = '';
 const run = (fn) => (ev) => { const b = ev.currentTarget; b.disabled = true; Promise.resolve(fn()).catch((x) => toast(x.message, 'err')).finally(() => { b.disabled = false; }); };
 const tbtn = (label, ic, fn, cls = '') => h('button', { class: `btn sm ${cls}`, onclick: run(fn) }, icon(ic), label);
+
+// Kemampuan membuat gambar/video/SVG: ditampilkan apa adanya dari bukti (isi berkas, laporan server, uji nyata), bukan tebakan.
+const CAP_LABEL = { image: 'Gambar', video: 'Video', svg: 'SVG' };
+function capState(m, k) {
+  if (Array.isArray(m.mediaOut)) return { v: m.mediaOut.includes(k), why: 'ditandai olehmu' };
+  const c = m.caps && m.caps[k];
+  return c && typeof c.v === 'boolean' ? { v: c.v, why: c.why || '' } : null;
+}
+const capsLine = (m) => h('div', { class: 'small muted caps-line' }, ['image', 'video', 'svg'].map((k) => {
+  const st = capState(m, k);
+  const none = k === 'svg' ? 'diuji otomatis saat kamu meminta gambar di chat' : 'belum dicek — tekan “Cek kemampuan”';
+  return h('span', { class: 'cap-chip', style: 'margin-right:14px', title: st ? st.why : none }, `${CAP_LABEL[k]}: ${st ? (st.v ? 'bisa' : 'tidak') : 'belum diketahui'}`);
+}));
 const ibtn = (label, ic, fn, cls = '') => h('button', { class: `btn sm ico ${cls}`, title: label, 'aria-label': label, onclick: run(fn) }, icon(ic));
 
 function installedView(box) {
@@ -388,7 +403,19 @@ function heroTile(m, total) {
     h('div', { class: 'hero-head' }, sign(rt, 'lg'), h('div', { class: 'grow' }, h('span', { class: 'eyebrow' }, `Model aktif · ${rt.name}`), h('h2', { title: m.name }, m.name)),
       h('span', { class: `mdl-live ${state[0]}` }, h('i'), state[1])),
     h('div', { class: 'specs' }, specs),
+    capsLine(m),
     h('div', { class: 'hero-act' },
+      tbtn('Cek kemampuan', 'bolt', async () => {
+        const r = await post(`/api/models/${m.id}/caps`);
+        const img = r && r.caps && r.caps.image;
+        toast(img && typeof img.v === 'boolean' ? `Gambar: ${img.v ? 'bisa' : 'tidak'} (${img.why})` : 'Belum ada bukti kemampuan gambar/video dari berkas atau server.');
+        if (r && r.canProbeImage && !(img && typeof img.v === 'boolean')
+          && await confirmBox('Uji membuat gambar?', 'Server tidak menyebut kemampuan modelnya, jadi NeVa perlu benar-benar meminta satu gambar kecil. Ini bisa dikenai biaya oleh penyedia API.', 'Uji sekarang', false)) {
+          const t = await postGuarded(`/api/models/${m.id}/caps/probe-image`);
+          if (t) toast(t.note, t.ok ? 'ok' : undefined);
+        }
+        await refresh();
+      }),
       isApi ? tbtn('Uji koneksi', 'bolt', async () => { const r = await postGuarded(`/api/models/${m.id}/test`); if (!r) return; toast(r.note || `Terhubung ke ${r.host}${r.listed === false ? ' — nama model tidak ada di daftar server' : ''}`, r.listed === false ? undefined : 'ok'); }, 'pri')
         : m.missing ? null
         : m.loaded ? tbtn('Bongkar dari memori', 'x', async () => { await post('/api/engine/unload'); await refresh(); })

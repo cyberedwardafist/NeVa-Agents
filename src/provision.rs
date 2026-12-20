@@ -32,7 +32,7 @@ struct Def {
 }
 
 /// Naikkan bila katalog bertambah komponen baru: pengguna lama akan melihat layar ini lagi (bila ada yang belum terpasang).
-const REV: u64 = 2; // 2: + mesin gambar & video (stable-diffusion.cpp)
+const REV: u64 = 3; // 2: + mesin gambar & video (stable-diffusion.cpp); 3: mesin gambar & video wajib (model dipilih bebas)
 
 const GB: u64 = 1_000_000_000;
 const MB: u64 = 1_000_000;
@@ -43,11 +43,11 @@ const DEFS: [Def; 10] = [
     Def { id: "node", label: "Node.js + npm", desc: "node, npm, dan npx. Dipakai server MCP, skill, dan perintah agen.", group: "wajib", required: true, size: "± 100 MB", bytes: 100 * MB },
     Def { id: "uv", label: "uv + uvx", desc: "Pelari paket Python cepat. Dipakai server MCP berbasis Python (mis. Blender).", group: "wajib", required: true, size: "± 60 MB", bytes: 60 * MB },
     Def { id: "git", label: "Git", desc: "Git portabel untuk mengambil repo dan alat. Riwayat tetap di laptop ini.", group: "wajib", required: true, size: "± 130 MB", bytes: 130 * MB },
+    Def { id: "sdcpp", label: "Mesin gambar & video (stable-diffusion.cpp)", desc: "Mesin bawaan untuk membuat gambar dan video. Dipasang otomatis; modelnya kamu pilih sendiri di Model → Gambar & video.", group: "media", required: true, size: "± 50 MB", bytes: 50 * MB },
     Def { id: "llama", label: "Mesin llama.cpp", desc: "Menjalankan model berkas .gguf langsung.", group: "mesin", required: false, size: "± 0,5 GB", bytes: GB / 2 },
     Def { id: "ollama", label: "Ollama", desc: "Menjalankan model dari tautan Ollama.", group: "mesin", required: false, size: "± 4 GB", bytes: 4 * GB },
     Def { id: "suara", label: "Suara: F5-TTS + pendengaran", desc: "Bicara (F5-TTS) dan mendengar (distil-whisper), lengkap dengan PyTorch dan modelnya.", group: "suara", required: false, size: "± 8 GB", bytes: 8 * GB },
-    Def { id: "sdcpp", label: "Mesin gambar & video (stable-diffusion.cpp)", desc: "Menjalankan model gambar dan video berkas .gguf langsung, sama seperti llama.cpp untuk chat. Model apa pun yang kamu pilih sendiri.", group: "media", required: false, size: "± 50 MB", bytes: 50 * MB },
-    Def { id: "comfyui", label: "ComfyUI (lanjutan)", desc: "Mesin pembuat gambar dan video berbasis workflow.", group: "media", required: false, size: "± 8 GB", bytes: 8 * GB },
+    Def { id: "comfyui", label: "ComfyUI (lanjutan)", desc: "Mesin lanjutan berbasis workflow, hanya bila kamu punya workflow sendiri. Tidak perlu untuk membuat gambar/video biasa.", group: "media", required: false, size: "± 8 GB", bytes: 8 * GB },
     Def { id: "box", label: "Ruang kerja terisolasi (WSL2)", desc: "Distro Linux khusus NeVa untuk repo dan alat berisiko. Butuh WSL2 dan virtualisasi aktif.", group: "ruang", required: false, size: "± 2 GB", bytes: 2 * GB },
 ];
 

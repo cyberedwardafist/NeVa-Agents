@@ -125,6 +125,7 @@ export function menu(anchor, items, { align = 'left', up = false } = {}) {
   const m = h('div', { class: 'menu' });
   for (const it of items) {
     if (it === '-') { m.append(h('hr')); continue; }
+    if (it.head) { m.append(h('div', { class: 'mh' }, it.head)); continue; }
     m.append(h('button', { class: `it ${it.sel ? 'sel' : ''}`, onclick: () => { m.remove(); it.run?.(); } },
       it.icon ? icon(it.icon) : null, h('div', { style: { flex: 1, minWidth: 0 } }, h('div', {}, it.label), it.sub ? h('div', { class: 'sub' }, it.sub) : null), it.sel ? icon('check') : null));
   }
@@ -138,7 +139,7 @@ export function menu(anchor, items, { align = 'left', up = false } = {}) {
   m.style.top = `${top}px`;
   m.style[align === 'right' ? 'right' : 'left'] = align === 'right' ? `${window.innerWidth - r.right}px` : `${Math.min(r.left, window.innerWidth - m.offsetWidth - 8)}px`;
   const off = (e) => { if (!m.contains(e.target)) { m.remove(); document.removeEventListener('mousedown', off, true); document.removeEventListener('keydown', esc, true); } };
-  const esc = (e) => { if (e.key === 'Escape') { m.remove(); document.removeEventListener('mousedown', off, true); document.removeEventListener('keydown', esc, true); anchor.focus?.(); } };
+  const esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); m.remove(); document.removeEventListener('mousedown', off, true); document.removeEventListener('keydown', esc, true); anchor.focus?.(); } };
   setTimeout(() => { document.addEventListener('mousedown', off, true); document.addEventListener('keydown', esc, true); }, 0);
   m.querySelector('.it.sel, .it')?.focus();
   return m;

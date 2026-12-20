@@ -8,6 +8,7 @@ import { modePicker, dictationButton } from './modes.js';
 import { openTarget, closePanel, setPanelHome } from './filepanel.js';
 import { extOf, fmtBytes } from './fputil.js';
 import { createSlash, renderPins, skillChips, skillPickCard } from './skillpick.js';
+import { mediaPickCard } from './mediapick.js';
 import { approvalPanel } from './approval.js';
 import { parseAttachments, withMarkers, paintAttachRow, sentRow } from './attach.js';
 import { createStage, mediaKind } from './genstage.js';
@@ -30,6 +31,22 @@ let V = null; // tampilan aktif
 const subs = new Set();
 export const chatBus = { on: (f) => { subs.add(f); return () => subs.delete(f); }, emit: (ev) => subs.forEach((f) => { try { f(ev); } catch (e) { console.error(e); } }) };
 export const isBusy = () => !!V?.busy;
+/** Model yang benar-benar dipakai percakapan ini: pilihan chat (V.modelId) lebih dulu, baru model aktif umum. Sama dengan yang dikirim ke server. */
+export const currentModel = () => { const s = S.state; if (!s) return null; return s.models.find((m) => m.id === (V?.modelId || s.settings.activeModel)) || activeModel(); };
+let swSeq = 0, swChain = Promise.resolve();
+/** Ganti model chat (dipakai pemilih model di chat DAN dock Voice/Live). Tampilan berubah seketika; tulis ke server diurutkan supaya
+ *  ganti cepat A→B→C tidak berakhir di model yang salah. Bila gagal dan belum ada penggantian lebih baru, dikembalikan seperti semula. */
+export function switchModel(m) {
+  const s = S.state; if (!s || !m) return Promise.resolve();
+  const my = ++swSeq, prev = { v: V?.modelId, a: s.settings.activeModel, c: V?.chat };
+  if (V) V.modelId = m.id;
+  s.settings.activeModel = m.id; emit('state');
+  swChain = swChain.catch(() => {}).then(async () => {
+    try { await put('/api/settings', { activeModel: m.id }); if (V?.chat) await patch(`/api/chats/${V.chat.id}`, { modelId: m.id }); }
+    catch (e) { if (my === swSeq) { if (V) V.modelId = prev.v; s.settings.activeModel = prev.a; emit('state'); } throw e; }
+  });
+  return swChain;
+}
 export const hasChat = () => !!V;
 export const voiceHost = () => V?.composer || null;
 export const stopAnswer = () => stop();
@@ -723,6 +740,7 @@ function handle(ev) {
     case 'tool_call': quietActivity(); chatBus.emit({ type: 'tool', label: toolLabel(ev.name) }); { const r = V.refs.get(V.lastAssistant); if (r) addCall(r, { callId: ev.callId, name: ev.name, args: ev.args, desc: ev.desc, status: 'running' }); scrollEnd(); break; }
     case 'approval': quietActivity(); showApproval(ev); chatBus.emit({ type: 'approval', label: toolLabel(ev.name), danger: !!ev.danger, detail: argSummary(ev.name, ev.args), answer: (d) => post(`/api/chats/${V.chat.id}/approve`, { id: ev.id, decision: d }).then(() => dropApproval(ev.callId)) }); break;
     case 'skill_pick': showSkillPick(ev); break;
+    case 'media_pick': showMediaPick(ev); break;
     case 'tool_waiting': { const c = V.callIndex?.get(ev.callId); if (c) { c.status = 'waiting'; c.sum.firstChild.replaceWith(statusIcon('waiting')); c.stage?.wait(); updateGroup(c.refs); } break; }
     case 'tool_running': { const c = V.callIndex?.get(ev.callId); if (c) { quietActivity(); c.status = 'running'; c.sum.firstChild.replaceWith(statusIcon('running')); c.stage?.run(); updateGroup(c.refs); } break; }
     case 'tool_output': { quietActivity(); const c = V.callIndex?.get(ev.callId); if (c) { if (!c.live) { c.live = h('pre', {}); c.resBox.append(h('div', { class: 'lbl' }, 'Keluaran langsung'), c.live); } c.live.textContent = (c.live.textContent + ev.delta).slice(-6000); } break; }
@@ -749,6 +767,14 @@ function handle(ev) {
 function showSkillPick(ev) {
   const r = V.refs.get(V.lastAssistant);
   const box = skillPickCard(ev, (ids) => post(`/api/chats/${V.chat.id}/approve`, { id: ev.id, decision: JSON.stringify(ids) }));
+  const host = V.callIndex?.get(ev.callId)?.el;
+  if (host) { host.after(box); host.closest('details.agroup')?.setAttribute('open', ''); } else (r?.root || V.list).append(box);
+  scrollEnd();
+}
+
+function showMediaPick(ev) {
+  const r = V.refs.get(V.lastAssistant);
+  const box = mediaPickCard(ev, (a) => post(`/api/chats/${V.chat.id}/approve`, { id: ev.id, decision: JSON.stringify(a) }));
   const host = V.callIndex?.get(ev.callId)?.el;
   if (host) { host.after(box); host.closest('details.agroup')?.setAttribute('open', ''); } else (r?.root || V.list).append(box);
   scrollEnd();
@@ -886,7 +912,7 @@ export function refreshPills() {
 function pickModel(anchor) {
   const s = S.state; const cur = V.modelId || s.settings.activeModel;
   menu(anchor, [
-    ...s.models.map((m) => ({ label: m.name, sub: `${m.source === 'local' ? bytes(m.size) : m.source}${m.quant ? ' · ' + m.quant : ''}`, sel: m.id === cur, run: async () => { V.modelId = m.id; await put('/api/settings', { activeModel: m.id }); if (V.chat) await patch(`/api/chats/${V.chat.id}`, { modelId: m.id }); emit('state'); } })),
+    ...s.models.map((m) => ({ label: m.name, sub: `${m.source === 'local' ? bytes(m.size) : m.source}${m.quant ? ' · ' + m.quant : ''}`, sel: m.id === cur, run: () => switchModel(m).catch((e) => toast(e.message, 'err')) })),
     ...(mediaList(s).length ? ['-', ...mediaList(s).map((m) => ({ label: m.name, sub: `${m.kind === 'video' ? 'Video' : 'Gambar'} · ${m.via === 'ollama' ? 'Ollama' : m.via === 'api' ? 'API' : 'Bawaan NeVa'}`, sel: m.id === cur, run: async () => { V.modelId = m.id; if (V.chat) await patch(`/api/chats/${V.chat.id}`, { modelId: m.id }); emit('state'); } }))] : []),
     s.models.length ? '-' : null,
     { label: 'Model lokal…', sub: 'Tempel tautan GGUF Hugging Face', icon: 'plus', run: () => openAddModel({}) },

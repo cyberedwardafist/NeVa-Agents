@@ -299,7 +299,8 @@ pub(crate) async fn comfy_generate(settings: &Value, workspace: Option<&Path>, a
     } else if video {
         wan_graph(&client, &url, a, abort).await?
     } else {
-        let mut ckpt = txt(&c["checkpoint"]).to_string();
+        // Model terdaftar (Model → Gambar & video) menyebut checkpoint-nya sendiri; kalau tidak, pengaturan lama / yang pertama ada.
+        let mut ckpt = a["checkpoint"].as_str().filter(|x| !x.is_empty()).map(String::from).unwrap_or_else(|| txt(&c["checkpoint"]).to_string());
         if ckpt.is_empty() {
             let oi = match send(client.get(format!("{url}/object_info/CheckpointLoaderSimple")), abort).await {
                 Ok(r) => r.json::<Value>().await.ok(),
@@ -443,6 +444,9 @@ async fn wan_graph(client: &reqwest::Client, url: &str, a: &Value, abort: &mut w
     let unet = pick(&unet, &["wan", "t2v"]).or_else(|| pick(&unet, &["wan"]));
     let clip = pick(&node_files(&oi, "CLIPLoader", "clip_name"), &["umt5"]);
     let vae = pick(&node_files(&oi, "VAELoader", "vae_name"), &["wan"]);
+    // Model terdaftar menyebut berkasnya sendiri; pencarian otomatis hanya cadangan.
+    let over = |k: &str| a[k].as_str().filter(|x| !x.is_empty()).map(String::from);
+    let (unet, clip, vae) = (over("unet").or(unet), over("clip").or(clip), over("vae").or(vae));
     let (Some(unet), Some(clip), Some(vae)) = (unet.clone(), clip.clone(), vae.clone()) else {
         let mut miss = Vec::new();
         if unet.is_none() { miss.push("model Wan 2.1 teks→video (folder diffusion_models)"); }

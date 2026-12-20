@@ -3,12 +3,12 @@
 //  Live    = Voice + kamera / layar penuh; tangkapan terbaru ikut dikirim ke model tiap giliran (butuh model vision)
 //  Standby = pulau kecil melayang di tepi layar, siaga menunggu kata panggil; tahan = bagikan layar
 import { h, icon, markSvg, toast, menu } from './util.js';
-import { S, emit, activeModel } from './store.js';
-import { put } from './api.js';
+import { S, on, emit, activeModel } from './store.js';
+import { get, put } from './api.js';
 import { createVoice, loadCfg, saveCfg } from './voice.js';
 import { toggleSidebar } from './sidebar.js';
 import { approvalPanel } from './approval.js';
-import { chatBus, ask as chatAsk, isBusy, stopAnswer, hasChat, voiceHost } from './chat.js';
+import { chatBus, ask as chatAsk, isBusy, stopAnswer, hasChat, voiceHost, currentModel, switchModel } from './chat.js';
 
 // Jembatan ke jendela desktop (wry): ada `window.ipc` hanya di jendela NeVa, tidak di peramban biasa.
 // Di jendela NeVa, Standby mengubah seluruh jendela jadi "pulau" (Dynamic Island): tanpa bingkai, tanpa tombol taskbar,
@@ -22,11 +22,15 @@ const ICON = { chat: 'chat', voice: 'voice', live: 'live', standby: 'island' };
 const STATE_TXT = { idle: 'Ketuk mikrofon untuk bicara', listen: 'Mendengarkan…', think: 'Berpikir…', speak: 'Berbicara… bicara saja untuk menyela' };
 const cfg = loadCfg();
 // Standby selalu siaga menunggu kata panggil, tanpa mengubah pengaturan tersimpan.
-const cfgView = new Proxy(cfg, { get: (t, k) => (k === 'wake' && modes.current === 'standby' ? true : t[k]) });
+// Live selalu percakapan terus (seperti Neural Agents), tanpa mengubah pengaturan tersimpan; saat dijeda tidak mendengar lagi sendiri.
+let livePaused = false, liveAuto = true;
+const isLive = () => modes.current === 'live';
+const cfgView = new Proxy(cfg, { get: (t, k) => (k === 'wake' && modes.current === 'standby' ? true : k === 'auto' && modes.current === 'live' ? liveAuto && !livePaused : t[k]) });
 const save = () => saveCfg(cfg);
 const wakeWord = () => S.state?.settings?.voice?.wakeWord || 'neva';
 
 export const modes = { current: 'chat' };
+on('state', () => ui?.sync()); // label model di dock ikut berubah bila model diganti dari tempat lain
 let eng = null, ui = null, share = null, shareTimer = 0;
 
 // ---------- sumber gambar (kamera / layar) ----------
@@ -90,7 +94,10 @@ export function modePicker() {
   return btn;
 }
 const switches = new Set();
-const redrawSwitches = () => switches.forEach((s) => s.isConnected ? s.redraw() : switches.delete(s));
+const redrawSwitches = () => {
+  rootEl.classList.toggle('live-on', modes.current !== 'chat'); // Voice/Live/Standby: pet disembunyikan supaya tidak menimpa (dan menghalangi klik) tombol dan dock
+  switches.forEach((s) => (s.isConnected ? s.redraw() : switches.delete(s)));
+};
 
 export async function enter(mode) {
   if (!hasChat()) { location.hash = '#/baru'; await new Promise((r) => setTimeout(r, 120)); }
@@ -99,7 +106,12 @@ export async function enter(mode) {
   const prev = modes.current; teardownUi();
   modes.current = mode;
   if (prev === 'standby' || prev === 'chat' || !e.active) { await e.start(); }
-  e.refreshStatus().then((st) => { if (mode !== 'chat' && st?.stt && !st.stt.ready) ui?.note('Pengenalan suara belum disiapkan — buka Pengaturan → Suara.', true); });
+  // Pengenalan suara dianggap siap bila ada di laptop ini ATAU dikerjakan laptop pembantu (mode LAN, tugas Suara aktif dan STT siap di sana).
+  e.refreshStatus().then(async (st) => {
+    if (mode === 'chat' || !st?.stt || st.stt.ready) return;
+    let viaHelper = false; try { const v = await get('/api/lan'); viaHelper = !!(v && v.mode === 2 && v.voice && v.helper?.stt); } catch { /* anggap tidak ada pembantu */ }
+    if (!viaHelper && ui) ui.note('Pengenalan suara belum disiapkan — buka Pengaturan → Suara.', true);
+  });
   if (NATIVE && prev === 'standby' && mode !== 'standby') { rootEl.classList.remove('standby-native'); win({ cmd: 'standby', on: false }); }
   if (mode === 'standby') {
     stopMedia(); ui = buildIsland();
@@ -122,6 +134,8 @@ export function leave() {
 }
 function teardownUi() { ui?.destroy(); ui = null; }
 window.addEventListener('neva-route', () => { if (modes.current === 'voice' || modes.current === 'live') leave(); });
+// Laptop ini dijadikan pembantu (layar "Mode pembantu" menutup seluruh aplikasi): keluar dari Voice/Live supaya mik dan kamera tidak tetap menyala di belakangnya.
+new MutationObserver(() => { if (rootEl.classList.contains('lan-helper-on') && (modes.current === 'voice' || modes.current === 'live')) leave(); }).observe(rootEl, { attributes: true, attributeFilter: ['class'] });
 
 // ---------- Dikte: suara jadi teks di kotak ketik, dikirim manual ----------
 let dict = null;
@@ -203,102 +217,48 @@ function tagText() {
 }
 const metricText = () => { if (!cfg.debug || !eng) return ''; const m = eng.metrics, f = (l, v) => (v ? `${l} ${v >= 1000 ? (v / 1000).toFixed(1) + ' dtk' : Math.round(v) + ' ms'}` : ''); return [f('STT', m.stt), f('token pertama', m.llm), f('suara pertama', m.first), m.barge ? `menyela ${m.barge}×` : ''].filter(Boolean).join(' · ') || 'latensi: belum ada data'; };
 
-let livePaused = false;
+// ---------- Voice & Live: satu dock bersama ----------
+// Seperti Neural Agents: Voice dan Live memakai dock yang sama (status, titik suara, mik, bisu, terus, mode, model).
+// Live hanya menambah lapisan kamera/layar di belakang dock, tombol kamera + layar di kiri, balik kamera + jeda di kanan, dan teks balasan.
 function micAction() {
-  if (livePaused) return;
-  const e = eng, s = e.state;
+  const e = eng; if (!e) return;
+  if (livePaused) { setLivePaused(false); return; } // ketuk mik saat dijeda = lanjut mendengarkan
+  const s = e.state;
   if (s === 'idle') e.listen();
   else if (s === 'listen') e.finishListening();
   else e.interrupt();
 }
-
-// ---------- Voice & Live: lapisan penuh ----------
-function buildOverlay(mode) {
-  const live = mode === 'live';
-  const root = h('div', { class: `vo ${live ? 'live' : ''}`, 'data-s': 'idle' });
-  const wrapCam = h('div', { class: 'vo-cam' });
-  const cv = h('canvas', { class: 'vo-wave', 'aria-hidden': 'true' });
-  const cap = h('div', { class: 'vo-cap' }), userLn = h('div', { class: 'vo-user' }), aiLn = h('div', { class: 'vo-ai' }), st = h('div', { class: 'vo-st' }, STATE_TXT.idle);
-  const tagEl = h('span', { class: 'vo-tag', hidden: true }), metEl = h('span', { class: 'vo-met', hidden: true });
-  const apBox = h('div', { class: 'vo-ap' });
-  const btnMic = h('button', { class: 'vo-mic', title: 'Ketuk untuk bicara / berhenti (Spasi)', onclick: micAction }, icon('mic'));
-  const btnMute = h('button', { class: 'vo-b', title: 'Bisukan mikrofon', onclick: () => { cfg.muted = !cfg.muted; save(); eng.applyCfg(); if (cfg.muted && eng.state === 'listen') eng.cancel(); sync(); } }, icon('micoff'));
-  const btnAuto = h('button', { class: 'vo-b', title: 'Percakapan terus: otomatis mendengar lagi setelah NeVa selesai bicara', onclick: () => { cfg.auto = !cfg.auto; save(); sync(); } }, icon('retry'));
-  const btnCam = h('button', { class: 'vo-b', title: 'Kamera', onclick: async () => { try { if (media.kind === 'camera') stopMedia(); else await startCamera(); } catch { note('Kamera tidak bisa dibuka (izin ditolak?).', true); } sync(); } }, icon('camoff'));
-  const btnScr = h('button', { class: 'vo-b', title: 'Bagikan layar', onclick: async () => { try { if (media.kind === 'screen') stopMedia(); else await startScreen(); } catch { note('Berbagi layar dibatalkan atau tidak didukung.', true); } sync(); } }, icon('screen'));
-  const btnFlip = h('button', { class: 'vo-b', title: 'Balik kamera', onclick: async () => { try { await startCamera(media.facing === 'user' ? 'environment' : 'user'); } catch {} sync(); } }, icon('flip'));
-  const btnEnd = h('button', { class: 'vo-b end', title: 'Selesai — kembali ke chat', onclick: () => leave() }, icon('x'));
-  const btnSide = h('button', { class: 'ic-btn vo-side', title: 'Buka sidebar (Ctrl B)', 'aria-label': 'Buka/tutup sidebar', onclick: toggleSidebar }, icon('panel'));
-  const top = h('div', { class: 'vo-top' }, btnSide, h('span', { class: 'vo-mode' }, icon(live ? 'live' : 'voice'), live ? 'Live' : 'Voice'), tagEl, metEl, h('span', { class: 'sp' }), btnEnd);
-  // Live: [kamera] [layar] [ pill: + · pengaturan · titik-titik suara · mic · bisu · terus · model ] [jeda]
-  livePaused = false;
-  const dkBtn = (cls, title, ic, fn) => h('button', { class: cls, type: 'button', title, 'aria-label': title, onclick: fn }, icon(ic));
-  const btnPlus = dkBtn('dk-ic', 'Tambah: balik kamera, ketik pesan', 'plus', (e) => menu(e.currentTarget, [
-    media.kind === 'camera' ? { label: 'Balik kamera', icon: 'flip', run: () => btnFlip.click() } : null,
-    { label: 'Ketik pesan', sub: 'Kembali ke chat', icon: 'chat', run: () => leave() },
-  ].filter(Boolean), { up: true }));
-  const btnTune = dkBtn('dk-ic', 'Pengaturan suara', 'sliders', () => { location.hash = '#/pengaturan/suara'; });
-  const cvDots = h('canvas', { class: 'dk-dots', 'aria-hidden': 'true' });
-  const modelName = h('span', {}, '');
-  const btnModel = h('button', { class: 'dk-model', type: 'button', title: 'Ganti model', 'aria-haspopup': 'menu', onclick: (e) => menu(e.currentTarget, (S.state?.models || []).map((m) => ({ label: m.name, sel: m.id === activeModel()?.id, run: async () => { await put('/api/settings', { activeModel: m.id }); emit('state'); sync(); } })), { up: true, align: 'right' }) }, modelName, icon('chevd'));
-  let autoWas = false;
-  const btnPause = h('button', { class: 'dk-round', type: 'button', title: 'Jeda', 'aria-pressed': 'false', onclick: () => {
-    livePaused = !livePaused;
-    if (livePaused) { autoWas = !!cfg.auto; cfg.auto = false; eng.applyCfg(); eng.cancel(); } else { cfg.auto = autoWas; eng.applyCfg(); }
-    sync();
-  } }, icon('pause'));
-  for (const b of [btnCam, btnScr]) b.classList.add('dk-round');
-  btnFlip.classList.add('dk-ic'); btnFlip.classList.remove('vo-b');
-  btnMute.classList.add('dk-mini'); btnAuto.classList.add('dk-auto');
-  const bar = live
-    ? h('div', { class: 'vo-bar dk' }, btnCam, btnScr, h('div', { class: 'dk-pill', role: 'toolbar', 'aria-label': 'Kontrol Live' }, btnPlus, btnTune, btnFlip, cvDots, btnMic, btnMute, btnAuto, btnModel), btnPause)
-    : h('div', { class: 'vo-bar' }, btnMute, btnMic, btnAuto);
-  if (live) { media.video.className = 'vo-video'; wrapCam.append(media.video); }
-  root.append(live ? wrapCam : h('div'), top, h('div', { class: 'vo-center' }, cv, cap, apBox), bar);
-  cap.append(userLn, aiLn, st);
-  document.getElementById('main').append(root);
-  const stopWave = wave(cv, () => eng?.state || 'idle');
-  const stopDots = live ? dots(cvDots, () => (livePaused ? 'idle' : eng?.state || 'idle')) : () => {};
-  let noteT = 0, curState = 'idle';
-
-  function sync() {
-    btnMute.classList.toggle('on', !!cfg.muted); btnMute.replaceChildren(icon(cfg.muted ? 'micoff' : 'mic')); btnMute.title = cfg.muted ? 'Bunyikan mikrofon' : 'Bisukan mikrofon';
-    btnAuto.classList.toggle('on', !!cfg.auto); btnAuto.setAttribute('aria-pressed', !!cfg.auto);
-    btnCam.classList.toggle('on', media.kind === 'camera'); btnScr.classList.toggle('on', media.kind === 'screen'); btnFlip.hidden = media.kind !== 'camera';
-    if (live) {
-      btnCam.replaceChildren(icon(media.kind === 'camera' ? 'cam' : 'camoff')); btnCam.setAttribute('aria-pressed', String(media.kind === 'camera')); btnScr.setAttribute('aria-pressed', String(media.kind === 'screen'));
-      modelName.textContent = activeModel()?.name || 'Belum ada model';
-      btnPause.replaceChildren(icon(livePaused ? 'play' : 'pause')); btnPause.title = livePaused ? 'Lanjutkan' : 'Jeda'; btnPause.setAttribute('aria-pressed', String(livePaused)); btnPause.classList.toggle('on', livePaused);
-      for (const b of [btnMic, btnMute, btnAuto]) b.disabled = livePaused;
-      root.classList.toggle('paused', livePaused);
-      if (livePaused) st.textContent = 'Dijeda';
-    }
-    root.classList.toggle('has-video', !!media.stream); tag();
+function setLivePaused(p) {
+  if (!isLive() || livePaused === p) return;
+  livePaused = p;
+  if (p) { try { media.video.pause(); } catch {} eng?.applyCfg(); eng?.cancel(); }
+  else {
+    if (media.stream) media.video.play().catch(() => {});
+    eng?.applyCfg();
+    if (eng && eng.state === 'idle' && !cfg.muted && !isBusy()) eng.listen();
   }
-  function state(s) {
-    curState = s; root.dataset.s = s; btnMic.classList.toggle('live', s === 'listen' || s === 'speak'); btnMic.replaceChildren(icon(s === 'idle' ? 'mic' : s === 'think' ? 'stop' : s === 'listen' ? 'send' : 'stop'));
-    if (Date.now() > noteT) { st.classList.remove('err'); st.textContent = livePaused ? 'Dijeda' : cfg.muted ? 'Mikrofon dibisukan' : STATE_TXT[s]; }
-    tag();
-  }
-  function caption(t, kind) { if (kind === 'user') { userLn.textContent = t || ''; if (t) aiLn.textContent = ''; } else if (kind === 'ai') aiLn.textContent = t; else if (kind === 'sys') userLn.textContent = t; }
-  function note(m, err) { noteT = Date.now() + 5000; st.textContent = m; st.classList.toggle('err', !!err); setTimeout(() => { if (Date.now() >= noteT) { st.classList.remove('err'); st.textContent = STATE_TXT[curState]; } }, 5100); }
-  function tag() { const g = tagText(); tagEl.hidden = !g.t; tagEl.textContent = g.t; tagEl.className = `vo-tag ${g.c}`; const m = metricText(); metEl.hidden = !m; metEl.textContent = m; }
-  function approval(ev) { apBox.replaceChildren(...(ev ? [approvalCard(ev)] : [])); }
-  const key = (e) => {
-    if (e.target.closest('input,textarea,select')) return;
-    if (e.code === 'Space' && e.ctrlKey && cfg.ptt) { e.preventDefault(); if (!e.repeat) eng.pttDown(); }
-    else if (e.code === 'Space' && !e.ctrlKey && !e.target.closest('button')) { e.preventDefault(); micAction(); }
-    else if (e.key === 'Escape') leave();
-  };
-  const keyUp = (e) => { if (e.code === 'Space' || e.key === 'Control') eng.pttUp(); };
-  document.addEventListener('keydown', key); document.addEventListener('keyup', keyUp);
-  const vis = () => { if (document.hidden && eng.state === 'speak') eng.cancel(); };
-  document.addEventListener('visibilitychange', vis);
-  sync();
-  return { state, caption, note, tag, sync, approval, metrics: tag, destroy() { livePaused = false; stopWave(); stopDots(); document.removeEventListener('keydown', key); document.removeEventListener('keyup', keyUp); document.removeEventListener('visibilitychange', vis); root.remove(); } };
+  ui?.sync();
+}
+// Ganti model dari dock: lewat jalur yang sama dengan pemilih model di chat (model yang dikirim ke server = yang tampil di dock).
+// Giliran yang sedang berjalan tetap selesai dengan model lamanya; model baru dipakai mulai giliran berikutnya.
+const setActiveModel = async (m) => {
+  if (m.id === currentModel()?.id) return;
+  try {
+    await switchModel(m);
+    ui?.note(isBusy() ? `${m.name} dipakai mulai giliran berikutnya` : m.loaded ? `Model: ${m.name}` : `${m.name} dimuat saat kamu bicara berikutnya; pertama kali bisa agak lama`);
+  } catch (e) { ui?.note(`Gagal ganti model: ${e.message}`, true); }
+  ui?.sync();
+};
+const modelItems = () => {
+  const list = S.state?.models || [], act = currentModel()?.id;
+  return list.length ? list.map((m) => ({ label: m.name, sel: m.id === act, run: () => setActiveModel(m) })) : [{ label: 'Belum ada model', sub: 'Tambahkan di halaman Model' }];
+};
+// Pilihan mode + model dalam satu menu (di layar sempit, tombol model disembunyikan, jadi menu ini tetap bisa ganti model).
+function modeMenu(anchor) {
+  const modeItems = ['chat', 'voice', 'live', 'standby'].map((m) => ({ label: LABEL[m], sub: DESC[m], icon: ICON[m], sel: modes.current === m, run: () => (m === 'chat' ? leave() : enter(m)) }));
+  menu(anchor, [{ head: 'Mode' }, ...modeItems, '-', { head: 'Model' }, ...modelItems()], { up: true, align: 'right' });
 }
 
-// ---------- Voice: pita suara di dalam komposer chat ----------
 function dots(canvas, getState) {
   const lv = []; let raf = 0, col = '#2E6B6A', colAt = 0; const t0 = performance.now();
   const loop = (now) => {
@@ -324,25 +284,34 @@ function dots(canvas, getState) {
   return () => cancelAnimationFrame(raf);
 }
 
-function buildVoiceBar() {
-  const host = voiceHost(); if (!host) return null;
-  const root = h('div', { class: 'composer vc', 'data-s': 'idle' });
+/** Dock bersama Voice dan Live. Mengembalikan { el, row, api, destroy }. */
+function buildDock(live) {
+  const root = h('div', { class: `composer vc${live ? ' vc-live' : ''}`, 'data-s': 'idle' });
   const st = h('div', { class: 'vc-st', 'aria-live': 'polite' }, STATE_TXT.idle);
   const tagEl = h('span', { class: 'vo-tag', hidden: true }), metEl = h('span', { class: 'vo-met', hidden: true });
   const cv = h('canvas', { class: 'vc-wave', 'aria-hidden': 'true' });
-  const btnMic = h('button', { class: 'vc-mic', title: 'Ketuk untuk bicara / berhenti (Spasi)', 'aria-label': 'Bicara atau berhenti', onclick: micAction }, icon('mic'));
-  const btnEnd = h('button', { class: 'vc-b', title: 'Selesai, kembali ke ketik (Esc)', 'aria-label': 'Keluar dari mode Voice', onclick: () => leave() }, icon('x'));
-  const btnCfg = h('button', { class: 'vc-b', title: 'Pengaturan suara', 'aria-label': 'Pengaturan suara', onclick: () => { location.hash = '#/pengaturan/suara'; } }, icon('sliders'));
-  const btnMute = h('button', { class: 'vc-b', title: 'Bisukan mikrofon', onclick: () => { cfg.muted = !cfg.muted; save(); eng.applyCfg(); if (cfg.muted && eng.state === 'listen') eng.cancel(); sync(); state(eng.state); } }, icon('micoff'));
-  const btnAuto = h('button', { class: 'vc-b', title: 'Percakapan terus: otomatis mendengar lagi setelah NeVa selesai bicara', onclick: () => { cfg.auto = !cfg.auto; save(); sync(); } }, icon('retry'));
-  root.append(h('div', { class: 'vc-top' }, st, tagEl, metEl), h('div', { class: 'vc-row' }, btnEnd, btnCfg, cv, btnMic, btnMute, btnAuto));
-  host.classList.add('voicing'); host.append(root);
-  const stopWave = dots(cv, () => eng?.state || 'idle');
+  const btnMic = h('button', { class: 'vc-mic', type: 'button', title: 'Ketuk untuk bicara / berhenti (Spasi)', 'aria-label': 'Bicara atau berhenti', onclick: micAction }, icon('mic'));
+  const btnCfg = h('button', { class: 'vc-b vc-cfg', type: 'button', title: 'Pengaturan suara', 'aria-label': 'Pengaturan suara', onclick: () => { location.hash = '#/pengaturan/suara'; } }, icon('sliders'));
+  const btnMute = h('button', { class: 'vc-b', type: 'button', title: 'Bisukan mikrofon', onclick: () => { cfg.muted = !cfg.muted; save(); eng.applyCfg(); if (cfg.muted && eng.state === 'listen') eng.cancel(); sync(); state(eng.state); } }, icon('micoff'));
+  const btnAuto = h('button', { class: 'vc-b vc-auto', type: 'button', title: 'Percakapan terus: otomatis mendengar lagi setelah NeVa selesai bicara', onclick: () => { if (isLive()) liveAuto = !liveAuto; else { cfg.auto = !cfg.auto; save(); } eng.applyCfg(); sync(); } }, icon('retry'));
+  const btnMode = h('button', { class: 'vc-sel', type: 'button', 'aria-haspopup': 'menu', onclick: (e) => modeMenu(e.currentTarget) });
+  const modelName = h('span', {});
+  const btnModel = h('button', { class: 'vc-model', type: 'button', title: 'Ganti model', 'aria-haspopup': 'menu', onclick: (e) => menu(e.currentTarget, modelItems(), { up: true, align: 'right' }) }, modelName, icon('chevd'));
+  const row = h('div', { class: 'vc-row' }, btnCfg, cv, btnMic, btnMute, btnAuto, btnMode, btnModel);
+  root.append(h('div', { class: 'vc-top' }, st, tagEl, metEl), row);
+  const stopWave = dots(cv, () => (live && livePaused ? 'idle' : eng?.state || 'idle'));
   let noteT = 0, curState = 'idle', waitingOk = false;
-  const base = () => (waitingOk ? 'Butuh izin: ucapkan “izinkan” atau “tolak”' : cfg.muted ? 'Mikrofon dibisukan' : STATE_TXT[curState]);
+  const base = () => (waitingOk ? 'Butuh izin: ucapkan “izinkan” atau “tolak”' : livePaused ? 'Dijeda. Ketuk mikrofon untuk lanjut' : cfg.muted ? 'Mikrofon dibisukan' : STATE_TXT[curState]);
   function sync() {
+    const auto = isLive() ? liveAuto : !!cfg.auto, off = live && livePaused;
     btnMute.classList.toggle('on', !!cfg.muted); btnMute.setAttribute('aria-pressed', !!cfg.muted); btnMute.replaceChildren(icon(cfg.muted ? 'micoff' : 'mic')); btnMute.title = cfg.muted ? 'Bunyikan mikrofon' : 'Bisukan mikrofon';
-    btnAuto.classList.toggle('on', !!cfg.auto); btnAuto.setAttribute('aria-pressed', !!cfg.auto); tag();
+    btnAuto.classList.toggle('on', auto); btnAuto.setAttribute('aria-pressed', auto);
+    btnMute.disabled = off; btnAuto.disabled = off;
+    btnMode.title = `Mode: ${LABEL[modes.current]} · ganti mode atau model`; btnMode.replaceChildren(icon(ICON[modes.current]), h('span', {}, LABEL[modes.current]), icon('chevd'));
+    modelName.textContent = currentModel()?.name || 'Belum ada model'; btnModel.title = `Model: ${modelName.textContent}`;
+    root.classList.toggle('paused', off);
+    if (Date.now() > noteT) st.textContent = base();
+    tag();
   }
   function state(s) {
     curState = s; root.dataset.s = s; btnMic.classList.toggle('live', s === 'listen' || s === 'speak');
@@ -350,10 +319,16 @@ function buildVoiceBar() {
     if (Date.now() > noteT) { st.classList.remove('err', 'user'); st.textContent = base(); }
     tag();
   }
-  function caption(t, kind) { if (kind === 'ai' || !t) return; st.classList.remove('err'); st.classList.add('user'); st.textContent = t; }
+  function userText(t) { if (!t) return; st.classList.remove('err'); st.classList.add('user'); st.textContent = t; }
   function note(m, err) { noteT = Date.now() + 5000; st.classList.remove('user'); st.textContent = m; st.classList.toggle('err', !!err); setTimeout(() => { if (Date.now() >= noteT) { st.classList.remove('err'); st.textContent = base(); } }, 5100); }
   function tag() { const g = tagText(); tagEl.hidden = !g.t; tagEl.textContent = g.t; tagEl.className = `vo-tag ${g.c}`; const m = metricText(); metEl.hidden = !m; metEl.textContent = m; }
   function approval(ev) { waitingOk = !!ev; if (Date.now() > noteT) { st.classList.remove('err', 'user'); st.textContent = base(); } }
+  sync();
+  return { el: root, row, api: { sync, state, userText, note, tag, approval }, destroy: stopWave };
+}
+
+// Pintasan papan ketik + jeda otomatis saat jendela disembunyikan.
+function bindKeys(onHidden) {
   const key = (e) => {
     if (e.target.closest('input,textarea,select')) return;
     if (e.code === 'Space' && e.ctrlKey && cfg.ptt) { e.preventDefault(); if (!e.repeat) eng.pttDown(); }
@@ -361,10 +336,75 @@ function buildVoiceBar() {
     else if (e.key === 'Escape') leave();
   };
   const keyUp = (e) => { if (e.code === 'Space' || e.key === 'Control') eng.pttUp(); };
-  const vis = () => { if (document.hidden && eng.state === 'speak') eng.cancel(); };
+  const vis = () => { if (document.hidden && eng.state === 'speak') eng.cancel(); onHidden?.(document.hidden); };
   document.addEventListener('keydown', key); document.addEventListener('keyup', keyUp); document.addEventListener('visibilitychange', vis);
+  return () => { document.removeEventListener('keydown', key); document.removeEventListener('keyup', keyUp); document.removeEventListener('visibilitychange', vis); };
+}
+
+// ---------- Voice: dock di dalam komposer chat ----------
+function buildVoiceBar() {
+  const host = voiceHost(); if (!host) return null;
+  const d = buildDock(false);
+  const btnEnd = h('button', { class: 'vc-b', type: 'button', title: 'Selesai, kembali ke ketik (Esc)', 'aria-label': 'Keluar dari mode Voice', onclick: () => leave() }, icon('x'));
+  d.row.prepend(btnEnd);
+  host.classList.add('voicing'); host.append(d.el);
+  const unbind = bindKeys();
+  return { ...d.api, caption: (t, k) => { if (k !== 'ai') d.api.userText(t); }, metrics: d.api.tag, destroy() { d.destroy(); unbind(); host.classList.remove('voicing'); d.el.remove(); } };
+}
+
+// ---------- Live (dan cadangan Voice bila komposer tidak ada): lapisan penuh ----------
+function buildOverlay(mode) {
+  const live = mode === 'live';
+  livePaused = false; if (live) liveAuto = true;
+  const root = h('div', { class: `vo ${live ? 'live' : ''}`, 'data-s': 'idle' });
+  const d = buildDock(live);
+  const aiLn = h('div', { class: 'vo-ai' }), apBox = h('div', { class: 'vo-ap' });
+  const btnEnd = h('button', { class: 'vo-x', type: 'button', title: 'Selesai — kembali ke chat (Esc)', 'aria-label': 'Selesai', onclick: () => leave() }, icon('x'));
+  const btnSide = h('button', { class: 'ic-btn vo-side', type: 'button', title: 'Buka sidebar (Ctrl B)', 'aria-label': 'Buka/tutup sidebar', onclick: toggleSidebar }, icon('panel'));
+  const top = h('div', { class: 'vo-top' }, btnSide, h('span', { class: 'vo-mode' }, icon(live ? 'live' : 'voice'), live ? 'Live' : 'Voice'), h('span', { class: 'sp' }), btnEnd);
+  const center = h('div', { class: 'vo-center' }, apBox, aiLn);
+  const dockRow = h('div', { class: 'vo-dockrow' });
+  let btnCam, btnScr, btnFlip, btnPause, offMsg, capT = 0;
+  if (live) {
+    const rb = (title, ic, fn) => h('button', { class: 'vo-round', type: 'button', title, 'aria-label': title, onclick: fn }, icon(ic));
+    btnCam = rb('Kamera', 'camoff', async () => { try { if (media.kind === 'camera') stopMedia(); else await startCamera(); } catch { d.api.note('Kamera tidak bisa dibuka (izin ditolak?).', true); } sync(); });
+    btnScr = rb('Bagikan layar', 'screen', async () => { try { if (media.kind === 'screen') stopMedia(); else await startScreen(); } catch { d.api.note('Berbagi layar dibatalkan atau tidak didukung.', true); } sync(); });
+    btnFlip = rb('Balik kamera', 'flip', async () => { try { await startCamera(media.facing === 'user' ? 'environment' : 'user'); } catch {} sync(); });
+    btnPause = rb('Jeda', 'pause', () => setLivePaused(!livePaused));
+    if (!navigator.mediaDevices?.getDisplayMedia) { btnScr.classList.add('ghost'); btnScr.tabIndex = -1; btnScr.setAttribute('aria-hidden', 'true'); }
+    offMsg = h('span', {}, 'Kamera mati');
+    media.video.className = 'vo-video';
+    root.append(h('div', { class: 'vo-cam' }, media.video, h('div', { class: 'vo-off' }, markSvg('vo-off-mark'), offMsg)));
+    dockRow.append(h('div', { class: 'vo-side-g' }, btnCam, btnScr), d.el, h('div', { class: 'vo-side-g' }, btnFlip, btnPause));
+  } else dockRow.append(d.el);
+  root.append(top, center, dockRow);
+  document.getElementById('main').append(root);
+  const unbind = bindKeys((hidden) => { if (live && !livePaused && media.stream) { if (hidden) media.video.pause(); else media.video.play().catch(() => {}); } });
+  function sync() {
+    if (live) {
+      const cam = media.kind === 'camera', scr = media.kind === 'screen';
+      btnCam.classList.toggle('on', cam); btnCam.replaceChildren(icon(cam ? 'cam' : 'camoff')); btnCam.setAttribute('aria-pressed', String(cam));
+      btnScr.classList.toggle('on', scr); btnScr.setAttribute('aria-pressed', String(scr));
+      btnFlip.classList.toggle('ghost', !cam); btnFlip.tabIndex = cam ? 0 : -1; btnFlip.setAttribute('aria-hidden', String(!cam));
+      btnPause.classList.toggle('on', livePaused); btnPause.replaceChildren(icon(livePaused ? 'play' : 'pause')); btnPause.title = livePaused ? 'Lanjutkan' : 'Jeda'; btnPause.setAttribute('aria-pressed', String(livePaused));
+      root.classList.toggle('paused', livePaused);
+      media.video.classList.toggle('mirror', cam && media.facing === 'user'); media.video.classList.toggle('scr', scr);
+    }
+    root.classList.toggle('has-video', !!media.stream);
+    d.api.sync();
+  }
+  // Teks balasan = kalimat yang sedang diucapkan; hilang saat mulai mendengar/berpikir, dan 3 dtk setelah selesai bicara.
+  function state(s) {
+    root.dataset.s = s; d.api.state(s);
+    if (s === 'listen') { clearTimeout(capT); aiLn.textContent = ''; if (livePaused) setLivePaused(false); }
+    else if (s === 'think') { clearTimeout(capT); aiLn.textContent = ''; }
+    else if (s === 'speak') clearTimeout(capT);
+    else if (s === 'idle' && live) { clearTimeout(capT); capT = setTimeout(() => { aiLn.textContent = ''; }, 3000); }
+  }
+  function caption(t, kind) { if (kind === 'ai') { clearTimeout(capT); aiLn.textContent = t || ''; } else { d.api.userText(t); if (t && kind === 'user') aiLn.textContent = ''; } }
+  function approval(ev) { d.api.approval(ev); apBox.replaceChildren(...(ev ? [approvalCard(ev)] : [])); }
   sync();
-  return { state, caption, note, tag, sync, approval, metrics: tag, destroy() { stopWave(); document.removeEventListener('keydown', key); document.removeEventListener('keyup', keyUp); document.removeEventListener('visibilitychange', vis); host.classList.remove('voicing'); root.remove(); } };
+  return { state, caption, note: d.api.note, tag: d.api.tag, sync, approval, metrics: d.api.tag, destroy() { clearTimeout(capT); livePaused = false; d.destroy(); unbind(); root.remove(); } };
 }
 
 // ---------- Standby: pulau melayang ----------

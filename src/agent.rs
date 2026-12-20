@@ -411,6 +411,16 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
     defs.extend(crate::connectors::tools(&cx.app.store.load_settings())); // konektor bawaan (bagian 1)
     defs.extend(crate::sdcpp::tools(&cx.app.store)); // model gambar/video pilihan pengguna (stable-diffusion.cpp)
     {
+        // Satu jalur gambar/video untuk model chat: tool model terdaftar. Tool ComfyUI hanya ikut bila pengguna mengisi
+        // workflow sendiri atau memakai laptop 2; tanpa itu ia hanya memancing galat "tidak punya checkpoint".
+        let stg = cx.app.store.load_settings();
+        let own_flow = stg["connectors"]["comfyui"]["workflowPath"].as_str().is_some_and(|p| !p.trim().is_empty());
+        let helper = stg["lan"]["helper"].as_str().is_some_and(|h| !h.trim().is_empty());
+        if !own_flow && !helper {
+            defs.retain(|d| d.name != "comfyui_generate");
+        }
+    }
+    {
         // Ruang kerja terisolasi: tool box_* ditambah; shell Windows dimatikan bila "eksklusif" (bawaan).
         let stg = cx.app.store.load_settings();
         let bx = crate::wslbox::tools(&stg, loc.root.as_deref());
@@ -706,6 +716,129 @@ async fn suggest_skills_call(cx: &mut AgentCtx<'_>, env: &Env, chat: &mut Value,
     set_result(&run, chat, mi, ci, id, "done", text, false, started);
 }
 
+/// Uji nyata kemampuan SVG model chat: model diminta menggambar, hasilnya divalidasi (`caps::validate_svg`).
+/// Hasil dicatat di model dan dipakai ulang. Uji yang tidak selesai (waktu habis/galat) tidak dicatat sebagai gagal.
+async fn probe_svg(cx: &AgentCtx<'_>, model: &Value) -> Value {
+    use crate::chatstream::{chat_stream_opts, StreamOpts};
+    if crate::caps::verdict(model, "svg").is_some() || cx.target.base_url.is_empty() {
+        return model.clone();
+    }
+    let (_tx, mut rx) = watch::channel(false);
+    let messages = vec![json!({ "role": "user", "content": crate::caps::SVG_PROBE_PROMPT })];
+    let no_tools = json!([]);
+    let mut reply = String::new();
+    let opts = StreamOpts { retries: Some(0), first_byte: std::time::Duration::from_secs(90), idle: std::time::Duration::from_secs(60) };
+    let ok = {
+        let mut collect = |e: Ev| {
+            if let Ev::Text(t) = e {
+                if reply.len() < 40_000 {
+                    reply.push_str(&t);
+                }
+            }
+        };
+        let call = chat_stream_opts(cx.target, &messages, &no_tools, 0.2, &mut rx, &mut collect, opts);
+        matches!(tokio::time::timeout(std::time::Duration::from_secs(150), call).await, Ok(Ok(())))
+    };
+    if !ok {
+        return model.clone();
+    }
+    let at = now_ms() as u64;
+    let caps = match crate::caps::validate_svg(&reply) {
+        Ok(_) => crate::caps::svg_caps(true, "lolos uji: model menulis SVG yang valid", at),
+        Err(e) => crate::caps::svg_caps(false, &format!("gagal uji: {e}"), at),
+    };
+    crate::apimodels::save_caps(cx.app, model, &caps)
+}
+
+/// Pilihan "gambar lewat SVG": tidak ada mesin yang dijalankan; model chat sendiri menulis berkas SVG lewat alat berkas.
+fn svg_choice(run: &Run, chat: &mut Value, at: (usize, usize), id: &str, args: &Value, started: Instant) {
+    let prompt = args["prompt"].as_str().unwrap_or("");
+    let text = format!(
+        "Pengguna memilih menggambar lewat SVG (gambar vektor, bukan foto). Tulis SATU berkas SVG lengkap untuk: \"{prompt}\". \
+         Pakai viewBox, bentuk dasar (rect, circle, ellipse, path, polygon), warna/gradien yang jelas, tanpa skrip dan tanpa gambar luar. \
+         Simpan dengan write_file ke berkas .svg di folder kerja, lalu tampilkan lewat present_files. Jangan memanggil sdcpp_generate lagi."
+    );
+    set_result(run, chat, at.0, at.1, id, "done", text, false, started);
+}
+
+/// Kartu pilih model gambar/video. Hanya saat model chat memanggil `sdcpp_generate` tanpa nama model, di mode chat,
+/// dan pengguna belum memilih "langsung pakai yang terpilih". Kembalian: `Some(argumen akhir)` untuk lanjut membuat,
+/// `None` bila panggilan sudah selesai (dibatalkan, atau pengguna meminta model chat menulis SVG).
+/// Pilihan model chat dan SVG didasarkan BUKTI kemampuan (`caps.rs`), bukan tebakan nama.
+async fn media_pick_call(cx: &mut AgentCtx<'_>, chat: &mut Value, at: (usize, usize), id: &str, args: &Value, started: Instant) -> Option<Value> {
+    let (mi, ci) = at;
+    let kind = if args["kind"].as_str() == Some("video") { "video" } else { "image" };
+    // Pengguna jelas meminta SVG: model menyebut "svg" → langsung tulis SVG.
+    if kind == "image" && args["model"].as_str().is_some_and(|m| m.trim().eq_ignore_ascii_case("svg")) {
+        svg_choice(&cx.run, chat, at, id, args, started);
+        return None;
+    }
+    let settings = cx.app.store.load_settings();
+    let named = args["model"].as_str().is_some_and(|m| !m.trim().is_empty());
+    if cx.mode != "chat" || named || !crate::sdcpp::ask_first(&settings) {
+        return Some(args.clone());
+    }
+    let models = crate::sdcpp::pick_options(&settings, kind);
+    // Bukti dulu: isi berkas / laporan server dibaca, SVG diuji sungguhan (sekali, lalu dicatat di model).
+    let mut chat_model = crate::apimodels::ensure_caps(cx.app, cx.model, false).await;
+    if kind == "image" {
+        chat_model = probe_svg(cx, &chat_model).await;
+    }
+    let chat_entry = crate::sdcpp::chat_media_entry(&settings, &chat_model, kind);
+    let chat_can = chat_entry.is_some();
+    // SVG selalu jadi pilihan untuk gambar (hasilnya bergantung model); hasil ujinya ditampilkan di kartu.
+    let svg_can = kind == "image";
+    let svg_ok = crate::caps::verdict(&chat_model, "svg");
+    let svg_note = match svg_ok {
+        Some(true) => format!("Uji lolos: model ini menulis SVG yang valid ({} sendiri)", chat_model["name"].as_str().unwrap_or("model chat")),
+        Some(false) => format!("Peringatan, {} — hasil bisa jelek", crate::caps::why(&chat_model, "svg")),
+        None => "Belum bisa diuji; hasil bergantung model".to_string(),
+    };
+    let options = models.len() + usize::from(chat_can) + usize::from(svg_can);
+    if options < 2 {
+        if svg_can && models.is_empty() {
+            svg_choice(&cx.run, chat, at, id, args, started);
+            return None;
+        }
+        let mut a = args.clone();
+        if let Some(e) = chat_entry {
+            a["_chat"] = e;
+        }
+        return Some(a);
+    }
+    let run = cx.run.clone();
+    let chat_name = cx.model["name"].as_str().or(cx.model["id"].as_str()).unwrap_or("model chat").to_string();
+    chat["messages"][mi]["toolCalls"][ci]["status"] = json!("waiting");
+    run.push(json!({ "type": "tool_waiting", "callId": id }));
+    let prompt: String = args["prompt"].as_str().unwrap_or("").chars().take(160).collect();
+    let chat_why = crate::caps::why(&chat_model, "image");
+    let req = json!({ "callId": id, "kind": kind, "prompt": prompt, "chatModel": chat_name, "allowChat": chat_can, "chatWhy": chat_why, "allowSvg": svg_can, "svgOk": svg_ok, "svgNote": svg_note, "models": models });
+    let ans = run.ask_media(req, &mut cx.abort).await;
+    if *cx.abort.borrow() {
+        set_result(&run, chat, mi, ci, id, "denied", "Dibatalkan.".into(), true, started);
+        return None;
+    }
+    let v: Value = serde_json::from_str(&ans).unwrap_or_else(|_| json!({}));
+    let choice = v["choice"].as_str().unwrap_or("").to_string();
+    if choice == "svg" && svg_can {
+        svg_choice(&run, chat, at, id, args, started);
+        return None;
+    }
+    let valid = (choice == "chat" && chat_can) || models.iter().any(|m| m["id"].as_str() == Some(choice.as_str()));
+    if v["remember"].as_bool() == Some(true) && valid && choice != "chat" {
+        // "Jangan tanya lagi": pilihan ini jadi model terpilih dan NeVa tidak menanyakan lagi (bisa diubah di Model → Gambar & video).
+        let patch = json!({ "media": { "ask": "otomatis", "active": { kind: choice.clone() } } });
+        let _ = cx.app.store.save_settings(&patch);
+    }
+    let mut a = args.clone();
+    if valid && choice == "chat" {
+        a["_chat"] = chat_entry.unwrap_or(Value::Null);
+    } else if valid {
+        a["model"] = json!(choice);
+    }
+    Some(a)
+}
+
 async fn exec_call(cx: &mut AgentCtx<'_>, env: &Env, chat: &mut Value, mi: usize, ci: usize, seen: &mut HashMap<String, u32>) {
     let call = chat["messages"][mi]["toolCalls"][ci].clone();
     let id = call["id"].as_str().unwrap_or("").to_string();
@@ -745,6 +878,14 @@ async fn exec_call(cx: &mut AgentCtx<'_>, env: &Env, chat: &mut Value, mi: usize
     if n >= 3 && tool.risk != "meta" {
         set_result(&run, chat, mi, ci, &id, "error", "Panggilan identik sudah diulang 3 kali tanpa kemajuan. Ubah pendekatan atau tanyakan pengguna.".into(), true, started);
         return;
+    }
+
+    // Gambar/video diminta lewat model chat tanpa menyebut model: tanya pengguna (model terpilih / model lain / chat sendiri).
+    if name == "sdcpp_generate" {
+        match media_pick_call(cx, chat, (mi, ci), &id, &args_obj, started).await {
+            Some(a) => args_obj = a,
+            None => return,
+        }
     }
 
     let settings = cx.app.store.load_settings();

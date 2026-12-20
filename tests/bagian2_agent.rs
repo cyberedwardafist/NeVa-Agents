@@ -472,8 +472,8 @@ async fn run_chat_sk(app: &App, text: &str, skills: &[&str], pick: &dyn Fn(&Valu
             for line in block.lines() {
                 if let Some(d) = line.strip_prefix("data:") {
                     if let Ok(ev) = serde_json::from_str::<Value>(d.trim()) {
-                        if ev["type"] == "skill_pick" {
-                            let dec = pick(&ev);
+                        if ev["type"] == "skill_pick" || ev["type"] == "media_pick" || ev["type"] == "approval" {
+                            let dec = if ev["type"] == "approval" { "allow".to_string() } else { pick(&ev) };
                             let (_, ok) = app.api("POST", &format!("/api/chats/{id}/approve"), Some(json!({ "id": ev["id"], "decision": dec }))).await;
                             assert_eq!(ok["ok"], true);
                         }
@@ -625,4 +625,35 @@ async fn daftar_tugas_selesai_dibersihkan_di_pesan_berikutnya() {
     assert_eq!(tasks().await[0]["text"], "b");
     send("tiga").await; // belum selesai: tetap ada
     assert_eq!(tasks().await[0]["text"], "b");
+}
+
+#[tokio::test]
+async fn gambar_diminta_di_chat_menampilkan_kartu_model_tanpa_pilihan_chat_bila_model_chat_tidak_bisa_menggambar() {
+    let (llm, fake) = start_llm(vec![Reply::Tool("sdcpp_generate", json!({ "prompt": "kucing astronot" })), Reply::Text("selesai")]).await;
+    let app = App::start(&[]);
+    seed_model(&app, &llm);
+    let models = json!([
+        { "id": "sd_1", "name": "Juggernaut XL", "kind": "image", "via": "sdcpp", "preset": "sdxl", "files": {} },
+        { "id": "sd_2", "name": "Flux dev", "kind": "image", "via": "api", "modelName": "flux-dev", "baseUrl": llm.clone() }]);
+    let (st, r) = app.api("PUT", "/api/settings", Some(json!({ "media": { "models": models, "active": { "image": "sd_2" } } }))).await;
+    assert_eq!(st, 200, "{r}");
+    let cards = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let c2 = cards.clone();
+    let (id, ev) = run_chat_sk(&app, "buatkan gambar kucing astronot", &[], &move |c| {
+        c2.lock().unwrap().push(c.clone());
+        json!({ "choice": "sd_2", "remember": false }).to_string()
+    })
+    .await;
+    assert_eq!(ev.last().unwrap()["outcome"], "done", "{:?}", ev.last());
+    let card = cards.lock().unwrap()[0].clone();
+    assert_eq!(card["kind"], "image");
+    // model chat lokal hanya menghasilkan teks: tidak ada pilihan "model chat sendiri" (bukan template palsu)
+    assert_eq!(card["allowChat"], false, "{card}");
+    assert_eq!(card["models"][0]["id"], "sd_2", "model terpilih paling atas: {card}");
+    assert_eq!(card["models"].as_array().unwrap().len(), 2);
+    let _ = id;
+    // model chat melihat tool beserta daftar model terdaftar
+    let seen = fake.seen.lock().unwrap().clone();
+    let desc = seen[0]["tools"].as_array().unwrap().iter().find(|t| t["function"]["name"] == "sdcpp_generate").unwrap()["function"]["description"].as_str().unwrap().to_string();
+    assert!(desc.contains("Flux dev (terpilih)") && desc.contains("Juggernaut XL") && desc.contains("Video: belum ada model"), "{desc}");
 }

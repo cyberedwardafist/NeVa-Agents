@@ -92,6 +92,7 @@ pub fn via_of(m: &Value) -> &str {
     match m["via"].as_str() {
         Some("ollama") => "ollama",
         Some("api") => "api",
+        Some("comfy") => "comfy",
         _ => "sdcpp",
     }
 }
@@ -144,11 +145,15 @@ pub fn validate(b: &Value) -> Result<Value, String> {
         None | Some("sdcpp") | Some("llama.cpp") | Some("builtin") => "sdcpp",
         Some("ollama") => "ollama",
         Some("api") => "api",
-        Some(_) => return Err("Mesin tidak dikenal (pilih bawaan NeVa, Ollama, atau API).".into()),
+        Some("comfy") => "comfy",
+        Some(_) => return Err("Mesin tidak dikenal (pilih bawaan NeVa, ComfyUI, Ollama, atau API).".into()),
     };
     let id = format!("sd_{}", crate::store::now_ms());
     let added = crate::store::now_ms();
     let n = |k: &str| b[k].as_i64().filter(|v| *v > 0);
+    if via == "comfy" {
+        return validate_comfy(b, name, kind, id, added);
+    }
     if via != "sdcpp" {
         if kind == "video" {
             return Err(if via == "ollama" { "Ollama belum bisa membuat video. Pilih jenis Gambar, atau pakai mesin bawaan NeVa untuk video." } else { "Server API yang kompatibel dengan OpenAI belum punya jalur video yang baku. Pilih jenis Gambar, atau pakai mesin bawaan NeVa untuk video." }.into());
@@ -198,25 +203,155 @@ pub fn validate(b: &Value) -> Result<Value, String> {
     }))
 }
 
+/// Model untuk ComfyUI. Gambar: satu checkpoint (SD 1.5 / SDXL). Video: Wan 2.1 = model + encoder teks umt5 + VAE.
+/// Tiap berkas boleh sudah ada di ComfyUI (`comfy.<slot>` = namanya) atau berkas di komputer (`files.<slot>`) yang disalin ke sana.
+/// Daftar salinan ikut dikembalikan di `copy` untuk dikerjakan server, lalu dibuang dari entri.
+fn validate_comfy(b: &Value, name: &str, kind: &str, id: String, added: u64) -> Result<Value, String> {
+    let video = kind == "video";
+    let slots: &[(&str, &str, &str)] = if video {
+        &[("model", "diffusion_models", "model Wan 2.1"), ("clip", "text_encoders", "encoder teks umt5"), ("vae", "vae", "VAE Wan")]
+    } else {
+        &[("model", "checkpoints", "checkpoint")]
+    };
+    let (mut names, mut copy) = (serde_json::Map::new(), Vec::new());
+    for (slot, ty, label) in slots {
+        if let Some(p) = b["files"][slot].as_str().map(str::trim).filter(|p| !p.is_empty()) {
+            let path = Path::new(p);
+            let file = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if !path.is_file() {
+                return Err(format!("Berkas {label} tidak ditemukan: {p}"));
+            }
+            if !["safetensors", "ckpt", "pt", "pth"].iter().any(|e| file.to_lowercase().ends_with(&format!(".{e}"))) {
+                return Err(format!("Berkas {label} harus .safetensors, .ckpt, .pt, atau .pth: {p}"));
+            }
+            names.insert((*slot).into(), json!(file));
+            copy.push(json!({ "path": p, "type": ty }));
+        } else if let Some(n) = b["comfy"][slot].as_str().map(str::trim).filter(|n| !n.is_empty()) {
+            names.insert((*slot).into(), json!(n));
+        } else {
+            return Err(format!("Isi {label}: pilih berkas dari komputer atau yang sudah ada di ComfyUI."));
+        }
+    }
+    let n = |k: &str| b[k].as_i64().filter(|v| *v > 0);
+    Ok(json!({
+        "id": id, "name": name, "kind": kind, "via": "comfy", "family": if video { "wan" } else { "checkpoint" },
+        "comfyName": names["model"], "comfyClip": names.get("clip"), "comfyVae": names.get("vae"),
+        "w": n("w"), "h": n("h"), "steps": n("steps"), "frames": n("frames"), "addedAt": added, "copy": copy,
+    }))
+}
+
+/// Buat lewat ComfyUI lokal dengan berkas yang disebut model terdaftar. ComfyUI dinyalakan otomatis bila perlu.
+async fn generate_comfy(st: &Store, workspace: Option<&Path>, settings: &Value, m: &Value, a: &Value, abort: &mut watch::Receiver<bool>, images: &mut Vec<String>) -> Result<ToolOut, String> {
+    if !crate::comfy::installed(st) {
+        return Err("ComfyUI belum terpasang. NeVa memasangnya otomatis setelah model ComfyUI ditambahkan; tunggu sampai selesai (Model → Gambar & video → Lanjutan menunjukkan kemajuannya), lalu coba lagi.".into());
+    }
+    crate::comfy::global().ensure_running(st, abort).await?;
+    let mut stg = settings.clone();
+    stg["connectors"]["comfyui"]["enabled"] = json!(true);
+    stg["connectors"]["comfyui"]["workflowPath"] = json!(""); // model terdaftar yang dipakai, bukan workflow lama
+    if stg["connectors"]["comfyui"]["url"].as_str().unwrap_or("").is_empty() {
+        stg["connectors"]["comfyui"]["url"] = json!(crate::comfy::url_of(st));
+    }
+    let mut aa = a.clone();
+    if let Some(o) = aa.as_object_mut() {
+        o.insert("kind".into(), json!(kind_of(m)));
+        o.insert("checkpoint".into(), json!(if kind_of(m) == "image" { m["comfyName"].clone() } else { Value::Null }));
+        o.insert("unet".into(), if kind_of(m) == "video" { m["comfyName"].clone() } else { Value::Null });
+        o.insert("clip".into(), m["comfyClip"].clone());
+        o.insert("vae".into(), m["comfyVae"].clone());
+        for (k, mk) in [("width", "w"), ("height", "h"), ("steps", "steps"), ("frames", "frames")] {
+            if let Some(v) = m[mk].as_i64().filter(|v| *v > 0) {
+                o.entry(k).or_insert(json!(v));
+            }
+        }
+    }
+    crate::connectors::comfy_generate(&stg, workspace, &aa, abort, images).await
+}
+
 fn exe_of(st: &Store) -> Option<PathBuf> {
     st.locations().dir("engine").as_deref().and_then(crate::runtimes::sdcpp_exe)
 }
 
-/// Model yang bisa dijalankan sekarang: yang lewat Ollama/API selalu, yang bawaan NeVa hanya bila mesinnya terpasang.
-fn usable(m: &Value, has_exe: bool) -> bool {
-    via_of(m) != "sdcpp" || has_exe
+/// "image" atau "video" dari entri model.
+fn kind_of(m: &Value) -> &'static str {
+    if m["kind"].as_str() == Some("video") {
+        "video"
+    } else {
+        "image"
+    }
 }
 
-pub fn tools(st: &Store) -> Vec<ToolDef> {
-    let has_exe = exe_of(st).is_some();
-    if !models(&st.load_settings()).iter().any(|m| usable(m, has_exe)) {
-        return vec![];
+/// Model terpilih untuk satu jenis ("image" | "video"). Seperti model chat: boleh banyak model, satu yang dipakai.
+/// Bila pilihan belum ada atau modelnya sudah dihapus, model pertama jenis itu yang dipakai.
+pub fn active_id(settings: &Value, kind: &str) -> Option<String> {
+    let list = models(settings);
+    if let Some(w) = settings["media"]["active"][kind].as_str().filter(|i| !i.is_empty()) {
+        if list.iter().any(|m| m["id"].as_str() == Some(w) && kind_of(m) == kind) {
+            return Some(w.to_string());
+        }
     }
+    list.iter().find(|m| kind_of(m) == kind).and_then(|m| m["id"].as_str().map(String::from))
+}
+
+/// Apakah NeVa menanyakan model mana yang dipakai saat gambar/video diminta di chat ("tanya", bawaan) atau langsung memakai yang terpilih.
+pub fn ask_first(settings: &Value) -> bool {
+    settings["media"]["ask"].as_str() != Some("otomatis")
+}
+
+/// Model satu jenis untuk kartu pilihan di chat; yang terpilih paling atas.
+pub fn pick_options(settings: &Value, kind: &str) -> Vec<Value> {
+    let act = active_id(settings, kind);
+    let mut v: Vec<Value> = models(settings)
+        .iter()
+        .filter(|m| kind_of(m) == kind)
+        .map(|m| json!({ "id": m["id"], "name": m["name"], "via": via_of(m), "active": act.as_deref() == m["id"].as_str() }))
+        .collect();
+    v.sort_by_key(|o| o["active"].as_bool() != Some(true));
+    v
+}
+
+/// Pengecekan kemampuan: apakah model chat yang sedang dipakai sendiri bisa membuat gambar?
+/// Jawabannya entri model gambar siap pakai (lewat server API-nya sendiri), atau `None` bila tidak (atau belum) terbukti.
+/// Dasarnya BUKTI yang tersimpan di model (`caps`, lihat `caps.rs`): laporan server (mis. `output_modalities`), uji nyata,
+/// atau tanda pengguna (`mediaOut`). Nama model tidak lagi dipakai sebagai dasar. Video lewat API belum punya jalur baku,
+/// jadi hanya model video terdaftar yang bisa.
+pub fn chat_media_entry(settings: &Value, model: &Value, kind: &str) -> Option<Value> {
+    if kind != "image" || model["source"].as_str() != Some("openai") {
+        return None;
+    }
+    let api_name = model["apiName"].as_str().filter(|n| !n.is_empty())?;
+    if crate::caps::verdict(model, "image") != Some(true) {
+        return None;
+    }
+    let eng = &settings["engine"];
+    let pick = |own: &str, fallback: &str| model[own].as_str().filter(|v| !v.is_empty()).or_else(|| eng[fallback].as_str()).unwrap_or("").trim().to_string();
+    let base = pick("baseUrl", "openaiUrl");
+    if !(base.starts_with("http://") || base.starts_with("https://")) {
+        return None;
+    }
+    Some(json!({ "id": "chat", "name": model["name"].as_str().unwrap_or(api_name), "kind": "image", "via": "api", "modelName": api_name, "baseUrl": base, "apiKey": pick("apiKey", "openaiKey") }))
+}
+
+/// Tool pembuat gambar/video selalu ada: engine dipasang NeVa sendiri dan model dipilih pengguna, jadi model chat
+/// tidak perlu memeriksa apa pun. Deskripsinya memuat daftar model yang terdaftar supaya model chat tahu yang mana yang ada.
+pub fn tools(st: &Store) -> Vec<ToolDef> {
+    let settings = st.load_settings();
+    let mut desc = String::from("Buat gambar atau video dari model gambar/video yang didaftarkan pengguna di Model → Gambar & video. Mesinnya dipasang dan dinyalakan NeVa sendiri: jangan periksa mesin, checkpoint, atau berkas. Hasil disimpan di folder kerja dan tampil di chat. ");
+    for (kind, label) in [("image", "Gambar"), ("video", "Video")] {
+        let opts = pick_options(&settings, kind);
+        if opts.is_empty() {
+            desc.push_str(&format!("{label}: belum ada model. "));
+        } else {
+            let names: Vec<String> = opts.iter().map(|o| format!("{}{}", o["name"].as_str().unwrap_or(""), if o["active"].as_bool() == Some(true) { " (terpilih)" } else { "" })).collect();
+            desc.push_str(&format!("{label}: {}. ", names.join(", ")));
+        }
+    }
+    desc.push_str("Isi `model` hanya bila pengguna menyebut nama modelnya; selain itu kosongkan — NeVa memakai model terpilih atau menanyakan pengguna lebih dulu. Bila jenis yang diminta belum punya model, sampaikan agar pengguna menambahkannya di Model → Gambar & video; jangan mencoba alat lain. Hanya bila pengguna jelas meminta gambar vektor/SVG, isi `model` dengan \"svg\" (kamu sendiri lalu menulis berkas SVG).");
     vec![ToolDef {
         name: "sdcpp_generate",
         risk: "write",
-        description: "Buat gambar atau video dari model gambar/video pilihan pengguna (mesin bawaan NeVa, Ollama, atau API). Hasil disimpan di folder kerja dan ditampilkan. Tanpa model, dipakai model pertama yang jenisnya cocok.".into(),
-        schema: json!({ "type": "object", "properties": { "prompt": { "type": "string" }, "kind": { "type": "string", "enum": ["image", "video"] }, "model": { "type": "string", "description": "nama atau id model terdaftar" }, "negative": { "type": "string" }, "width": { "type": "integer" }, "height": { "type": "integer" }, "steps": { "type": "integer" }, "seed": { "type": "integer" }, "frames": { "type": "integer", "description": "jumlah frame video" } }, "required": ["prompt"] }),
+        description: desc,
+        schema: json!({ "type": "object", "properties": { "prompt": { "type": "string" }, "kind": { "type": "string", "enum": ["image", "video"] }, "model": { "type": "string", "description": "nama atau id model terdaftar (hanya bila pengguna menyebutnya)" }, "negative": { "type": "string" }, "width": { "type": "integer" }, "height": { "type": "integer" }, "steps": { "type": "integer" }, "seed": { "type": "integer" }, "frames": { "type": "integer", "description": "jumlah frame video" } }, "required": ["prompt"] }),
     }]
 }
 
@@ -265,12 +400,37 @@ fn hint(log: &str) -> &'static str {
 
 pub async fn generate(st: &Store, workspace: Option<&Path>, a: &Value, abort: &mut watch::Receiver<bool>, images: &mut Vec<String>) -> Result<ToolOut, String> {
     let settings = st.load_settings();
-    let want = a["kind"].as_str();
-    let exe = exe_of(st);
-    let m = match a["model"].as_str().filter(|k| !k.is_empty()) {
-        Some(k) => find(&settings, k).ok_or(format!("Model \"{k}\" tidak terdaftar."))?,
-        None => models(&settings).into_iter().find(|m| usable(m, exe.is_some()) && want.is_none_or(|w| m["kind"].as_str() == Some(w))).ok_or("Belum ada model gambar/video yang cocok.")?,
+    let want = if a["kind"].as_str() == Some("video") { "video" } else { "image" };
+    let mut note = String::new();
+    // Urutan: model yang disebut pengguna → model terpilih untuk jenisnya. Nama yang tidak dikenal tidak membuat galat.
+    // `_chat`: pengguna memilih model chat itu sendiri (sudah dicek kemampuannya oleh NeVa, tidak diisi oleh model).
+    let named = if a["_chat"].is_object() {
+        Some(a["_chat"].clone())
+    } else {
+        a["model"].as_str().map(str::trim).filter(|k| !k.is_empty()).and_then(|k| {
+            find(&settings, k).or_else(|| models(&settings).into_iter().find(|m| m["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(k))))
+        })
     };
+    if named.is_none() {
+        if let Some(k) = a["model"].as_str().map(str::trim).filter(|k| !k.is_empty()) {
+            note = format!(" (model \"{k}\" tidak terdaftar, dipakai model terpilih)");
+        }
+    }
+    let m = named
+        .or_else(|| active_id(&settings, want).and_then(|id| find(&settings, &id)))
+        .ok_or_else(|| format!("Belum ada model {} yang ditambahkan. Minta pengguna membuka Model → Gambar & video lalu menekan Tambah model.", if want == "video" { "video" } else { "gambar" }))?;
+    if via_of(&m) == "comfy" {
+        let mut out = generate_comfy(st, workspace, &settings, &m, a, abort, images).await?;
+        out.text = format!("{}{note}", out.text.replacen(" dibuat:", &format!(" dibuat dengan {}:", m["name"].as_str().unwrap_or("model")), 1));
+        return Ok(out);
+    }
+    // Mesin bawaan dipasang saat instalasi/pembaruan; bila ternyata belum ada, dipasang sekarang tanpa merepotkan pengguna.
+    let mut exe = exe_of(st);
+    if via_of(&m) == "sdcpp" && exe.is_none() {
+        let eng = st.locations().dir("engine").ok_or("Pilih lokasi penyimpanan dulu.")?;
+        crate::runtimes::ensure_sdcpp(&eng, &|_l: String| {}).await.map_err(|e| format!("Mesin gambar & video belum terpasang dan gagal dipasang otomatis: {e}"))?;
+        exe = exe_of(st);
+    }
     let ws = workspace.ok_or("Pilih lokasi penyimpanan dulu.")?;
     let video = m["kind"].as_str() == Some("video");
     let out: PathBuf = ws.join(if video { "video" } else { "gambar" }).join(format!("neva-{}.{}", crate::store::now_ms(), if video { "webm" } else { "png" }));
@@ -278,7 +438,7 @@ pub async fn generate(st: &Store, workspace: Option<&Path>, a: &Value, abort: &m
     if via_of(&m) != "sdcpp" {
         generate_remote(&settings, &m, a, &out, abort).await?;
         images.push(s(&out));
-        return Ok(ToolOut { text: format!("Gambar dibuat dengan {}:\n{}", m["name"].as_str().unwrap_or("model"), s(&out)), is_error: false, tasks: None });
+        return Ok(ToolOut { text: format!("Gambar dibuat dengan {}{note}:\n{}", m["name"].as_str().unwrap_or("model"), s(&out)), is_error: false, tasks: None });
     }
     let exe = exe.ok_or("Mesin stable-diffusion.cpp belum dipasang.")?;
     let mut cmd = Command::new(&exe);
@@ -302,7 +462,7 @@ pub async fn generate(st: &Store, workspace: Option<&Path>, a: &Value, abort: &m
     let text = log.await.unwrap_or_default();
     if status.success() && out.is_file() {
         images.push(s(&out));
-        return Ok(ToolOut { text: format!("{} dibuat dengan {}:\n{}", if video { "Video" } else { "Gambar" }, m["name"].as_str().unwrap_or("model"), s(&out)), is_error: false, tasks: None });
+        return Ok(ToolOut { text: format!("{} dibuat dengan {}{note}:\n{}", if video { "Video" } else { "Gambar" }, m["name"].as_str().unwrap_or("model"), s(&out)), is_error: false, tasks: None });
     }
     let tail: String = text.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
     Err(format!("sd-cli gagal (kode {}).\n{}\n{}", status.code().unwrap_or(-1), tail, hint(&text)).trim().to_string())
@@ -518,6 +678,85 @@ mod tests {
         assert!(j.contains("-M img_gen") && j.contains("--llm l.gguf") && j.contains("-W 1016 -H 1024") && j.contains("--cfg-scale 2.5"));
         assert!(validate(&json!({ "name": "a", "kind": "image", "files": {} })).is_err());
         assert!(validate(&json!({ "name": "a", "kind": "audio", "files": { "model": "x" } })).is_err());
+    }
+
+    #[test]
+    fn model_chat_hanya_ditawarkan_bila_terbukti_bisa_membuat_gambar() {
+        let st = json!({ "engine": { "openaiUrl": "https://api.openai.com/v1", "openaiKey": "sk-x" } });
+        let api = |n: &str| json!({ "name": n, "source": "openai", "apiName": n });
+        let proven = |n: &str| {
+            let mut m = api(n);
+            m["caps"] = json!({ "image": { "v": true, "src": "server", "why": "server melaporkan keluaran: text, image" } });
+            m
+        };
+        // model lokal tidak pernah; nama model saja BUKAN bukti (gpt-image-1 tanpa bukti belum ditawarkan)
+        assert!(chat_media_entry(&st, &json!({ "name": "Gemma 4", "source": "local" }), "image").is_none());
+        assert!(chat_media_entry(&st, &api("gpt-image-1"), "image").is_none());
+        assert!(chat_media_entry(&st, &api("gpt-4o"), "image").is_none());
+        // terbukti bisa: kunci/alamat jatuh ke pengaturan mesin
+        let e = chat_media_entry(&st, &proven("gpt-image-1"), "image").unwrap();
+        assert_eq!((e["via"].as_str(), e["modelName"].as_str(), e["baseUrl"].as_str(), e["apiKey"].as_str()), (Some("api"), Some("gpt-image-1"), Some("https://api.openai.com/v1"), Some("sk-x")));
+        // terbukti tidak bisa
+        let mut no = api("x");
+        no["caps"] = json!({ "image": { "v": false, "src": "probe" } });
+        assert!(chat_media_entry(&st, &no, "image").is_none());
+        // video tidak pernah lewat model chat
+        assert!(chat_media_entry(&st, &proven("gpt-image-1"), "video").is_none());
+        // tanda pengguna menang atas bukti, ke dua arah
+        let mut m = api("model-kustom");
+        m["mediaOut"] = json!(["image"]);
+        assert!(chat_media_entry(&st, &m, "image").is_some());
+        let mut m = proven("gpt-image-1");
+        m["mediaOut"] = json!([]);
+        assert!(chat_media_entry(&st, &m, "image").is_none());
+        // tanpa alamat server yang valid: tidak ditawarkan
+        assert!(chat_media_entry(&json!({}), &proven("dall-e-3"), "image").is_none());
+    }
+
+
+    #[test]
+    fn model_terpilih_per_jenis_dengan_cadangan() {
+        let st = json!({ "media": { "models": [
+            { "id": "sd_1", "name": "SDXL", "kind": "image", "via": "sdcpp" },
+            { "id": "sd_2", "name": "Flux", "kind": "image", "via": "sdcpp" },
+            { "id": "sd_3", "name": "Wan", "kind": "video", "via": "sdcpp" } ], "active": { "image": "sd_2" } } });
+        assert_eq!(active_id(&st, "image").as_deref(), Some("sd_2"));
+        assert_eq!(active_id(&st, "video").as_deref(), Some("sd_3"));
+        let gone = json!({ "media": { "models": st["media"]["models"].clone(), "active": { "image": "sd_99", "video": "sd_1" } } });
+        assert_eq!(active_id(&gone, "image").as_deref(), Some("sd_1"), "pilihan hilang → model pertama");
+        assert_eq!(active_id(&gone, "video").as_deref(), Some("sd_3"), "id jenis lain tidak dipakai");
+        assert!(active_id(&json!({}), "image").is_none());
+        let o = pick_options(&st, "image");
+        assert_eq!(o.len(), 2);
+        assert_eq!(o[0]["id"], "sd_2", "yang terpilih paling atas");
+        assert!(ask_first(&json!({})) && ask_first(&json!({ "media": { "ask": "tanya" } })) && !ask_first(&json!({ "media": { "ask": "otomatis" } })));
+    }
+
+    #[test]
+    fn model_comfyui_memakai_nama_berkas_dan_daftar_salinan() {
+        let dir = std::env::temp_dir().join(format!("neva-cf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ck = dir.join("juggernaut.safetensors");
+        std::fs::write(&ck, b"x").unwrap();
+        // gambar: berkas dari komputer disalin, namanya dicatat
+        let m = validate(&json!({ "name": "Jug", "kind": "image", "via": "comfy", "files": { "model": ck.to_str().unwrap() } })).unwrap();
+        assert_eq!((m["via"].as_str(), m["family"].as_str(), m["comfyName"].as_str()), (Some("comfy"), Some("checkpoint"), Some("juggernaut.safetensors")));
+        assert_eq!(m["copy"][0]["type"], "checkpoints");
+        // sudah ada di ComfyUI: tanpa salinan
+        let m = validate(&json!({ "name": "Jug", "kind": "image", "via": "comfy", "comfy": { "model": "a.safetensors" } })).unwrap();
+        assert!(m["copy"].as_array().unwrap().is_empty() && m["comfyName"] == "a.safetensors");
+        // video Wan butuh tiga berkas
+        let e = validate(&json!({ "name": "W", "kind": "video", "via": "comfy", "comfy": { "model": "wan.safetensors" } })).unwrap_err();
+        assert!(e.contains("encoder teks"), "{e}");
+        let m = validate(&json!({ "name": "W", "kind": "video", "via": "comfy", "comfy": { "model": "wan.safetensors", "clip": "umt5.safetensors", "vae": "wan_vae.safetensors" } })).unwrap();
+        assert_eq!((m["family"].as_str(), m["comfyClip"].as_str(), m["comfyVae"].as_str()), (Some("wan"), Some("umt5.safetensors"), Some("wan_vae.safetensors")));
+        // berkas salah jenis / tidak ada
+        assert!(validate(&json!({ "name": "x", "kind": "image", "via": "comfy", "files": { "model": "/tidak/ada.safetensors" } })).is_err());
+        let gguf = dir.join("a.gguf");
+        std::fs::write(&gguf, b"x").unwrap();
+        assert!(validate(&json!({ "name": "x", "kind": "image", "via": "comfy", "files": { "model": gguf.to_str().unwrap() } })).unwrap_err().contains(".safetensors"));
+        assert_eq!(via_of(&m), "comfy");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn tmp(name: &str) -> String {

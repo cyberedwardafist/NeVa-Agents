@@ -17,7 +17,7 @@ use crate::home::{resolve, s};
 use crate::safety::gate;
 use crate::safety_api::{host_of, scan_api_report};
 use crate::server::AppState;
-use crate::{models, registry, storage};
+use crate::{caps, models, registry, storage};
 
 type Res = Result<Json<Value>, ApiError>;
 
@@ -27,6 +27,8 @@ pub fn routes() -> Router<AppState> {
         .route("/api/models/add-api", post(add_api))
         .route("/api/models/import-external", post(import_external))
         .route("/api/models/:id/test", post(test_api))
+        .route("/api/models/:id/caps", post(caps_check))
+        .route("/api/models/:id/caps/probe-image", post(caps_probe_image))
         .route("/api/models/:id/relink", post(relink))
 }
 
@@ -226,6 +228,141 @@ async fn import_external(State(st): State<AppState>) -> Res {
         out.push(public(&st, &added));
     }
     Ok(Json(Value::Array(out)))
+}
+
+// ───────────────────────── Kemampuan model (gambar/video/SVG) ─────────────────────────
+// Dasarnya bukti nyata (lihat caps.rs), disimpan di model sebagai `caps`.
+
+fn api_conn(settings: &Value, m: &Value) -> Result<(String, String), ApiError> {
+    let eng = &settings["engine"];
+    let raw = if truthy(&m["baseUrl"]) { m["baseUrl"].as_str().unwrap_or("") } else { eng["openaiUrl"].as_str().unwrap_or("") };
+    let base = clean_base(raw)?;
+    let key = if truthy(&m["apiKey"]) { m["apiKey"].as_str().unwrap_or("") } else { eng["openaiKey"].as_str().unwrap_or("") }.to_string();
+    Ok((base, key))
+}
+
+/// Kumpulkan bukti kemampuan dari sumber yang tahu: isi berkas (model lokal), Ollama `/api/show`, atau daftar model server API.
+/// `None` = tidak ada sumber yang bisa memastikan (bukan berarti "tidak bisa").
+pub async fn detect_caps(st: &AppState, m: &Value) -> Option<caps::Finding> {
+    let settings = st.store.load_settings();
+    match m["source"].as_str() {
+        Some("local") => {
+            let mut best: Option<caps::Finding> = None;
+            for p in m["paths"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                if let Some(f) = caps::inspect_file(FsPath::new(p)) {
+                    if f.image == Some(true) || f.video == Some(true) {
+                        return Some(f);
+                    }
+                    best = best.or(Some(f));
+                }
+            }
+            best
+        }
+        Some("ollama") => {
+            let url = crate::ollama::url_of(&settings);
+            let name = m["apiName"].as_str()?;
+            let r = client(15).post(format!("{url}/api/show")).json(&json!({ "model": name })).send().await.ok()?;
+            if !r.status().is_success() {
+                return None;
+            }
+            caps::from_ollama_show(&r.json::<Value>().await.ok()?)
+        }
+        Some("openai") => {
+            let (base, key) = api_conn(&settings, m).ok()?;
+            gate_api(&base, !key.is_empty(), false).ok()?;
+            let mut rb = client(10).get(format!("{base}/models"));
+            if !key.is_empty() {
+                rb = rb.bearer_auth(&key);
+            }
+            let j: Value = rb.send().await.ok()?.json().await.ok()?;
+            let name = m["apiName"].as_str()?;
+            let e = j["data"].as_array().or_else(|| j["models"].as_array())?.iter().find(|x| x["id"].as_str() == Some(name) || x["name"].as_str() == Some(name))?;
+            caps::from_api_entry(e)
+        }
+        _ => None,
+    }
+}
+
+/// Simpan temuan baru ke model (sumber lebih kuat tidak ditimpa yang lebih lemah). Kembalian: model terbarui.
+pub fn save_caps(st: &AppState, m: &Value, new: &Value) -> Value {
+    let merged = caps::merge_caps(&m["caps"], new);
+    if let (Ok(mdir), Some(id)) = (models_dir(st), m["id"].as_str()) {
+        if let Ok(Some(u)) = registry::update(&mdir, id, &json!({ "caps": merged })) {
+            return u;
+        }
+    }
+    let mut o = m.clone();
+    o["caps"] = merged;
+    o
+}
+
+/// Pastikan kemampuan gambar/video model ini sudah dicek dari bukti. Hasil dicatat di model; yang belum bisa
+/// dipastikan dicoba lagi paling cepat sejam kemudian (kecuali `force`). Kembalian: model terbarui (atau apa adanya).
+pub async fn ensure_caps(st: &AppState, m: &Value, force: bool) -> Value {
+    let known = |k: &str| m["caps"][k]["v"].is_boolean();
+    if !force && known("image") && known("video") {
+        return m.clone();
+    }
+    let now = crate::store::now_ms() as u64;
+    if !force && m["capsTried"].as_u64().is_some_and(|t| now.saturating_sub(t) < 3_600_000) {
+        return m.clone();
+    }
+    match detect_caps(st, m).await {
+        Some(f) => save_caps(st, m, &f.to_caps(now)),
+        None => {
+            if let (Ok(mdir), Some(id)) = (models_dir(st), m["id"].as_str()) {
+                if let Ok(Some(u)) = registry::update(&mdir, id, &json!({ "capsTried": now })) {
+                    return u;
+                }
+            }
+            m.clone()
+        }
+    }
+}
+
+async fn caps_check(State(st): State<AppState>, Path(id): Path<String>) -> Res {
+    let mdir = models_dir(&st)?;
+    let Some(m) = registry::get(&mdir, &id) else {
+        return Err(not_found("Model tidak ditemukan."));
+    };
+    let m2 = ensure_caps(&st, &m, true).await;
+    Ok(Json(json!({ "caps": m2["caps"], "source": m2["source"], "canProbeImage": m2["source"].as_str() == Some("openai") })))
+}
+
+/// Uji NYATA untuk model API: benar-benar meminta satu gambar kecil. Bisa berbiaya di sisi penyedia, jadi hanya
+/// dijalankan atas permintaan pengguna (tombol di Model).
+async fn caps_probe_image(State(st): State<AppState>, Path(id): Path<String>, body: Bytes) -> Res {
+    let b = parse(&body);
+    let mdir = models_dir(&st)?;
+    let Some(m) = registry::get(&mdir, &id).filter(|m| m["source"].as_str() == Some("openai")) else {
+        return Err(not_found("Bukan model API."));
+    };
+    let settings = st.store.load_settings();
+    let (base, key) = api_conn(&settings, &m)?;
+    gate_api(&base, !key.is_empty(), force_of(&b))?;
+    let api_name = m["apiName"].as_str().unwrap_or("").to_string();
+    let mut rb = client(120).post(format!("{base}/images/generations")).json(&json!({ "model": api_name, "prompt": "a simple red circle on a white background", "n": 1, "size": "1024x1024" }));
+    if !key.is_empty() {
+        rb = rb.bearer_auth(&key);
+    }
+    let r = rb.send().await.map_err(|e| ApiError::bad(format!("Uji tidak selesai: {e}")))?;
+    let status = r.status().as_u16();
+    let j: Value = r.json().await.unwrap_or_else(|_| json!({}));
+    let msg: String = j["error"]["message"].as_str().unwrap_or("").chars().take(160).collect();
+    let low = msg.to_lowercase();
+    let ok = status == 200 && j["data"].as_array().is_some_and(|a| !a.is_empty());
+    let denied = matches!(status, 404 | 405) || (matches!(status, 400 | 422) && ["not supported", "does not exist", "invalid model", "unknown model", "not found", "only supports", "no such model"].iter().any(|k| low.contains(k)));
+    let now = crate::store::now_ms() as u64;
+    let (new, note) = if ok {
+        (caps::image_probe_caps(true, "uji: server mengembalikan gambar", now), "Lulus: model ini benar membuat gambar.".to_string())
+    } else if denied {
+        let why = if msg.is_empty() { format!("uji: server menjawab {status}") } else { format!("uji: server menolak ({msg})") };
+        (caps::image_probe_caps(false, &why, now), format!("Model ini tidak membuat gambar ({why})."))
+    } else {
+        return Err(ApiError::bad(format!("Uji belum bisa disimpulkan (server membalas {status}{}). Tidak ada yang diubah.", if msg.is_empty() { String::new() } else { format!(": {msg}") })));
+    };
+    let m2 = save_caps(&st, &m, &new);
+    Ok(Json(json!({ "ok": ok, "note": note, "caps": m2["caps"] })))
 }
 
 /// Simpan relatif terhadap folder model bila berada di dalamnya; selain itu absolut (`toStored` di Node).
