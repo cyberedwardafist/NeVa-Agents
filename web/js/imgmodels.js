@@ -178,7 +178,7 @@ function mountComfy(box, isAlive) {
       xferEl.replaceChildren(h('div', { class: 'imm-dl' }, h('b', {}, t.name), h('div', { class: `bar ${t.total ? '' : 'indet'}` }, h('i', { style: { width: `${pct}%` } })), h('span', {}, t.total ? `${bytes(t.done)} / ${bytes(t.total)} · ${Math.round(pct)}%` : bytes(t.done)), btn('Batalkan', 'x', () => act('cancel-transfer'))));
     } else xferEl.replaceChildren(...(t.state === 'error' ? [h('div', { class: 'callout err' }, `${t.name}: ${t.error}`)] : []));
   }
-  box.replaceChildren(h('p', { class: 'hl' }, 'Model ComfyUI ditambahkan lewat tombol Tambah model di atas (pilih “ComfyUI”). Di sini hanya untuk mengelola mesin dan berkas ComfyUI secara langsung, atau bila kamu memakai workflow sendiri (Pengaturan → Konektor).'), engineEl, listEl, addEl);
+  box.replaceChildren(h('p', { class: 'hl' }, 'Model ComfyUI ditambahkan lewat tombol Tambah model di kolom Gambar atau Video (pilih mesin “ComfyUI”). Di sini hanya untuk mengelola mesin dan berkas ComfyUI secara langsung, atau bila kamu memakai workflow sendiri (Pengaturan → Konektor).'), engineEl, listEl, addEl);
   drawAdd();
   function apply(next) {
     if (!alive) return;

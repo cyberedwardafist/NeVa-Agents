@@ -387,6 +387,11 @@ pub fn build_args(m: &Value, a: &Value, out: &Path) -> Vec<String> {
     v
 }
 
+/// Total ukuran berkas semua slot model (model utama, VAE, encoder teks, dst).
+pub fn model_bytes(m: &Value) -> u64 {
+    SLOTS.iter().filter_map(|(slot, _)| m["files"][*slot].as_str()).filter_map(|p| std::fs::metadata(p).ok()).map(|x| x.len()).sum()
+}
+
 fn hint(log: &str) -> &'static str {
     let l = log.to_lowercase();
     if l.contains("out of memory") || l.contains("failed to allocate") || l.contains("alloc") && l.contains("fail") {
@@ -441,8 +446,22 @@ pub async fn generate(st: &Store, workspace: Option<&Path>, a: &Value, abort: &m
         return Ok(ToolOut { text: format!("Gambar dibuat dengan {}{note}:\n{}", m["name"].as_str().unwrap_or("model"), s(&out)), is_error: false, tasks: None });
     }
     let exe = exe.ok_or("Mesin stable-diffusion.cpp belum dipasang.")?;
+    // Berkas model bisa ada di disk eksternal yang sedang dicabut: katakan itu, bukan galat sd-cli yang samar.
+    for (slot, _) in SLOTS {
+        if let Some(p) = m["files"][slot].as_str().filter(|p| !p.is_empty() && !Path::new(p).exists()) {
+            return Err(crate::resources::missing_message(p));
+        }
+    }
     let mut cmd = Command::new(&exe);
-    cmd.args(build_args(&m, a, &out)).current_dir(exe.parent().unwrap_or(Path::new("."))).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    let mut args = build_args(&m, a, &out);
+    // Pengaturan → Sumber daya: sesuaikan mode hemat VRAM dan pilihan GPU (tidak berubah bila fitur mati).
+    if let Some(t) = crate::resources::sd_tune(&settings, model_bytes(&m), video).await {
+        t.apply(&mut args);
+        for (k, v) in &t.env {
+            cmd.env(k, v);
+        }
+    }
+    cmd.args(args).current_dir(exe.parent().unwrap_or(Path::new("."))).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
     let mut child = cmd.spawn().map_err(|e| format!("sd-cli tidak bisa dijalankan: {e}"))?;

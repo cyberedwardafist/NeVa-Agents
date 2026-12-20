@@ -73,7 +73,7 @@ function addModelForm({ continuation = null, prefill = '', isModal = false, star
     h('span', { class: 'hl' }, 'Sudah mengunduh sendiri (mis. lewat FDM) atau menyalin dari hardisk? Pilih berkasnya di sini — tanpa unduh ulang. Boleh tempel path langsung.'));
   const typeEl = h('div', { class: 'types' });
   const kindEl = h('div', { class: 'field' }); const mediaHost = h('div');
-  const el = h('div', { class: 'addform' }, isModal ? h('h2', {}, 'Tambah model') : null, kindEl, typeEl, mediaHost, tabsEl,
+  const el = h('div', { class: 'addform' }, isModal ? h('h2', {}, kind === 'image' ? 'Tambah model gambar' : kind === 'video' ? 'Tambah model video' : 'Tambah model') : null, kindEl, typeEl, mediaHost, tabsEl,
     continuation ? h('div', { class: 'callout' }, 'Perintahmu tersimpan: ', h('b', {}, `“${continuation.text.slice(0, 90)}${continuation.text.length > 90 ? '…' : ''}”`), ' — akan dijalankan otomatis begitu model siap.') : null,
     linkField, fileField, out, apiBox, foot);
   const close = () => done(false);
@@ -81,7 +81,8 @@ function addModelForm({ continuation = null, prefill = '', isModal = false, star
   const media = mediaForm({ getVia: () => via, getKind: () => kind, done: async (ok) => { if (ok) await refresh(); done(ok, 'media'); }, cancel: () => cancel() });
   mediaHost.append(media.el);
   const MEDIA_NOTE = { 'llama.cpp': 'stable-diffusion.cpp · berkas .gguf / .safetensors', ollama: 'Gambar lewat Ollama (eksperimental)', api: 'Gambar lewat server API', comfy: 'ComfyUI · .safetensors / .ckpt' };
-  const drawKind = () => kindEl.replaceChildren(h('label', { class: 'lbl' }, 'Jenis model'), h('div', { class: 'seg' }, [['chat', 'Chat'], ['image', 'Gambar'], ['video', 'Video']].map(([k, l]) => h('button', { type: 'button', class: kind === k ? 'on' : '', onclick: () => { if (kind !== k) { kind = k; draw(); } } }, l))));
+  // Jenis (chat / gambar / video) ditentukan dari tempat masuk, bukan dipilih di sini: tab Tambah & unduhan = chat; tombol di Gambar & video = gambar atau video.
+  const drawKind = () => kindEl.replaceChildren();
   const setTab = (t) => { tab = t; info = null; sel = null; out.replaceChildren(); draw(); (t === 'link' ? url : filePath).focus(); };
 
   const check = async () => {
@@ -520,7 +521,7 @@ async function extractModel(m) {
 function addView(box) {
   const addBox = h('div'); const jobsBox = h('div'); const jobsHead = h('div', { class: 'mdl-sub' });
   box.replaceChildren(h('ol', { class: 'mdl-steps' }, ['Pilih mesin', 'Isi sumber model', 'Pasang & pantau'].map((s, i) => h('li', {}, h('b', {}, i + 1), s))), h('div', { class: 'mdl-cols mdl-add' },
-    h('section', { class: 'mdl-tile' }, h('h3', {}, icon('plus'), 'Tambah model'), h('p', { class: 'small muted' }, 'Pilih tipe model, isi sumbernya, lalu pasang. Unduhan langsung muncul di kolom sebelah.'), addBox),
+    h('section', { class: 'mdl-tile' }, h('h3', {}, icon('plus'), 'Tambah model chat'), h('p', { class: 'small muted' }, 'Pilih mesin, isi sumbernya, lalu pasang. Unduhan langsung muncul di kolom sebelah. Model gambar dan video ditambahkan dari tab Gambar & video.'), addBox),
     h('section', { class: 'mdl-tile mdl-jobs' }, jobsHead, jobsBox)));
   const mountForm = () => {
     const sv = wantVia; wantVia = null;

@@ -336,6 +336,10 @@ impl F5 {
         if let Some(t) = st.load_settings()["hfToken"].as_str().filter(|t| !t.is_empty()) {
             cmd.env("HF_TOKEN", t);
         }
+        // Pengaturan → Sumber daya: GPU yang boleh dipakai suara dan batas VRAM-nya (kosong bila fitur mati).
+        for (k, v) in crate::resources::voice_env(&st.load_settings()).await {
+            cmd.env(k, v);
+        }
         cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
         quiet(&mut cmd);
         let mut child = cmd.spawn().map_err(|e| E::msg(format!("Sidecar suara tidak bisa dijalankan: {e}")))?;

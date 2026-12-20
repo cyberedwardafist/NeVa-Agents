@@ -75,6 +75,14 @@ impl Whisper {
         let port = voice::free_port().await.map_err(|e| e.to_string())?;
         let mut cmd = tokio::process::Command::new(&bin);
         cmd.arg("-m").arg(&model).args(["--host", "127.0.0.1", "--port", &port.to_string(), "-l", &or(&s["lang"], "id"), "-nt"]);
+        // Pengaturan → Sumber daya: whisper.cpp di CPU bila GPU tidak boleh dipakai suara.
+        let rs = st.load_settings();
+        if !crate::resources::voice_gpu_allowed(&rs).await {
+            cmd.arg("-ng");
+        }
+        for (k, v) in crate::resources::voice_env(&rs).await {
+            cmd.env(k, v);
+        }
         let (child, log) = voice::spawn_logged(cmd).map_err(|e| format!("whisper-server tidak bisa dijalankan: {e}"))?;
         let mut proc = WProc { child, port, model, bin };
 

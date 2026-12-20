@@ -423,6 +423,10 @@ impl Ollama {
         if !self.managed() {
             let mut cmd = Command::new(&f.bin);
             confine(&mut cmd, app, &url)?;
+            // Batas GPU/VRAM dari Pengaturan → Sumber daya (kosong bila fitur mati).
+            for (k, v) in crate::resources::ollama_env(&settings).await {
+                cmd.env(k, v);
+            }
             cmd.arg("serve")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())

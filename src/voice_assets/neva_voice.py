@@ -709,6 +709,14 @@ def main():
         except Exception as e:
             emit(phase='gagal', error=explain(e)); sys.exit(1)
         return
+    # Batas VRAM dari Pengaturan → Sumber daya (pecahan 0-1 dari VRAM GPU); kosong = tanpa batas.
+    try:
+        frac = float(os.environ.get('NEVA_VRAM_FRACTION', '') or 0)
+        if 0 < frac < 1:
+            import torch
+            if torch.cuda.is_available(): torch.cuda.set_per_process_memory_fraction(frac)
+    except Exception:
+        pass
     startup_repair()
     srv = ThreadingHTTPServer(('127.0.0.1', a.port), H); srv.daemon_threads = True
     emit(phase='siap', port=a.port)

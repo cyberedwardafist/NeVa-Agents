@@ -331,6 +331,9 @@ impl Comfy {
                 .kill_on_drop(true);
             if fs::read_to_string(marker(&root)).is_ok_and(|m| m.trim() == "cpu") {
                 cmd.arg("--cpu");
+            } else if let Some(a) = crate::resources::comfy_args(&st.load_settings()).await {
+                // Pengaturan → Sumber daya aktif dan ComfyUI ikut: mode VRAM, cadangan, dan pilihan GPU dari sana.
+                cmd.args(a);
             } else {
                 let mem = try_run("nvidia-smi", &["--query-gpu=memory.total", "--format=csv,noheader,nounits"]).await;
                 if mem.and_then(|m| m.lines().next()?.trim().parse::<u32>().ok()).is_some_and(|mb| mb <= 6200) {

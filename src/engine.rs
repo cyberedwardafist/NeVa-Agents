@@ -420,7 +420,7 @@ impl Llama {
         }
         for p in &paths {
             if !Path::new(p).exists() {
-                return Err(format!("Berkas model hilang: {p}"));
+                return Err(crate::resources::missing_message(p));
             }
         }
         self.stop().await;

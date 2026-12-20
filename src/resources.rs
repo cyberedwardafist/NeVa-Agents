@@ -4,6 +4,10 @@
 //! `-ngl`, `--n-cpu-moe`, `--no-mmap`, `--tensor-split`, ukuran konteks, dan `CUDA_VISIBLE_DEVICES`.
 //!
 //! Aturan emas (sama seperti Magnitude): kalau fitur mati atau semua batas kosong, perilaku lama TIDAK berubah.
+//!
+//! Batas yang sama juga diterjemahkan untuk mesin lain: Ollama (`ollama_env`), stable-diffusion.cpp (`sd_tune`) dan
+//! ComfyUI (`comfy_args`). Lokasi berkas model dikenali (SSD internal, HDD, disk eksternal USB, drive jaringan) lewat
+//! `locate`, supaya model GGUF di hard disk eksternal dimuat dengan aman dan tidak diam-diam mengalir dari disk lambat.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -413,7 +417,30 @@ pub struct Cfg {
     /// Sisa ruang SSD minimum yang dijaga saat mengunduh model.
     pub ssd_reserve: u64,
     pub shrink_ctx: bool,
+    /// Tiap mesin boleh memilih ikut batas di atas atau jalan sendiri (perilaku lama).
+    pub llama_follow: bool,
+    pub ollama_follow: bool,
+    pub image_follow: bool,
+    /// "auto" | "hemat" | "cepat"
+    pub image_mode: String,
+    pub comfy_follow: bool,
+    /// "auto" | "normal" | "low" | "none" | "cpu"
+    pub comfy_mode: String,
+    /// Video & animasi (stable-diffusion.cpp) diatur terpisah dari gambar: video jauh lebih boros memori.
+    pub video_follow: bool,
+    pub video_mode: String,
+    /// Suara (F5-TTS + Whisper di sidecar Python, whisper.cpp). "auto" | "cpu"
+    pub voice_follow: bool,
+    pub voice_mode: String,
+    /// true → model di HDD / disk eksternal / drive jaringan boleh dialirkan dari disk itu (sangat lambat).
+    pub ext_stream: bool,
+    /// true → model di disk eksternal dibaca penuh ke RAM/VRAM saat dimuat (`--no-mmap`), jadi disk aman dicabut.
+    pub ext_copy_ram: bool,
 }
+
+const IMAGE_MODES: [&str; 3] = ["auto", "hemat", "cepat"];
+const COMFY_MODES: [&str; 5] = ["auto", "normal", "low", "none", "cpu"];
+const VOICE_MODES: [&str; 2] = ["auto", "cpu"];
 
 impl Default for Cfg {
     fn default() -> Self {
@@ -428,6 +455,18 @@ impl Default for Cfg {
             ssd_stream: true,
             ssd_reserve: 0,
             shrink_ctx: true,
+            llama_follow: true,
+            ollama_follow: true,
+            image_follow: true,
+            image_mode: "auto".into(),
+            comfy_follow: true,
+            comfy_mode: "auto".into(),
+            video_follow: true,
+            video_mode: "auto".into(),
+            voice_follow: true,
+            voice_mode: "auto".into(),
+            ext_stream: false,
+            ext_copy_ram: true,
         }
     }
 }
@@ -469,6 +508,18 @@ impl Cfg {
             ssd_stream: r["ssd"]["stream"].as_bool().unwrap_or(d.ssd_stream),
             ssd_reserve: gb(&r["ssd"]["reserveGb"]),
             shrink_ctx: r["shrinkCtx"].as_bool().unwrap_or(d.shrink_ctx),
+            llama_follow: r["engines"]["llama"]["follow"].as_bool().unwrap_or(d.llama_follow),
+            ollama_follow: r["engines"]["ollama"]["follow"].as_bool().unwrap_or(d.ollama_follow),
+            image_follow: r["engines"]["image"]["follow"].as_bool().unwrap_or(d.image_follow),
+            image_mode: r["engines"]["image"]["mode"].as_str().filter(|m| IMAGE_MODES.contains(m)).unwrap_or("auto").to_string(),
+            comfy_follow: r["engines"]["comfy"]["follow"].as_bool().unwrap_or(d.comfy_follow),
+            comfy_mode: r["engines"]["comfy"]["mode"].as_str().filter(|m| COMFY_MODES.contains(m)).unwrap_or("auto").to_string(),
+            video_follow: r["engines"]["video"]["follow"].as_bool().unwrap_or(d.video_follow),
+            video_mode: r["engines"]["video"]["mode"].as_str().filter(|m| IMAGE_MODES.contains(m)).unwrap_or("auto").to_string(),
+            voice_follow: r["engines"]["voice"]["follow"].as_bool().unwrap_or(d.voice_follow),
+            voice_mode: r["engines"]["voice"]["mode"].as_str().filter(|m| VOICE_MODES.contains(m)).unwrap_or("auto").to_string(),
+            ext_stream: r["external"]["allowStream"].as_bool().unwrap_or(d.ext_stream),
+            ext_copy_ram: r["external"]["copyToRam"].as_bool().unwrap_or(d.ext_copy_ram),
         }
     }
 
@@ -485,6 +536,15 @@ impl Cfg {
             "gpus": gpus,
             "ssd": { "stream": self.ssd_stream, "reserveGb": to_gb(self.ssd_reserve) },
             "shrinkCtx": self.shrink_ctx,
+            "engines": {
+                "llama": { "follow": self.llama_follow },
+                "ollama": { "follow": self.ollama_follow },
+                "image": { "follow": self.image_follow, "mode": self.image_mode },
+                "comfy": { "follow": self.comfy_follow, "mode": self.comfy_mode },
+                "video": { "follow": self.video_follow, "mode": self.video_mode },
+                "voice": { "follow": self.voice_follow, "mode": self.voice_mode },
+            },
+            "external": { "allowStream": self.ext_stream, "copyToRam": self.ext_copy_ram },
         })
     }
 
@@ -510,6 +570,17 @@ pub fn validate(r: &Value) -> Result<(), String> {
     chk(&r["vram"]["reserveGb"], "Cadangan VRAM")?;
     chk(&r["vram"]["manualTotalGb"], "Ukuran VRAM manual")?;
     chk(&r["ssd"]["reserveGb"], "Cadangan SSD")?;
+    let mode = |v: &Value, allowed: &[&str], name: &str| -> Result<(), String> {
+        match v {
+            Value::Null => Ok(()),
+            Value::String(m) if allowed.contains(&m.as_str()) => Ok(()),
+            _ => Err(format!("Mode {name} tidak dikenal.")),
+        }
+    };
+    mode(&r["engines"]["image"]["mode"], &IMAGE_MODES, "mesin gambar")?;
+    mode(&r["engines"]["comfy"]["mode"], &COMFY_MODES, "ComfyUI")?;
+    mode(&r["engines"]["video"]["mode"], &IMAGE_MODES, "video")?;
+    mode(&r["engines"]["voice"]["mode"], &VOICE_MODES, "suara")?;
     if let Some(o) = r["gpus"].as_object() {
         for (k, v) in o {
             chk(&v["maxGb"], &format!("Batas VRAM {k}"))?;
@@ -517,6 +588,232 @@ pub fn validate(r: &Value) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+// ============================================================================================ lokasi berkas model
+
+/// Disk tempat sebuah berkas berada. Dipakai supaya model di hard disk eksternal diperlakukan beda:
+/// dibaca penuh ke memori saat dimuat (disk boleh dicabut) dan tidak diam-diam dialirkan dari disk lambat.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Source {
+    /// Akar volume: `E:\`, `\\server\share`, atau titik mount di Linux. Kosong bila tidak diketahui.
+    pub root: String,
+    /// "ssd" | "hdd" | "usb" | "network" | "unknown"
+    pub kind: String,
+    /// "ssd" | "hdd" | "" (jenis media di balik disk USB, bila terbaca)
+    pub media: String,
+    pub label: String,
+    pub connected: bool,
+    pub free: Option<u64>,
+    pub total: Option<u64>,
+}
+
+impl Source {
+    /// Disk yang bisa dicabut atau berada di jaringan.
+    pub fn external(&self) -> bool {
+        matches!(self.kind.as_str(), "usb" | "network")
+    }
+    /// Disk yang terlalu lambat untuk mengalirkan bobot model saat berjalan (HDD, USB non-SSD, jaringan).
+    pub fn slow(&self) -> bool {
+        match self.kind.as_str() {
+            "hdd" | "network" => true,
+            "usb" => self.media != "ssd",
+            _ => false,
+        }
+    }
+    /// Nama yang enak dibaca, mis. "HDD eksternal (E:\)".
+    pub fn title(&self) -> String {
+        let base = match (self.kind.as_str(), self.media.as_str()) {
+            ("usb", "ssd") => "SSD eksternal",
+            ("usb", "hdd") => "HDD eksternal",
+            ("usb", _) => "Disk eksternal",
+            ("network", _) => "Drive jaringan",
+            ("hdd", _) => "HDD internal",
+            ("ssd", _) => "SSD internal",
+            _ => "Disk",
+        };
+        if self.root.is_empty() { base.to_string() } else { format!("{base} ({})", self.root) }
+    }
+    pub fn to_json(&self) -> Value {
+        json!({
+            "root": self.root, "kind": self.kind, "media": self.media, "label": self.label, "title": self.title(),
+            "connected": self.connected, "external": self.external(), "slow": self.slow(), "free": self.free, "total": self.total,
+        })
+    }
+}
+
+/// Akar volume gaya Windows: `D:\...` → `D:\`, `\\server\share\x` → `\\server\share`, awalan `\\?\` dibuang.
+pub fn win_root(path: &str) -> Option<String> {
+    let p = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let mut ch = p.chars();
+    if let (Some(a), Some(':')) = (ch.next(), ch.next()) {
+        if a.is_ascii_alphabetic() {
+            return Some(format!("{}:\\", a.to_ascii_uppercase()));
+        }
+    }
+    let rest = p.strip_prefix(r"\\")?;
+    let mut it = rest.split('\\').filter(|x| !x.is_empty());
+    let (server, share) = (it.next()?, it.next()?);
+    Some(format!(r"\\{server}\{share}"))
+}
+
+/// Jenis disk dari `DriveType`, `BusType` dan `MediaType` Windows.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn classify(drive_type: &str, bus: &str, media: &str) -> &'static str {
+    let (d, b, m) = (drive_type.trim().to_lowercase(), bus.trim().to_lowercase(), media.trim().to_lowercase());
+    if d == "remote" || d == "network" {
+        "network"
+    } else if b == "usb" || b == "1394" || d == "removable" {
+        "usb"
+    } else if m == "hdd" {
+        "hdd"
+    } else if m == "ssd" || b == "nvme" {
+        "ssd"
+    } else {
+        "unknown"
+    }
+}
+
+/// Satu baris `DriveType|BusType|MediaType|Label` (keluaran skrip PowerShell) → (jenis, media, label).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn parse_vol(text: &str) -> Option<(&'static str, String, String)> {
+    let line = text.lines().map(str::trim).find(|l| l.matches('|').count() >= 3)?;
+    let mut it = line.splitn(4, '|');
+    let (d, b, m) = (it.next()?, it.next()?, it.next()?);
+    let label = it.next().unwrap_or("").trim().to_string();
+    let media = match m.trim().to_lowercase().as_str() {
+        "ssd" => "ssd",
+        "hdd" => "hdd",
+        _ => "",
+    };
+    let kind = classify(d, b, m);
+    // NVMe tanpa MediaType jelas tetap SSD.
+    let media = if media.is_empty() && b.trim().eq_ignore_ascii_case("nvme") { "ssd" } else { media };
+    Some((kind, media.to_string(), label))
+}
+
+/// Keluaran `lsblk -s -n -o ROTA,RM,TRAN <perangkat>` (Linux) → (jenis, media).
+pub fn parse_lsblk(text: &str) -> Option<(&'static str, String)> {
+    let mut rows: Vec<(bool, bool, String)> = vec![];
+    for l in text.lines() {
+        let mut it = l.split_whitespace();
+        let (Some(rota), Some(rm)) = (it.next(), it.next()) else { continue };
+        if !matches!(rota, "0" | "1") || !matches!(rm, "0" | "1") {
+            continue;
+        }
+        rows.push((rota == "1", rm == "1", it.next().unwrap_or("").to_lowercase()));
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    let usb = rows.iter().any(|(_, rm, t)| *rm || t == "usb");
+    let rot = rows.iter().any(|(r, _, _)| *r);
+    let media = if rot { "hdd" } else { "ssd" };
+    let kind = if usb { "usb" } else { media };
+    Some((kind, media.to_string()))
+}
+
+#[cfg(windows)]
+async fn probe_kind(path: &str) -> (String, &'static str, String, String) {
+    let Some(root) = win_root(path) else { return (String::new(), "unknown", String::new(), String::new()) };
+    if root.starts_with(r"\\") {
+        return (root, "network", String::new(), String::new());
+    }
+    let letter = root.chars().next().unwrap_or('C');
+    let script = format!(
+        "$l='{letter}'; $v=Get-Volume -DriveLetter $l -ErrorAction SilentlyContinue; $p=Get-Partition -DriveLetter $l -ErrorAction SilentlyContinue; $bus=''; $med=''; \
+         if($p){{ $d=Get-Disk -Number $p.DiskNumber -ErrorAction SilentlyContinue; if($d){{ $bus=[string]$d.BusType; \
+         $pd=Get-PhysicalDisk -ErrorAction SilentlyContinue | Where-Object {{ $_.DeviceId -eq [string]$d.Number }} | Select-Object -First 1; \
+         if($pd){{ $med=[string]$pd.MediaType }} }} }}; '{{0}}|{{1}}|{{2}}|{{3}}' -f $v.DriveType,$bus,$med,$v.FileSystemLabel"
+    );
+    match run_text("powershell", &["-NoProfile", "-NonInteractive", "-Command", &script]).await.as_deref().and_then(parse_vol) {
+        Some((kind, media, label)) => (root, kind, media, label),
+        None => (root, "unknown", String::new(), String::new()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn probe_kind(path: &str) -> (String, &'static str, String, String) {
+    let Some(line) = run_text("findmnt", &["-n", "-o", "TARGET,SOURCE,FSTYPE", "--target", path]).await else {
+        return (String::new(), "unknown", String::new(), String::new());
+    };
+    let toks: Vec<&str> = line.split_whitespace().collect();
+    if toks.len() < 3 {
+        return (String::new(), "unknown", String::new(), String::new());
+    }
+    let (fstype, source) = (toks[toks.len() - 1], toks[toks.len() - 2]);
+    let root = toks[..toks.len() - 2].join(" ");
+    if matches!(fstype, "nfs" | "nfs4" | "cifs" | "smbfs" | "smb3" | "fuse.sshfs") {
+        return (root, "network", String::new(), String::new());
+    }
+    if source.starts_with("/dev/") {
+        if let Some((kind, media)) = run_text("lsblk", &["-s", "-n", "-o", "ROTA,RM,TRAN", source]).await.as_deref().and_then(parse_lsblk) {
+            return (root, kind, media, String::new());
+        }
+    }
+    (root, "unknown", String::new(), String::new())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+async fn probe_kind(_path: &str) -> (String, &'static str, String, String) {
+    (String::new(), "unknown", String::new(), String::new())
+}
+
+/// Pengukuran jenis disk memanggil PowerShell/lsblk, jadi hasilnya dipakai ulang sebentar per volume.
+fn volume_cache() -> &'static std::sync::Mutex<HashMap<String, (std::time::Instant, (String, &'static str, String, String))>> {
+    static C: std::sync::OnceLock<std::sync::Mutex<HashMap<String, (std::time::Instant, (String, &'static str, String, String))>>> = std::sync::OnceLock::new();
+    C.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+/// Cari tahu disk tempat `path` berada (jenis, label, terhubung atau tidak, ruang bebas).
+pub async fn locate(path: &Path) -> Source {
+    let p = crate::home::s(path);
+    // Kunci cache: akar Windows kalau ada, kalau tidak jalur itu sendiri.
+    let key = win_root(&p).unwrap_or_else(|| p.clone());
+    let cached = volume_cache().lock().unwrap().get(&key).filter(|(t, _)| t.elapsed() < Duration::from_secs(20)).map(|(_, v)| v.clone());
+    let (root, kind, media, label) = match cached {
+        Some(v) => v,
+        None => {
+            let v = probe_kind(&p).await;
+            volume_cache().lock().unwrap().insert(key, (std::time::Instant::now(), v.clone()));
+            v
+        }
+    };
+    let probe = if root.is_empty() { path.to_path_buf() } else { std::path::PathBuf::from(&root) };
+    let connected = tokio::time::timeout(Duration::from_secs(3), tokio::task::spawn_blocking({
+        let probe = probe.clone();
+        move || probe.exists()
+    }))
+    .await
+    .ok()
+    .and_then(|r| r.ok())
+    .unwrap_or(false);
+    let (free, total) = if connected {
+        let di = storage::disk_info(&probe);
+        (di["free"].as_u64(), di["size"].as_u64())
+    } else {
+        (None, None)
+    };
+    Source { root, kind: kind.to_string(), media, label, connected, free, total }
+}
+
+/// Pesan galat bila berkas model tidak ada. Kalau penyebabnya disk eksternal yang belum dicolok, katakan itu.
+pub fn missing_message(path: &str) -> String {
+    #[cfg(windows)]
+    {
+        if let Some(root) = win_root(path) {
+            if !Path::new(&root).exists() {
+                let what = if root.starts_with(r"\\") { "Drive jaringan" } else { "Disk" };
+                return format!("{what} {root} tidak terhubung, jadi berkas model tidak bisa dibaca: {path}. Colokkan disk itu lalu muat modelnya lagi.");
+            }
+        }
+    }
+    let ext_hint = ["/media/", "/mnt/", "/run/media/", "/Volumes/"].iter().any(|d| path.starts_with(d));
+    if ext_hint {
+        format!("Berkas model hilang: {path}. Kalau berkasnya ada di disk eksternal, pastikan disknya sudah terhubung.")
+    } else {
+        format!("Berkas model hilang: {path}")
+    }
 }
 
 // ============================================================================================ perencana
@@ -774,6 +1071,54 @@ pub fn plan(meta: &Meta, weights: u64, mmproj: u64, ctx_want: u64, hw: &Hw, c: &
     }
 }
 
+/// Seperti `plan`, tapi memperhitungkan di disk mana berkas modelnya berada (`src`).
+/// Model di HDD / disk eksternal: bobot tidak dialirkan dari disk itu kecuali diizinkan, dan model yang muat penuh
+/// di RAM/VRAM dibaca sekali ke memori (`--no-mmap`) supaya disk boleh dicabut dan tidak ada akses lambat saat berjalan.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_src(meta: &Meta, weights: u64, mmproj: u64, ctx_want: u64, hw: &Hw, c: &Cfg, use_free: bool, src: Option<&Source>) -> Plan {
+    let slow = src.is_some_and(|s| s.slow());
+    let external = src.is_some_and(|s| s.external());
+    let mut eff = c.clone();
+    let blocked = slow && c.ssd_stream && !c.ext_stream;
+    if blocked {
+        eff.ssd_stream = false;
+    }
+    let mut p = plan(meta, weights, mmproj, ctx_want, hw, &eff, use_free);
+    let Some(s) = src else { return p };
+    if !slow && !external {
+        return p;
+    }
+    let name = s.title();
+    if !p.fits {
+        if blocked {
+            p.notes.insert(0, format!(
+                "Model ini ada di {name}. Mengalirkan bobot dari disk seperti itu sangat lambat, jadi dimatikan. \
+                 Salin model ke SSD internal, atau izinkan aliran dari disk eksternal/HDD di bagian Lokasi model."
+            ));
+        }
+        return p;
+    }
+    if blocked {
+        // `no_mmap` dari perencana dasar hanya karena aliran dimatikan di sini, bukan pilihan pengguna.
+        p.no_mmap = !c.ssd_stream;
+    }
+    if slow {
+        // Perkiraan kasar: HDD atau USB non-SSD membaca sekitar 100 MB/s.
+        let secs = weights / (100 * MIB);
+        if secs >= 20 {
+            let t = if secs >= 90 { format!("± {} menit", (secs + 30) / 60) } else { format!("± {secs} detik") };
+            p.notes.push(format!("Model dibaca dari {name}: memuat pertama kali butuh {t}."));
+        }
+    }
+    if p.ssd_use > 0 {
+        p.notes.push(format!("Bobot sebanyak ± {} mengalir dari {name} saat berjalan, jauh lebih lambat daripada SSD internal.", fmt_b(p.ssd_use)));
+    } else if external && c.ext_copy_ram {
+        p.no_mmap = true;
+        p.notes.push(format!("Bobot dibaca penuh ke RAM/VRAM saat dimuat (--no-mmap), jadi {name} boleh dicabut setelah model siap."));
+    }
+    p
+}
+
 pub fn plan_json(p: &Plan) -> Value {
     json!({
         "fits": p.fits, "mode": p.mode, "speed": p.speed, "ctx": p.ctx, "ngl": p.ngl, "nCpuMoe": p.n_cpu_moe,
@@ -814,7 +1159,7 @@ pub struct Applied {
 /// Rencana untuk dipakai saat memuat model. `None` = fitur mati / bukan model berkas → perilaku lama.
 pub async fn for_engine(model: &Value, settings: &Value, models_dir: Option<&Path>) -> Option<Applied> {
     let cfg = Cfg::from_settings(settings);
-    if !cfg.enabled {
+    if !cfg.enabled || !cfg.llama_follow {
         return None;
     }
     let (first, weights, mm) = model_files(model)?;
@@ -827,8 +1172,9 @@ pub async fn for_engine(model: &Value, settings: &Value, models_dir: Option<&Pat
     .flatten()
     .unwrap_or_default();
     let hw = detect(models_dir, cfg.vram_manual).await;
+    let src = locate(&first).await;
     let ctx = model["ctx"].as_u64().unwrap_or(8192);
-    let p = plan(&meta, weights, mm, ctx, &hw, &cfg, true);
+    let p = plan_src(&meta, weights, mm, ctx, &hw, &cfg, true, Some(&src));
     let mut notices: Vec<(String, String)> = hw.problems.iter().map(|m| ("warn".to_string(), m.clone())).collect();
     if meta.n_layer == 0 {
         notices.push(("warn".into(), "Metadata model tidak terbaca penuh, jadi rencana sumber daya hanya perkiraan kasar.".into()));
@@ -861,6 +1207,196 @@ pub async fn for_engine(model: &Value, settings: &Value, models_dir: Option<&Pat
 /// Cadangan SSD yang harus tersisa setelah unduhan (0 bila tidak diatur).
 pub fn ssd_reserve(settings: &Value) -> u64 {
     Cfg::from_settings(settings).ssd_reserve
+}
+
+// ============================================================================================ mesin lain
+
+/// Variabel lingkungan untuk `ollama serve` supaya Ollama ikut batas GPU/VRAM yang diatur di sini.
+/// Kosong bila fitur mati atau Ollama diatur tidak ikut. Ollama hanya membacanya saat dijalankan.
+pub async fn ollama_env(settings: &Value) -> Vec<(String, String)> {
+    let c = Cfg::from_settings(settings);
+    if !c.enabled || !c.ollama_follow {
+        return vec![];
+    }
+    let hw = detect(None, c.vram_manual).await;
+    ollama_env_for(&hw, &c)
+}
+
+pub fn ollama_env_for(hw: &Hw, c: &Cfg) -> Vec<(String, String)> {
+    // NeVa memang hanya memakai satu model sekaligus; ini mencegah Ollama menahan beberapa model di RAM/VRAM.
+    let mut env = vec![("OLLAMA_MAX_LOADED_MODELS".to_string(), "1".to_string())];
+    if hw.gpus.is_empty() {
+        return env;
+    }
+    let budgets = gpu_budgets(hw, c, false);
+    if hw.nvidia && budgets.len() < hw.gpus.len() {
+        let v = if budgets.is_empty() { "-1".to_string() } else { budgets.iter().map(|(g, _)| g.index.to_string()).collect::<Vec<_>>().join(",") };
+        env.push(("CUDA_VISIBLE_DEVICES".to_string(), v));
+    }
+    // Ollama hanya punya "overhead" per GPU (byte yang disisakan): pakai yang terbesar dari (total − anggaran).
+    let overhead = budgets.iter().map(|(g, b)| g.total.saturating_sub(*b)).max().unwrap_or(0);
+    if overhead > 0 {
+        env.push(("OLLAMA_GPU_OVERHEAD".to_string(), overhead.to_string()));
+    }
+    env
+}
+
+/// Penyetelan stable-diffusion.cpp (`sd-cli`) menurut VRAM yang tersedia.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SdTune {
+    /// Simpan bobot di RAM dan kirim ke GPU seperlunya (`--offload-to-cpu`): hemat VRAM, lebih lambat.
+    pub offload: bool,
+    pub vae_tiling: bool,
+    pub clip_cpu: bool,
+    pub env: Vec<(String, String)>,
+}
+
+impl SdTune {
+    /// Sesuaikan argumen bawaan (`--offload-to-cpu` selalu ada di `sdcpp::build_args`).
+    pub fn apply(&self, args: &mut Vec<String>) {
+        if !self.offload {
+            if let Some(i) = args.iter().position(|a| a == "--offload-to-cpu") {
+                args.remove(i);
+            }
+        }
+        for (on, flag) in [(self.vae_tiling, "--vae-tiling"), (self.clip_cpu, "--clip-on-cpu")] {
+            if on && !args.iter().any(|a| a == flag) {
+                // Sebelum pasangan terakhir `-o <berkas keluaran>`.
+                let at = args.len().saturating_sub(2);
+                args.insert(at, flag.to_string());
+            }
+        }
+    }
+}
+
+pub fn sd_tune_for(hw: &Hw, c: &Cfg, model_bytes: u64, video: bool) -> Option<SdTune> {
+    let (follow, mode) = if video { (c.video_follow, c.video_mode.as_str()) } else { (c.image_follow, c.image_mode.as_str()) };
+    if !c.enabled || !follow || hw.gpus.is_empty() || model_bytes == 0 {
+        return None;
+    }
+    let budgets = gpu_budgets(hw, c, true);
+    let mut env = vec![];
+    if hw.nvidia && budgets.len() < hw.gpus.len() {
+        let v = if budgets.is_empty() { "-1".to_string() } else { budgets.iter().map(|(g, _)| g.index.to_string()).collect::<Vec<_>>().join(",") };
+        env.push(("CUDA_VISIBLE_DEVICES".to_string(), v));
+    }
+    let best = budgets.iter().map(|(_, b)| *b).max().unwrap_or(0);
+    // Gambar: bobot + ± 25% untuk aktivasi + 1 GB untuk VAE dan latent. Video menyimpan banyak frame sekaligus,
+    // jadi aktivasinya ± 50% dan VAE + latent 2 GB, dan VAE selalu diproses per potongan.
+    let need = if video { model_bytes + model_bytes / 2 + 2 * GIB } else { model_bytes + model_bytes / 4 + GIB };
+    let (offload, vae_tiling, clip_cpu) = match mode {
+        "hemat" => (true, true, true),
+        "cepat" => (false, false, false),
+        _ => (best < need, video || best < need + 2 * GIB, best < model_bytes / 2),
+    };
+    Some(SdTune { offload, vae_tiling, clip_cpu, env })
+}
+
+pub async fn sd_tune(settings: &Value, model_bytes: u64, video: bool) -> Option<SdTune> {
+    let c = Cfg::from_settings(settings);
+    if !c.enabled || !(if video { c.video_follow } else { c.image_follow }) {
+        return None;
+    }
+    let hw = detect(None, c.vram_manual).await;
+    sd_tune_for(&hw, &c, model_bytes, video)
+}
+
+/// Suara (F5-TTS, Whisper): GPU yang boleh dipakai, dan batas VRAM sebagai pecahan dari VRAM GPU (`NEVA_VRAM_FRACTION`,
+/// dibaca sidecar Python). Mode "cpu" atau semua GPU dimatikan → `CUDA_VISIBLE_DEVICES=-1`.
+pub fn voice_env_for(hw: &Hw, c: &Cfg) -> Vec<(String, String)> {
+    let mut env = vec![];
+    if !c.enabled || !c.voice_follow || !hw.nvidia || hw.gpus.is_empty() {
+        return env;
+    }
+    let budgets = gpu_budgets(hw, c, false);
+    if c.voice_mode == "cpu" || budgets.is_empty() {
+        env.push(("CUDA_VISIBLE_DEVICES".to_string(), "-1".to_string()));
+        return env;
+    }
+    if budgets.len() < hw.gpus.len() {
+        env.push(("CUDA_VISIBLE_DEVICES".to_string(), budgets.iter().map(|(g, _)| g.index.to_string()).collect::<Vec<_>>().join(",")));
+    }
+    // Pecahan memakai GPU pertama yang aktif (sidecar memakai satu GPU).
+    let (g, b) = &budgets[0];
+    let frac = *b as f64 / (g.total.max(1)) as f64;
+    if frac < 0.99 {
+        env.push(("NEVA_VRAM_FRACTION".to_string(), format!("{frac:.2}")));
+    }
+    env
+}
+
+/// false → whisper.cpp harus jalan di CPU (`-ng`): mode CPU, atau semua GPU dimatikan di pengaturan.
+pub fn voice_gpu_allowed_for(hw: &Hw, c: &Cfg) -> bool {
+    if !c.enabled || !c.voice_follow {
+        return true;
+    }
+    c.voice_mode != "cpu" && (hw.gpus.is_empty() || !gpu_budgets(hw, c, false).is_empty())
+}
+
+pub async fn voice_env(settings: &Value) -> Vec<(String, String)> {
+    let c = Cfg::from_settings(settings);
+    if !c.enabled || !c.voice_follow {
+        return vec![];
+    }
+    voice_env_for(&detect(None, c.vram_manual).await, &c)
+}
+
+pub async fn voice_gpu_allowed(settings: &Value) -> bool {
+    let c = Cfg::from_settings(settings);
+    if !c.enabled || !c.voice_follow {
+        return true;
+    }
+    voice_gpu_allowed_for(&detect(None, c.vram_manual).await, &c)
+}
+
+/// Argumen peluncuran ComfyUI menurut anggaran VRAM. `None` = pakai logika lama (fitur mati atau ComfyUI tidak ikut).
+pub fn comfy_args_for(hw: &Hw, c: &Cfg) -> Option<Vec<String>> {
+    if !c.enabled || !c.comfy_follow {
+        return None;
+    }
+    if c.comfy_mode == "cpu" {
+        return Some(vec!["--cpu".to_string()]);
+    }
+    if hw.gpus.is_empty() {
+        return None;
+    }
+    let budgets = gpu_budgets(hw, c, false);
+    let Some((gpu, best)) = budgets.iter().max_by_key(|(_, b)| *b).map(|(g, b)| (g.clone(), *b)) else {
+        // Semua GPU dimatikan di pengaturan.
+        return Some(vec!["--cpu".to_string()]);
+    };
+    let mut a: Vec<String> = vec![];
+    match c.comfy_mode.as_str() {
+        "normal" => a.push("--normalvram".into()),
+        "low" => a.push("--lowvram".into()),
+        "none" => a.push("--novram".into()),
+        _ => {
+            if best <= 3 * GIB {
+                a.push("--novram".into());
+            } else if best <= 6 * GIB + 200 * MIB {
+                a.push("--lowvram".into());
+            }
+        }
+    }
+    let reserve = gpu.total.saturating_sub(best);
+    if reserve > 0 {
+        a.push("--reserve-vram".into());
+        a.push(format!("{:.2}", reserve as f64 / GIB as f64));
+    }
+    if hw.nvidia && hw.gpus.len() > 1 {
+        a.push("--cuda-device".into());
+        a.push(gpu.index.to_string());
+    }
+    Some(a)
+}
+
+pub async fn comfy_args(settings: &Value) -> Option<Vec<String>> {
+    let c = Cfg::from_settings(settings);
+    if !c.enabled || !c.comfy_follow {
+        return None;
+    }
+    let hw = detect(None, c.vram_manual).await;
+    comfy_args_for(&hw, &c)
 }
 
 // ============================================================================================ API
@@ -902,10 +1438,65 @@ fn model_dir(st: &AppState) -> Option<std::path::PathBuf> {
     st.store.dir("models")
 }
 
+/// Disk-disk tempat model tersimpan (SSD internal, HDD, disk eksternal, jaringan) dan lokasi tiap model.
+async fn locations(dir: Option<&Path>, settings: &Value) -> Value {
+    // (disk, total bobot model, jumlah model, apakah folder model NeVa)
+    let mut vols: Vec<(Source, u64, usize, bool)> = vec![];
+    let mut per_model = Map::new();
+    if let Some(d) = dir {
+        vols.push((locate(d).await, 0, 0, true));
+        for m in registry::list(d) {
+            let Some(paths) = m["paths"].as_array() else { continue };
+            let files: Vec<&str> = paths.iter().filter_map(Value::as_str).collect();
+            let Some(first) = files.first() else { continue };
+            let bytes: u64 = files.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|x| x.len()).sum();
+            let src = locate(Path::new(first)).await;
+            if let Some(id) = m["id"].as_str() {
+                let mut j = src.to_json();
+                j["present"] = json!(bytes > 0);
+                per_model.insert(id.to_string(), j);
+            }
+            match vols.iter_mut().find(|e| !src.root.is_empty() && e.0.root == src.root) {
+                Some(e) => {
+                    e.1 += bytes;
+                    e.2 += 1;
+                }
+                None => vols.push((src, bytes, 1, false)),
+            }
+        }
+    }
+    // Model gambar & video (stable-diffusion.cpp) juga bisa berada di disk eksternal: hitung ke disk tempatnya.
+    for m in crate::sdcpp::models(settings) {
+        let files: Vec<String> = m["files"].as_object().into_iter().flatten().filter_map(|(_, v)| v.as_str().map(String::from)).collect();
+        let Some(first) = files.first() else { continue };
+        let bytes: u64 = files.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|x| x.len()).sum();
+        let src = locate(Path::new(first)).await;
+        match vols.iter_mut().find(|e| !src.root.is_empty() && e.0.root == src.root) {
+            Some(e) => {
+                e.1 += bytes;
+                e.2 += 1;
+            }
+            None => vols.push((src, bytes, 1, false)),
+        }
+    }
+    let list: Vec<Value> = vols
+        .into_iter()
+        .map(|(s, bytes, n, is_dir)| {
+            let mut j = s.to_json();
+            j["bytes"] = json!(bytes);
+            j["models"] = json!(n);
+            j["modelsDir"] = json!(is_dir);
+            j
+        })
+        .collect();
+    json!({ "volumes": list, "modelLocations": per_model })
+}
+
 async fn overview(st: &AppState, cfg: &Cfg) -> Value {
     let dir = model_dir(st);
     let hw = detect(dir.as_deref(), cfg.vram_manual).await;
-    json!({ "config": cfg.to_value(), "hw": hw_json(&hw, cfg) })
+    let loc = locations(dir.as_deref(), &st.store.load_settings()).await;
+    json!({ "config": cfg.to_value(), "hw": hw_json(&hw, cfg), "volumes": loc["volumes"], "modelLocations": loc["modelLocations"] })
 }
 
 pub async fn get_resources(State(st): State<AppState>) -> Res {
@@ -939,14 +1530,16 @@ pub async fn post_plan(State(st): State<AppState>, body: Bytes) -> Res {
     let id = id.ok_or_else(|| ApiError::bad("Belum ada model yang dipilih."))?;
     let m = registry::get(&dir, &id).ok_or_else(|| ApiError::bad("Model tidak ada."))?;
     let (first, weights, mm) = model_files(&m).ok_or_else(|| ApiError::bad("Model ini bukan berkas GGUF lokal (model API/Ollama dihitung oleh penyedianya)."))?;
+    let src = locate(&first).await;
     let meta = tokio::task::spawn_blocking(move || read_meta(&first)).await?.unwrap_or_default();
     let hw = detect_cached(Some(&dir), cfg.vram_manual).await;
     let ctx = b["ctx"].as_u64().filter(|c| *c >= 256).or(m["ctx"].as_u64()).unwrap_or(8192);
-    let p = plan(&meta, weights, mm, ctx, &hw, &cfg, false);
+    let p = plan_src(&meta, weights, mm, ctx, &hw, &cfg, false, Some(&src));
     Ok(Json(json!({
         "model": { "id": id, "name": m["name"], "bytes": weights, "mmprojBytes": mm, "ctx": ctx,
                    "layers": meta.n_layer, "moe": meta.moe().map(|(e, u)| json!({ "experts": e, "used": u })), "arch": meta.arch },
         "plan": plan_json(&p),
+        "source": src.to_json(),
     })))
 }
 
@@ -1171,5 +1764,197 @@ mod tests {
     #[test]
     fn bukan_gguf_ditolak() {
         assert!(read_meta_from(&mut Cursor::new(b"NOPE0000000000000000".to_vec())).is_none());
+    }
+
+    // ------------------------------------------------------------------ lokasi disk & mesin lain
+
+    fn vol(kind: &str, media: &str) -> Source {
+        Source { root: r"E:\".into(), kind: kind.into(), media: media.into(), connected: true, ..Default::default() }
+    }
+
+    #[test]
+    fn akar_volume_windows_dikenali() {
+        assert_eq!(win_root(r"e:\models\a.gguf"), Some(r"E:\".to_string()));
+        assert_eq!(win_root(r"\\?\D:\x"), Some(r"D:\".to_string()));
+        assert_eq!(win_root(r"\\nas\share\dir\a.gguf"), Some(r"\\nas\share".to_string()));
+        assert_eq!(win_root("/media/x"), None);
+        assert_eq!(win_root(r"\\nas"), None);
+    }
+
+    #[test]
+    fn jenis_disk_dari_windows() {
+        assert_eq!(classify("Removable", "USB", "Unspecified"), "usb");
+        assert_eq!(classify("Fixed", "SATA", "HDD"), "hdd");
+        assert_eq!(classify("Fixed", "NVMe", "SSD"), "ssd");
+        assert_eq!(classify("Remote", "", ""), "network");
+        assert_eq!(classify("Fixed", "", ""), "unknown");
+        // HDD di casing USB tetap "usb" (eksternal), medianya HDD.
+        assert_eq!(parse_vol("Fixed|USB|HDD|Cadangan\n"), Some(("usb", "hdd".to_string(), "Cadangan".to_string())));
+        assert_eq!(parse_vol("Fixed|NVMe||\n"), Some(("ssd", "ssd".to_string(), String::new())));
+        assert_eq!(parse_vol("bukan keluaran yang benar"), None);
+    }
+
+    #[test]
+    fn jenis_disk_dari_lsblk() {
+        assert_eq!(parse_lsblk("1 0 sata\n"), Some(("hdd", "hdd".to_string())));
+        assert_eq!(parse_lsblk("0 0 nvme\n"), Some(("ssd", "ssd".to_string())));
+        assert_eq!(parse_lsblk("0 1 usb\n0 0\n"), Some(("usb", "ssd".to_string())));
+        assert_eq!(parse_lsblk("1 1 usb\n"), Some(("usb", "hdd".to_string())));
+        assert_eq!(parse_lsblk("tidak jelas\n"), None);
+    }
+
+    #[test]
+    fn sumber_lambat_dan_eksternal() {
+        assert!(vol("usb", "hdd").slow() && vol("usb", "hdd").external());
+        assert!(!vol("usb", "ssd").slow() && vol("usb", "ssd").external());
+        assert!(vol("hdd", "hdd").slow() && !vol("hdd", "hdd").external());
+        assert!(!vol("ssd", "ssd").slow() && !vol("ssd", "ssd").external());
+        assert_eq!(vol("usb", "hdd").title(), r"HDD eksternal (E:\)");
+    }
+
+    #[test]
+    fn model_raksasa_di_hdd_eksternal_tidak_dialirkan_diam_diam() {
+        let src = vol("usb", "hdd");
+        let p = plan_src(&moe(60), 120 * GIB, 0, 8192, &hw(32, 8), &cfg(), false, Some(&src));
+        assert!(!p.fits);
+        assert!(p.notes[0].contains("Model ini ada di"), "{:?}", p.notes);
+        let mut c = cfg();
+        c.ext_stream = true;
+        let p = plan_src(&moe(60), 120 * GIB, 0, 8192, &hw(32, 8), &c, false, Some(&src));
+        assert!(p.fits, "{:?}", p.notes);
+        assert!(p.ssd_use > 0);
+        assert!(p.notes.iter().any(|n| n.contains("mengalir dari")), "{:?}", p.notes);
+        // SSD internal: perilaku lama.
+        let p = plan_src(&moe(60), 120 * GIB, 0, 8192, &hw(32, 8), &cfg(), false, Some(&vol("ssd", "ssd")));
+        assert!(p.fits && p.ssd_use > 0);
+    }
+
+    #[test]
+    fn model_muat_di_disk_eksternal_dibaca_penuh_ke_memori() {
+        let m = dense(32);
+        let p = plan_src(&m, 6 * GIB, 0, 8192, &hw(32, 12), &cfg(), false, Some(&vol("usb", "hdd")));
+        assert!(p.fits, "{:?}", p.notes);
+        assert_eq!((p.mode, p.ssd_use), ("gpu", 0));
+        assert!(p.no_mmap);
+        assert!(p.notes.iter().any(|n| n.contains("--no-mmap")), "{:?}", p.notes);
+        // Internal: sama persis dengan `plan` biasa.
+        let internal = plan_src(&m, 6 * GIB, 0, 8192, &hw(32, 12), &cfg(), false, Some(&vol("ssd", "ssd")));
+        assert_eq!(internal, plan(&m, 6 * GIB, 0, 8192, &hw(32, 12), &cfg(), false));
+        // Dimatikan pengguna.
+        let mut c = cfg();
+        c.ext_copy_ram = false;
+        assert!(!plan_src(&m, 6 * GIB, 0, 8192, &hw(32, 12), &c, false, Some(&vol("usb", "hdd"))).no_mmap);
+    }
+
+    #[test]
+    fn pesan_berkas_hilang_menyebut_disk_eksternal() {
+        assert!(missing_message("/media/rudi/disk/a.gguf").contains("disk eksternal"));
+        assert_eq!(missing_message("/tmp/a.gguf"), "Berkas model hilang: /tmp/a.gguf");
+    }
+
+    #[test]
+    fn konfigurasi_mesin_dan_eksternal_bolak_balik() {
+        let v = json!({ "enabled": true, "engines": { "image": { "mode": "hemat" }, "comfy": { "follow": false, "mode": "low" } },
+                        "external": { "allowStream": true, "copyToRam": false } });
+        let c = Cfg::from_value(&v);
+        assert!(c.llama_follow && c.ollama_follow && c.image_follow && !c.comfy_follow);
+        assert_eq!((c.image_mode.as_str(), c.comfy_mode.as_str()), ("hemat", "low"));
+        let v = Cfg::from_value(&json!({ "engines": { "video": { "follow": false, "mode": "cepat" }, "voice": { "mode": "cpu" } } }));
+        assert!(!v.video_follow && v.voice_follow);
+        assert_eq!((v.video_mode.as_str(), v.voice_mode.as_str()), ("cepat", "cpu"));
+        assert!(validate(&json!({ "engines": { "voice": { "mode": "gpu" } } })).is_err());
+        assert!(c.ext_stream && !c.ext_copy_ram);
+        let again = Cfg::from_value(&c.to_value());
+        assert_eq!((again.image_mode, again.comfy_mode, again.comfy_follow, again.ext_stream, again.ext_copy_ram),
+                   ("hemat".to_string(), "low".to_string(), false, true, false));
+        // Mode asing jatuh ke otomatis, dan ditolak saat disimpan.
+        assert_eq!(Cfg::from_value(&json!({ "engines": { "image": { "mode": "ngawur" } } })).image_mode, "auto");
+        assert!(validate(&json!({ "engines": { "image": { "mode": "ngawur" } } })).is_err());
+        assert!(validate(&json!({ "engines": { "comfy": { "mode": "low" } } })).is_ok());
+    }
+
+    #[test]
+    fn ollama_mengikuti_anggaran_vram() {
+        let env = ollama_env_for(&hw(16, 4), &cfg());
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        assert_eq!(get("OLLAMA_MAX_LOADED_MODELS").as_deref(), Some("1"));
+        assert_eq!(get("OLLAMA_GPU_OVERHEAD"), Some(AUTO_VRAM_RESERVE.to_string()));
+        assert_eq!(get("CUDA_VISIBLE_DEVICES"), None);
+        // GPU dimatikan → Ollama dipaksa CPU.
+        let mut c = cfg();
+        c.gpu.insert("gpu0".into(), GpuCfg { enabled: false, max: 0, reserve: 0 });
+        let env = ollama_env_for(&hw(16, 4), &c);
+        assert!(env.contains(&("CUDA_VISIBLE_DEVICES".to_string(), "-1".to_string())));
+        assert!(!env.iter().any(|(k, _)| k == "OLLAMA_GPU_OVERHEAD"));
+    }
+
+    #[test]
+    fn gambar_hemat_vram_hanya_bila_perlu() {
+        // Fitur mati atau mesin tidak ikut → tidak mengubah apa pun.
+        assert_eq!(sd_tune_for(&hw(16, 4), &Cfg::default(), GIB, false), None);
+        let mut off = cfg();
+        off.image_follow = false;
+        assert_eq!(sd_tune_for(&hw(16, 4), &off, GIB, false), None);
+        // 3,5 GB anggaran: model 1 GB muat penuh (tanpa offload), model 4 GB tidak.
+        let small = sd_tune_for(&hw(16, 4), &cfg(), GIB, false).unwrap();
+        assert!(!small.offload && small.vae_tiling && !small.clip_cpu);
+        let big = sd_tune_for(&hw(16, 4), &cfg(), 4 * GIB, false).unwrap();
+        assert!(big.offload && big.vae_tiling);
+        let mut c = cfg();
+        c.image_mode = "hemat".into();
+        assert!(sd_tune_for(&hw(16, 24), &c, GIB, false).unwrap().offload);
+        // Video: model yang sama lebih boros, VAE selalu per potongan, dan diatur terpisah dari gambar.
+        let v = sd_tune_for(&hw(16, 24), &cfg(), GIB, true).unwrap();
+        assert!(!v.offload && v.vae_tiling);
+        assert!(sd_tune_for(&hw(16, 4), &cfg(), 2 * GIB, true).unwrap().offload);
+        assert!(!sd_tune_for(&hw(16, 4), &cfg(), 2 * GIB, false).unwrap().offload);
+        let mut vo = cfg();
+        vo.video_follow = false;
+        assert_eq!(sd_tune_for(&hw(16, 4), &vo, GIB, true), None);
+        assert!(sd_tune_for(&hw(16, 4), &vo, GIB, false).is_some());
+        let mut args: Vec<String> = ["-M", "img_gen", "--diffusion-fa", "--offload-to-cpu", "-o", "x.png"].iter().map(|s| s.to_string()).collect();
+        small.apply(&mut args);
+        assert_eq!(args, ["-M", "img_gen", "--diffusion-fa", "--vae-tiling", "-o", "x.png"]);
+    }
+
+    #[test]
+    fn suara_mengikuti_gpu_dan_batas_vram() {
+        let get = |env: &[(String, String)], k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        // Fitur mati → tidak mengubah apa pun.
+        assert!(voice_env_for(&hw(16, 4), &Cfg::default()).is_empty());
+        assert!(voice_gpu_allowed_for(&hw(16, 4), &Cfg::default()));
+        // 3,5 dari 4 GB → pecahan 0,88.
+        let env = voice_env_for(&hw(16, 4), &cfg());
+        assert_eq!(get(&env, "NEVA_VRAM_FRACTION").as_deref(), Some("0.88"));
+        assert_eq!(get(&env, "CUDA_VISIBLE_DEVICES"), None);
+        // Mode CPU dan GPU dimatikan.
+        let mut c = cfg();
+        c.voice_mode = "cpu".into();
+        assert_eq!(get(&voice_env_for(&hw(16, 4), &c), "CUDA_VISIBLE_DEVICES").as_deref(), Some("-1"));
+        assert!(!voice_gpu_allowed_for(&hw(16, 4), &c));
+        let mut c = cfg();
+        c.gpu.insert("gpu0".into(), GpuCfg { enabled: false, max: 0, reserve: 0 });
+        assert_eq!(get(&voice_env_for(&hw(16, 4), &c), "CUDA_VISIBLE_DEVICES").as_deref(), Some("-1"));
+        assert!(!voice_gpu_allowed_for(&hw(16, 4), &c));
+        // Tanpa GPU terdeteksi, whisper.cpp tidak dipaksa CPU.
+        assert!(voice_gpu_allowed_for(&Hw::default(), &cfg()));
+        let mut off = cfg();
+        off.voice_follow = false;
+        assert!(voice_env_for(&hw(16, 4), &off).is_empty());
+    }
+
+    #[test]
+    fn comfyui_mode_vram_dari_anggaran() {
+        assert_eq!(comfy_args_for(&hw(16, 4), &Cfg::default()), None);
+        let a = comfy_args_for(&hw(16, 4), &cfg()).unwrap();
+        assert_eq!(a, ["--lowvram", "--reserve-vram", "0.50"]);
+        let a = comfy_args_for(&hw(16, 24), &cfg()).unwrap();
+        assert_eq!(a, ["--reserve-vram", "0.50"]);
+        let mut c = cfg();
+        c.comfy_mode = "cpu".into();
+        assert_eq!(comfy_args_for(&hw(16, 24), &c).unwrap(), ["--cpu"]);
+        let mut c = cfg();
+        c.gpu.insert("gpu0".into(), GpuCfg { enabled: false, max: 0, reserve: 0 });
+        assert_eq!(comfy_args_for(&hw(16, 24), &c).unwrap(), ["--cpu"]);
     }
 }

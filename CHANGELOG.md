@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.6.3
+
+- Tambah model: pilihan "Jenis model" (Chat/Gambar/Video) dihapus. Tab Tambah & unduhan khusus model chat; model gambar/video ditambahkan dari tombol di kolom Gambar & video, dan jenisnya mengikuti tombol itu.
+- Model gambar/video: satu kolom per berkas (tautan atau lokasi di komputer, dikenali otomatis), tanpa tombol Unduh terpisah. Tombol Tambah mengunduh semua tautan lalu mendaftarkan model dalam satu langkah, dengan progres dan tombol Batalkan.
+- Saklar "Unduh berkas pendamping otomatis" (nyala bawaan) untuk Wan 2.1/2.2 dan Flux: NeVa mengunduh VAE dan encoder teks sendiri, jadi cukup isi berkas utama. Jenis lain (Qwen-Image, Z-Image) masih diisi manual.
+- Form model gambar/video disederhanakan: cukup satu berkas utama. Berkas pendamping hanya muncul bila model yang terdeteksi mewajibkannya; yang opsional dan pilihan resep model ada di Pengaturan lanjutan.
+- Pengaturan → Sumber daya kini berlaku untuk semua sistem, bukan hanya llama.cpp: Ollama (GPU, `OLLAMA_GPU_OVERHEAD`, satu model sekaligus), gambar & foto dan video & animasi (stable-diffusion.cpp, mode sendiri-sendiri; video lebih ketat), ComfyUI (mode VRAM, `--reserve-vram`, pilihan GPU), dan Suara (F5-TTS, Whisper, whisper.cpp: pilihan GPU, batas VRAM lewat `NEVA_VRAM_FRACTION`, atau paksa CPU). Tiap mesin punya sakelar "Ikuti batas"; fitur mati = perilaku lama. LM Studio menampilkan angka VRAM/RAM yang disarankan; model API ditandai tidak memakai sumber daya lokal.
+- Kartu baru "Lokasi model": NeVa mengenali model di SSD internal, HDD, hard disk eksternal (USB) dan drive jaringan. Model di disk eksternal dibaca penuh ke RAM/VRAM saat dimuat (`--no-mmap`, disk boleh dicabut) dan tidak dialirkan dari disk lambat kecuali diizinkan; perkiraan waktu muat ditampilkan. Model gambar/video ikut dihitung.
+- Disk eksternal yang belum dicolok dijelaskan ("Disk E:\\ tidak terhubung") untuk model chat maupun gambar/video, dan modelnya tampil nonaktif di pratinjau rencana.
+
 ## 2.6.2
 
 - Menu Mode di komposer tidak lagi memuat daftar model kedua: model dipilih lewat tombol model di sebelahnya. Daftar model hanya ikut di menu Mode pada layar sempit, saat tombol model disembunyikan.

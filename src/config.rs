@@ -129,7 +129,14 @@ pub fn default_settings(workspace: Option<&Path>) -> Value {
             "vram": { "maxGb": 0, "reserveGb": 0, "manualTotalGb": 0 },
             "gpus": {},
             "ssd": { "stream": true, "reserveGb": 0 },
-            "shrinkCtx": true
+            "shrinkCtx": true,
+            "engines": {
+                "llama": { "follow": true },
+                "ollama": { "follow": true },
+                "image": { "follow": true, "mode": "auto" },
+                "comfy": { "follow": true, "mode": "auto" }
+            },
+            "external": { "allowStream": false, "copyToRam": true }
         },
         "pythonOwn": true,
         "lan": { "share": false, "port": 8899, "key": "", "helper": "", "exec": true, "media": true, "voice": true },
