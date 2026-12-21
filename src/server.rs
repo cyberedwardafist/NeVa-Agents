@@ -856,6 +856,52 @@ async fn upload(State(st): State<AppState>, Query(q): Query<HashMap<String, Stri
     Ok(Json(json!({ "path": s(&dest), "name": final_name, "size": body.len() })))
 }
 
+/// Rekaman video dari mode Live (webm/mp4): disimpan di <workspace>/rekaman, bisa diputar lewat /api/file dan dipakai fitur lain.
+async fn rec_save(State(st): State<AppState>, Query(q): Query<HashMap<String, String>>, body: Bytes) -> Res {
+    let raw = q.get("name").map(String::as_str).unwrap_or("rekaman");
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("rekaman");
+    let mut name: String = base.chars().map(|c| if c.is_ascii_alphanumeric() || "_.- ()".contains(c) { c } else { '_' }).collect();
+    if name.is_empty() {
+        name = "rekaman".into();
+    }
+    let low = name.to_lowercase();
+    if !(low.ends_with(".webm") || low.ends_with(".mp4")) {
+        name.push_str(".webm");
+    }
+    if body.is_empty() {
+        return Err(ApiError::bad("Rekaman kosong."));
+    }
+    let dir = st.store.dir("workspace").ok_or_else(|| ApiError::bad("Pilih lokasi penyimpanan dulu."))?.join("rekaman");
+    std::fs::create_dir_all(&dir)?;
+    let mut dest = dir.join(&name);
+    if dest.exists() {
+        let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        dest = dir.join(format!("{ms}-{name}"));
+    }
+    std::fs::write(&dest, &body)?;
+    let final_name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
+    Ok(Json(json!({ "path": s(&dest), "name": final_name, "size": body.len(), "dir": s(&dir) })))
+}
+
+async fn rec_list(State(st): State<AppState>) -> Res {
+    let dir = st.store.dir("workspace").ok_or_else(|| ApiError::bad("Pilih lokasi penyimpanan dulu."))?.join("rekaman");
+    let mut items: Vec<(u128, Value)> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("").to_lowercase();
+            if !p.is_file() || !(ext == "webm" || ext == "mp4") {
+                continue;
+            }
+            let m = e.metadata().ok();
+            let ts = m.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis()).unwrap_or(0);
+            items.push((ts, json!({ "name": e.file_name().to_string_lossy(), "path": s(&p), "size": m.map(|m| m.len()).unwrap_or(0), "ts": ts as u64 })));
+        }
+    }
+    items.sort_by(|a, b| b.0.cmp(&a.0));
+    Ok(Json(json!({ "dir": s(&dir), "items": items.into_iter().map(|x| x.1).collect::<Vec<_>>() })))
+}
+
 fn in_workspace(st: &AppState, p: &FsPath) -> bool {
     let settings = st.store.load_settings();
     let mut roots: Vec<PathBuf> = settings["workspaces"]
@@ -1155,7 +1201,7 @@ async fn chat_run(State(st): State<AppState>, Path(id): Path<String>, body: Byte
     let out = runs::start_run(
         &st,
         &id,
-        runs::StartArgs { text: opt_str(&b["text"]), model_id: opt_str(&b["modelId"]), cwd: opt_str(&b["cwd"]), mode: opt_str(&b["mode"]), skills: str_list(&b["skills"]) },
+        runs::StartArgs { text: opt_str(&b["text"]), model_id: opt_str(&b["modelId"]), cwd: opt_str(&b["cwd"]), mode: opt_str(&b["mode"]), skills: str_list(&b["skills"]), images: str_list(&b["images"]), source: opt_str(&b["source"]) },
     )?;
     Ok(accepted(out))
 }
@@ -2159,6 +2205,7 @@ pub async fn start() -> io::Result<Running> {
         .route("/api/memory", get(mem_list))
         .route("/api/memory/:topic", put(mem_put).delete(mem_delete))
         .route("/api/upload", post(upload))
+        .route("/api/recordings", get(rec_list).post(rec_save))
         .route("/api/file", get(file_get))
         .route("/api/download", get(download_get))
         .route("/api/preview/list", get(preview_list))

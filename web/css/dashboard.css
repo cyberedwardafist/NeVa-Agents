@@ -142,7 +142,8 @@ button.row:hover{background:var(--surface2)}
 
 /* ---- buka/tutup sidebar (desktop) ---- */
 .brand{display:flex;align-items:center}
-.brand .sb-toggle{margin-left:auto;width:28px;height:28px;color:var(--muted)}
+.brand .sb-toggle{margin-left:auto;flex:none;width:28px;height:28px;padding:0;align-items:center;justify-content:center;color:var(--muted)}
+.brand .sb-toggle svg{width:18px;height:18px}   /* sebelumnya ikut aturan .brand svg (26px) sehingga meluber dan latar tombol terlihat penceng */
 .brand .sb-toggle:hover{color:var(--text)}
 @media (min-width:821px){
   #app{transition:grid-template-columns .22s ease,gap .22s ease}

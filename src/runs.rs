@@ -151,6 +151,10 @@ pub struct StartArgs {
     pub mode: Option<String>,
     /// id skill yang disematkan pengguna lewat menu `/` untuk pesan ini.
     pub skills: Option<Vec<String>>,
+    /// Gambar kamera/layar dari mode Live (data URL JPEG/PNG). Hanya yang terbaru yang disimpan dan dibawa ke model.
+    pub images: Option<Vec<String>>,
+    /// Asal gambar: "camera" atau "screen" (untuk label di pesan; gambarnya sendiri tidak ditampilkan).
+    pub source: Option<String>,
 }
 
 pub fn pick_model(app: &AppState, chat: &Value, wanted: Option<&str>) -> Option<Value> {
@@ -192,7 +196,9 @@ pub fn start_run(app: &AppState, chat_id: &str, args: StartArgs) -> Result<Value
         Some(m @ ("chat" | "voice" | "live" | "standby")) => m.to_string(),
         _ => "chat".to_string(),
     };
-    let text = args.text.unwrap_or_default();
+    let text = args.text.clone().unwrap_or_default();
+    // Gambar Live: maksimal 8 (rekaman memakai sampai 6), harus data URL gambar dan tidak lebih dari ±3 MB.
+    let frames: Vec<Value> = args.images.iter().flatten().filter(|u| u.starts_with("data:image/") && u.len() <= 3_000_000).take(8).map(|u| json!(u)).collect();
     // Daftar tugas yang sudah selesai semua tidak dibawa ke pesan berikutnya; yang belum selesai tetap tampil.
     let tasks_done = !text.trim().is_empty()
         && chat["tasks"].as_array().is_some_and(|t| !t.is_empty() && t.iter().all(|x| x["status"] == "completed"));
@@ -228,6 +234,18 @@ pub fn start_run(app: &AppState, chat_id: &str, args: StartArgs) -> Result<Value
             if !pins.is_empty() {
                 msg["skills"] = Value::Array(pins);
             }
+            if !frames.is_empty() {
+                // Hanya gambar terbaru yang dibawa ke model; yang lama dilepas (pesannya tetap berlabel `seen`) supaya berkas percakapan tidak membengkak.
+                for m in a.iter_mut() {
+                    if let Some(o) = m.as_object_mut() {
+                        if o.remove("images").is_some() {
+                            o.entry("seen").or_insert(json!("camera"));
+                        }
+                    }
+                }
+                msg["images"] = Value::Array(frames);
+                msg["seen"] = json!(match args.source.as_deref() { Some("screen") => "screen", Some("record") => "record", _ => "camera" });
+            }
             a.push(msg);
         }
 
@@ -256,7 +274,7 @@ pub fn start_run(app: &AppState, chat_id: &str, args: StartArgs) -> Result<Value
     if let Some(t) = tasks_event {
         run.push(json!({ "type": "tasks", "tasks": t }));
     }
-    let out = json!({ "runId": run.id, "modelId": model["id"] });
+    let out = json!({ "runId": run.id, "modelId": model["id"], "vision": crate::agent::model_sees(&model) });
     tokio::spawn(execute(app.clone(), run, chat, model, mode));
     Ok(out)
 }

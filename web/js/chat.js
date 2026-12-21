@@ -57,7 +57,7 @@ export async function voiceAttach(files) { if (!V) { toast('Buka sebuah chat dul
 /** Baris lampiran milik dock Voice/Live (ikut dilukis bersama baris lampiran komposer). null = lepas. */
 export function bindVoiceAttach(row, unbind) { if (!V) return; if (unbind) { if (V.voiceRow === row) V.voiceRow = null; return; } V.voiceRow = row; renderAttach(); }
 
-export async function ask(text, { images = [], mode = 'chat' } = {}) {
+export async function ask(text, { images = [], mode = 'chat', source = '' } = {}) {
   if (!V || V.busy) return false;
   let sent = null;
   try {
@@ -67,13 +67,19 @@ export async function ask(text, { images = [], mode = 'chat' } = {}) {
       V.chat = c; V.id = c.id; renderTop(); emit('chats'); history.replaceState(null, '', `#/c/${c.id}`); S.route = { page: 'chat', id: c.id };
     }
     if (V.list.querySelector('.hero2')) V.list.replaceChildren();
-    V.list.append(userBubble(text, images, Date.now())); if (S.state.models.length) showActivity(); scrollEnd(true);
+    const ub = userBubble(text, [], Date.now()); if (images.length) addSeen(ub, source); V.list.append(ub);   // gambar kamera/layar tidak dipajang; cukup label kecil
+    if (S.state.models.length) showActivity(); scrollEnd(true);
     if (!S.state.models.length) { openAddModel({ continuation: { chatId: V.chat.id, text } }); return true; }
-    try { await post(`/api/chats/${V.chat.id}/run`, { text, modelId: V.modelId, images, mode }); }
+    try {
+      const r = await post(`/api/chats/${V.chat.id}/run`, { text, modelId: V.modelId, images, mode, source });
+      if (images.length && r && r.vision === false && !V.noVisionWarned) { V.noVisionWarned = true; toast('Model ini tidak bisa melihat gambar, jadi kamera/layar tidak dipakai. Pilih model dengan kemampuan vision (punya mmproj).', 'err'); }
+    }
     catch (e) { if (e.code === 'NO_MODEL') { hideActivity(); openAddModel({ continuation: { chatId: V.chat.id, text } }); return true; } throw e; }
     subscribe(); emit('chats'); return true;
   } catch (e) { hideActivity(); toast(e.message, 'err'); setBusy(false); if (sent) { V.files = sent; renderAttach(); } return false; }
 }
+/** Label kecil "Kamera dilihat" pada pesan Live yang disertai gambar (gambarnya sendiri tidak ditampilkan). */
+const addSeen = (el, kind) => { const chip = h('div', { class: 'seen-row' }, icon(kind === 'screen' ? 'screen' : 'cam'), kind === 'record' ? 'Rekaman dilihat' : kind === 'screen' ? 'Layar dilihat' : 'Kamera dilihat'); const b = el.querySelector('.bubble'); b ? b.after(chip) : el.querySelector('.ubox')?.prepend(chip); };
 const userBubble = (text, images = [], ts = Date.now(), mid = '', ver = null, skills = []) => {
   const pa = parseAttachments(text);
   const imgs = images.map((src) => h('img', { class: 'shot', style: { maxHeight: '140px', display: 'block', marginBottom: '6px' }, src: /^data:/.test(src) ? src : `/api/file?path=${encodeURIComponent(src)}`, alt: 'gambar dibagikan' }));
@@ -254,7 +260,7 @@ const pendingBubble = (text) => h('div', { class: 'pendwrap' }, h('div', { class
   h('div', { class: 'pend-note' }, h('span', { class: 'spin' }), 'Menunggu model selesai dipasang — perintah ini dijalankan otomatis.'));
 
 function appendMsg(m) {
-  if (m.role === 'user') { V.list.append(userBubble(m.content, m.images || [], m.ts || Date.now(), m.id, m.ver || null, m.skills || [])); return; }
+  if (m.role === 'user') { const ub = userBubble(m.content, [], m.ts || Date.now(), m.id, m.ver || null, m.skills || []); if (m.seen || (m.images && m.images.length)) addSeen(ub, m.seen); V.list.append(ub); return; }
   const refs = { think: null, tools: h('div'), text: h('div', { class: 'md' }), root: null, calls: new Map(), msg: m };
   const root = h('div', { class: 'msg ai' }, h('div', { class: 'body' }, refs.text, refs.tools));
   refs.root = root;
@@ -880,7 +886,7 @@ function buildComposer() {
     h('div', { class: 'cbar' },
       h('button', { class: 'ic-btn', title: 'Lampirkan berkas', onclick: () => fileIn.click() }, icon('clip')), fileIn,
       h('button', { class: 'ic-btn', title: 'Pilih skill (atau ketik /)', 'aria-label': 'Pilih skill', onclick: () => V.slash?.open() }, icon('bolt')),
-      V.dirPill, V.modePill, h('span', { class: 'sp' }), V.modelPill, modePicker(),
+      V.dirPill, V.modePill, h('span', { class: 'sp' }), modePicker(),
       dictationButton(V.ta), V.sendBtn));
   const wrap = h('div', { class: 'composer-wrap' }, composer,
     h('div', { class: 'hint' }, 'NeVa berjalan lokal dan bisa keliru. Periksa tindakan penting sebelum mengizinkan.'));
@@ -915,16 +921,20 @@ export function refreshPills() {
   V.dirPill.replaceChildren(icon('folder'), h('span', {}, cwd.split(/[\\/]/).filter(Boolean).pop() || cwd));
 }
 
-function pickModel(anchor) {
-  const s = S.state; const cur = V.modelId || s.settings.activeModel;
-  menu(anchor, [
+/** Isi menu model untuk tombol gabungan Mode+Model: daftar (bisa digulir) + baris tetap di bawahnya. */
+export function modelMenu() {
+  const s = S.state; const cur = V?.modelId || s.settings.activeModel;
+  const list = [
     ...s.models.map((m) => ({ label: m.name, sub: `${m.source === 'local' ? bytes(m.size) : m.source}${m.quant ? ' · ' + m.quant : ''}`, sel: m.id === cur, run: () => switchModel(m).catch((e) => toast(e.message, 'err')) })),
-    ...(mediaList(s).length ? ['-', ...mediaList(s).map((m) => ({ label: m.name, sub: `${m.kind === 'video' ? 'Video' : 'Gambar'} · ${m.via === 'ollama' ? 'Ollama' : m.via === 'api' ? 'API' : 'Bawaan NeVa'}`, sel: m.id === cur, run: async () => { V.modelId = m.id; if (V.chat) await patch(`/api/chats/${V.chat.id}`, { modelId: m.id }); emit('state'); } }))] : []),
-    s.models.length ? '-' : null,
+    ...mediaList(s).map((m) => ({ label: m.name, sub: `${m.kind === 'video' ? 'Video' : 'Gambar'} · ${m.via === 'ollama' ? 'Ollama' : m.via === 'api' ? 'API' : 'Bawaan NeVa'}`, sel: m.id === cur, run: async () => { V.modelId = m.id; if (V.chat) await patch(`/api/chats/${V.chat.id}`, { modelId: m.id }); emit('state'); } })),
+  ];
+  const foot = [
     { label: 'Model lokal…', sub: 'Tempel tautan GGUF Hugging Face', icon: 'plus', run: () => openAddModel({}) },
     { label: 'Kelola model', icon: 'box', run: () => { location.hash = '#/model'; } },
-  ].filter(Boolean), { up: true, align: 'right' });
+  ];
+  return { list: list.length ? list : [{ label: 'Belum ada model', sub: 'Tambahkan lewat Model lokal…' }], foot };
 }
+function pickModel(anchor) { const m = modelMenu(); menu(anchor, [...m.list, '-', ...m.foot], { up: true, align: 'right' }); }
 function pickMode(anchor) {
   const cur = S.state.settings.permissionMode;
   menu(anchor, [

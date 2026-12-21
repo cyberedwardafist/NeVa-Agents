@@ -8,7 +8,7 @@ import { get, put } from './api.js';
 import { createVoice, loadCfg, saveCfg } from './voice.js';
 import { toggleSidebar } from './sidebar.js';
 import { approvalPanel } from './approval.js';
-import { chatBus, ask as chatAsk, isBusy, stopAnswer, hasChat, voiceHost, currentModel, switchModel, voiceAttach, bindVoiceAttach } from './chat.js';
+import { chatBus, ask as chatAsk, isBusy, stopAnswer, hasChat, voiceHost, currentModel, switchModel, voiceAttach, bindVoiceAttach, modelMenu as chatModelMenu } from './chat.js';
 
 // Jembatan ke jendela desktop (wry): ada `window.ipc` hanya di jendela NeVa, tidak di peramban biasa.
 // Di jendela NeVa, Standby mengubah seluruh jendela jadi "pulau" (Dynamic Island): tanpa bingkai, tanpa tombol taskbar,
@@ -30,7 +30,7 @@ const save = () => saveCfg(cfg);
 const wakeWord = () => S.state?.settings?.voice?.wakeWord || 'neva';
 
 export const modes = { current: 'chat' };
-on('state', () => ui?.sync()); // label model di dock ikut berubah bila model diganti dari tempat lain
+on('state', () => { ui?.sync(); switches.forEach((s) => s.isConnected && s.redraw()); }); // label model di dock ikut berubah bila model diganti dari tempat lain
 let eng = null, ui = null, share = null, shareTimer = 0;
 
 // ---------- sumber gambar (kamera / layar) ----------
@@ -39,22 +39,133 @@ media.video.muted = true; media.video.playsInline = true;
 async function startCamera(facing = media.facing) {
   stopMedia();
   const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 } }, audio: false });
-  media.stream = s; media.kind = 'camera'; media.facing = facing; media.video.srcObject = s; await media.video.play().catch(() => {});
+  media.stream = s; media.kind = 'camera'; media.facing = facing; media.video.srcObject = s; await media.video.play().catch(() => {}); eyeStart();
   s.getVideoTracks()[0].onended = () => { stopMedia(); ui?.sync(); };
 }
 async function startScreen() {
   stopMedia();
   const s = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
-  media.stream = s; media.kind = 'screen'; media.video.srcObject = s; await media.video.play().catch(() => {});
+  media.stream = s; media.kind = 'screen'; media.video.srcObject = s; await media.video.play().catch(() => {}); eyeStart();
   s.getVideoTracks()[0].onended = () => { stopMedia(); ui?.sync(); };
 }
-function stopMedia() { try { media.stream?.getTracks().forEach((t) => t.stop()); } catch {} media.stream = null; media.kind = null; media.video.srcObject = null; }
-function frame() {
+function stopMedia() { if (rec.on) recAbort(); eyeStop(); try { media.stream?.getTracks().forEach((t) => t.stop()); } catch {} media.stream = null; media.kind = null; media.video.srcObject = null; }
+// ---------- mata Live: hemat, tetap melihat ----------
+// Kamera tidak dikirim terus-menerus. Selagi Live aktif, tiap ±1 dtk diambil sketsa kecil (32×18 abu-abu, murah) hanya untuk
+// membandingkan "apakah tampilan berubah dibanding yang terakhir dikirim?". Gambar baru (JPEG) disiapkan di latar belakang HANYA
+// saat tampilan berubah, jadi saat ucapanmu selesai gambarnya sudah siap tanpa menambah jeda. Gambar dikirim ke model bila:
+// (1) belum pernah mengirim, (2) tampilan berubah berarti, atau (3) ucapanmu meminta melihat ("lihat ini", "apa ini", "baca"…).
+// Selain itu tidak ada gambar yang dikirim, dan model tetap memegang gambar terakhir di percakapan.
+const eye = { timer: 0, thumb: null, sent: null, enc: null, encAt: 0, encThumb: null, flashUntil: 0 };
+const EYE_W = 32, EYE_H = 18, EYE_CHANGED = 0.07;                // >7% piksel berubah cukup jauh = tampilan berubah
+const SEE_CUE = /\b(lihat|liat|lihatlah|tengok|perhatikan|ini apa|apa ini|itu apa|apa itu|gambar|foto|layar|kamera|baca|tulisan|warna|pegang|tunjuk|di sini|di situ|di depan|bentuk|siapa ini|apa yang|look|see|show|read|what is this|what's this)\b/i;
+function eyeThumb() {
   const v = media.video; if (!media.stream || !v.videoWidth) return null;
-  const k = Math.min(1, 896 / Math.max(v.videoWidth, v.videoHeight)); const c = document.createElement('canvas');
-  c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k);
-  c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
-  return c.toDataURL('image/jpeg', 0.72);
+  const c = eyeThumb.c || (eyeThumb.c = document.createElement('canvas')); c.width = EYE_W; c.height = EYE_H;
+  const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(v, 0, 0, EYE_W, EYE_H);
+  const d = x.getImageData(0, 0, EYE_W, EYE_H).data, out = new Uint8Array(EYE_W * EYE_H);
+  for (let i = 0; i < out.length; i++) out[i] = (d[i * 4] * 77 + d[i * 4 + 1] * 150 + d[i * 4 + 2] * 29) >> 8;
+  return out;
+}
+const eyeChanged = (a, b) => { if (!a || !b) return true; let n = 0; for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 28) n++; return n / a.length > EYE_CHANGED; };
+function eyeJpeg(cb) {                                            // enkode JPEG tidak memblokir (toBlob berjalan di luar utas utama)
+  const v = media.video; if (!media.stream || !v.videoWidth) return cb(null);
+  const k = Math.min(1, 768 / Math.max(v.videoWidth, v.videoHeight)); const c = document.createElement('canvas');
+  c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k); c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+  c.toBlob((bl) => { if (!bl) return cb(null); const r = new FileReader(); r.onload = () => cb(r.result); r.onerror = () => cb(null); r.readAsDataURL(bl); }, 'image/jpeg', 0.7);
+}
+function eyeTick() {
+  if (modes.current !== 'live' || !media.stream || document.hidden || livePaused || rec.on) return;
+  const t = eyeThumb(); if (!t) return;
+  eye.thumb = t;
+  if (eyeChanged(t, eye.encThumb) && performance.now() - eye.encAt > 1200) {   // tampilan berubah → siapkan gambar baru di latar belakang
+    eye.encAt = performance.now(); const snap = t; eyeJpeg((u) => { if (u) { eye.enc = u; eye.encThumb = snap; } });
+  }
+}
+function eyeStart() { clearInterval(eye.timer); eye.timer = setInterval(eyeTick, 1000); }
+function eyeStop() { clearInterval(eye.timer); Object.assign(eye, { timer: 0, thumb: null, sent: null, enc: null, encAt: 0, encThumb: null }); }
+/** Gambar untuk ucapan ini, atau null bila tidak perlu (tampilan sama dengan yang terakhir dikirim). */
+async function frame(text = '') {
+  if (!media.stream || rec.on) return null;                          // selagi merekam, gambar biasa tidak dikirim (urusan rekaman terpisah)
+  const now = eyeThumb(); if (!now) return null;
+  const cue = SEE_CUE.test(text || ''), moved = eyeChanged(now, eye.sent);
+  if (!moved && !cue) return null;
+  let url = eye.enc && performance.now() - eye.encAt < 3000 && !eyeChanged(now, eye.encThumb) ? eye.enc : await new Promise((r) => eyeJpeg(r));   // siap pakai bila ada; kalau tidak, enkode sekarang
+  if (!url) return null;
+  eye.sent = now; eye.flashUntil = performance.now() + 2600; setTimeout(() => ui?.sync(), 2700); ui?.sync();
+  return url;
+}
+
+// ---------- merekam (Live): "rekam" ... "berhenti merekam" ----------
+// Terpisah dari pengiriman gambar biasa. Selagi merekam, tiap ±1,5 dtk sketsa dibandingkan; gambar kunci diambil bila tampilan berubah
+// (atau tiap 12 dtk bila diam) dan ditumpuk di memori. Gambar biasa TIDAK dikirim selama merekam. Saat berhenti, ≤6 gambar kunci
+// terpilih dikirim ke model sekali, dengan waktunya, untuk dicatat sebagai ingatan (teks jawabannya tersimpan di percakapan; gambar
+// kuncinya tetap dibawa model sampai ada gambar baru). Hanya gambar: suara/layar penuh tidak disimpan sebagai video.
+const rec = { on: false, t0: 0, frames: [], lastThumb: null, lastAt: -1e9, said: [], timer: 0, mr: null, chunks: [], mime: '' };
+// Video sungguhan: MediaRecorder merekam kamera/layar (+ suara mikrofon bila ada) dan disimpan di <workspace>/rekaman lewat /api/recordings.
+function vidStart() {
+  rec.mr = null; rec.chunks = [];
+  if (!window.MediaRecorder || !media.stream) return;
+  try {
+    rec.mime = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m)) || '';
+    const mic = eng?.micTrack?.(), tracks = [...media.stream.getVideoTracks(), ...(mic ? [mic.clone()] : [])];
+    const mr = new MediaRecorder(new MediaStream(tracks), { ...(rec.mime ? { mimeType: rec.mime } : {}), videoBitsPerSecond: 1_500_000 });
+    mr.ondataavailable = (e) => { if (e.data && e.data.size) rec.chunks.push(e.data); };
+    mr.start(2000); rec.mr = mr;
+  } catch { rec.mr = null; }
+}
+function vidStop() {                                              // → Promise<{path,name,size}|null>
+  const mr = rec.mr; rec.mr = null;
+  if (!mr || mr.state === 'inactive') return Promise.resolve(null);
+  return new Promise((done) => {
+    mr.onstop = async () => {
+      try { mr.stream.getAudioTracks().forEach((t) => t.stop()); } catch {}
+      const blob = new Blob(rec.chunks, { type: rec.mime || 'video/webm' }); rec.chunks = [];
+      if (!blob.size) return done(null);
+      const d = new Date(), p2 = (n) => String(n).padStart(2, '0'), nm = `rekaman-${rec.kind === 'screen' ? 'layar' : 'kamera'}-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}.webm`;
+      try { const r = await fetch(`/api/recordings?name=${encodeURIComponent(nm)}`, { method: 'POST', body: blob, headers: { 'Content-Type': 'application/octet-stream' } }); const j = await r.json(); done(r.ok ? j : null); }
+      catch { done(null); }
+    };
+    try { mr.stop(); } catch { done(null); }
+  });
+}
+const fmtT = (ms) => { const s = Math.round(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+const REC_STOP = /(berhenti|stop|selesai|sudah|cukup|akhiri|hentikan|udahan|matikan)\s+(merekam|rekam|rekaman|record(ing)?)|(rekam(an)?|record(ing)?)\s+(selesai|berhenti|sudah|cukup)/i;
+const REC_START = /(^|\s)(merekam|rekam|record)(\s|$|[.,!?])/i;
+function recCommand(text) {
+  const t = (text || '').trim(); if (!t) return '';
+  if (REC_STOP.test(t)) return rec.on ? 'stop' : '';
+  if (REC_START.test(t) && !/\b(bisa|apakah|kenapa|bagaimana)\b.*\?$/i.test(t)) return rec.on ? '' : 'start';
+  return '';
+}
+function recTick() {
+  if (!rec.on || !media.stream || document.hidden) return;
+  const th = eyeThumb(); if (!th) return;
+  const t = performance.now() - rec.t0, since = t - rec.lastAt;
+  if (rec.frames.length && !(since >= 1500 && eyeChanged(th, rec.lastThumb)) && since < 12000) return;
+  rec.lastThumb = th; rec.lastAt = t;
+  const slot = { t, url: null }; rec.frames.push(slot);
+  const v = media.video, k = Math.min(1, 512 / Math.max(v.videoWidth, v.videoHeight)), c = document.createElement('canvas');
+  c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k); c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+  c.toBlob((bl) => { if (!bl) return; const r = new FileReader(); r.onload = () => { slot.url = r.result; }; r.readAsDataURL(bl); }, 'image/jpeg', 0.6);
+  if (rec.frames.length > 80) rec.frames = rec.frames.filter((_, i, a) => i === 0 || i === a.length - 1 || i % 2 === 0);   // jaga memori: buang selang-seling
+}
+function recStart() {
+  if (modes.current !== 'live' || !media.stream) { eng?.say('Nyalakan kamera atau bagikan layar dulu, baru aku bisa merekam.'); return true; }
+  Object.assign(rec, { on: true, t0: performance.now(), frames: [], lastThumb: null, lastAt: -1e9, said: [], kind: media.kind }); vidStart();
+  clearInterval(rec.timer); rec.timer = setInterval(() => { recTick(); ui?.sync(); }, 1500); recTick(); ui?.sync();
+  eng?.say(media.kind === 'screen' ? 'Oke, aku mulai merekam layarmu.' : 'Oke, aku mulai merekam.'); return true;
+}
+function recAbort() { clearInterval(rec.timer); rec.on = false; rec.frames = []; try { rec.mr?.stop(); } catch {} rec.mr = null; rec.chunks = []; ui?.sync(); }
+async function recStop() {
+  clearInterval(rec.timer); const dur = performance.now() - rec.t0, said = rec.said.slice(), all = rec.frames.filter((f) => f.url), kind = media.kind;
+  rec.on = false; rec.frames = []; ui?.sync();
+  const saved = await vidStop();                                     // berkas video disimpan dulu; path-nya ikut jadi ingatan
+  if (saved) toast(`Rekaman video disimpan: ${saved.name}`, 'ok');
+  if (!all.length) { eng?.say(saved ? 'Rekaman videonya sudah kusimpan.' : 'Rekamannya kosong, belum ada gambar yang tertangkap.'); return true; }
+  const n = Math.min(6, all.length), pick = [...new Set(Array.from({ length: n }, (_, i) => Math.round((i * (all.length - 1)) / Math.max(1, n - 1))))].map((i) => all[i]);
+  const spoken = said.length ? ` Ucapanku saat merekam: ${said.join(' / ').slice(0, 240)}.` : '';
+  const text = `Rekaman ${kind === 'screen' ? 'layar' : 'kamera'} ${fmtT(dur)} selesai. ${pick.length} gambar kunci berurutan, pada menit ${pick.map((f) => fmtT(f.t)).join(', ')}.${spoken} Catat dan ceritakan singkat (3-4 kalimat) apa yang terjadi selama rekaman, urut waktu, supaya bisa kamu ingat.${saved ? `\n\n[Lampiran: ${saved.path}]` : ''}`;
+  return ask(text, { images: pick.map((f) => f.url), mode: 'live', source: 'record', internal: true });
 }
 
 // ---------- mesin ----------
@@ -65,14 +176,18 @@ async function ask(text, extra) {
     const yes = /\b(izinkan|boleh|iya|ya|oke|ok|lanjut(kan)?|setuju)\b/.test(t), no = /\b(tolak|jangan|tidak|batal|nggak|gak)\b/.test(t);
     if (yes !== no) { const a = pendingApproval; pendingApproval = null; ui?.approval(null); await a.answer(yes ? 'allow' : 'deny').catch(() => {}); return true; }
   }
+  if (modes.current === 'live' && !extra?.internal) {                // perintah suara: "rekam" / "berhenti merekam"
+    const rc = recCommand(text); if (rc === 'start') return recStart(); if (rc === 'stop') return recStop();
+    if (rec.on) rec.said.push(text.trim().slice(0, 80));
+  }
   if (!hasChat()) { location.hash = '#/baru'; for (let i = 0; i < 20 && !hasChat(); i++) await new Promise((r) => setTimeout(r, 50)); }
-  return chatAsk(text, extra);
+  return chatAsk(text, { source: media.kind || '', ...extra });
 }
 function engine() {
   if (eng) return eng;
   eng = createVoice({
     cfg: () => cfgView, save, mode: () => modes.current, wakeWord,
-    ask, stopAnswer, isBusy, frame: async () => frame(),
+    ask, stopAnswer, isBusy, frame: async (t) => frame(t),
     onState: (s) => { ui?.state(s); dictHook(s); }, onCaption: (t, k) => ui?.caption(t, k), onNote: (m, err) => { ui?.note(m, err); if (!ui && modes.current === 'chat') toast(m, err ? 'err' : ''); }, onMetric: () => ui?.metrics(), onTag: () => ui?.tag(), onWake: () => ui?.state(eng.state),
   });
   chatBus.on((ev) => {
@@ -86,10 +201,13 @@ function engine() {
 
 // ---------- pemilih mode (di kotak ketik chat) ----------
 const DESC = { chat: 'Antarmuka berbasis percakapan', voice: 'Interaksi berbasis suara', live: 'Interaksi dunia nyata: kamera atau layar', standby: 'Widget melayang di layar · tahan = bagikan layar' };
-export function modePicker() {
-  const items = () => ['chat', 'voice', 'live', 'standby'].map((m) => ({ label: LABEL[m], sub: DESC[m], sel: modes.current === m, run: () => (m === 'chat' ? leave() : enter(m)) }));
-  const btn = h('button', { class: 'pill mode-pick', 'aria-haspopup': 'menu', onclick: () => menu(btn, items(), { up: true, align: 'right' }) });
-  const draw = () => { btn.title = `Mode: ${LABEL[modes.current]}`; btn.replaceChildren(icon(ICON[modes.current]), h('span', {}, LABEL[modes.current]), icon('chevd')); };
+export function modePicker() {                                    // satu tombol untuk mode DAN model (sama seperti di dock Voice/Live)
+  const btn = h('button', { class: 'pill mode-pick', 'aria-haspopup': 'menu', onclick: () => modeMenu(btn, true) });
+  const draw = () => {
+    const cur = currentModel(), mdl = cur?.name || 'Pilih model';
+    btn.title = `Mode: ${LABEL[modes.current]} · Model: ${mdl} (ganti mode atau model)`;
+    btn.replaceChildren(h('span', { class: 'led', style: { width: '8px', height: '8px', borderRadius: '50%', flex: 'none', background: cur?.loaded ? 'var(--ok)' : 'var(--faint)' } }), icon(ICON[modes.current]), h('span', { class: 'vc-mn' }, LABEL[modes.current]), h('span', { class: 'vc-md' }, mdl), icon('chevd'));
+  };
   draw(); btn.redraw = draw; switches.add(btn);
   return btn;
 }
@@ -98,6 +216,17 @@ const redrawSwitches = () => {
   rootEl.classList.toggle('live-on', modes.current !== 'chat'); // Voice/Live/Standby: pet disembunyikan supaya tidak menimpa (dan menghalangi klik) tombol dan dock
   switches.forEach((s) => (s.isConnected ? s.redraw() : switches.delete(s)));
 };
+
+// Panaskan semuanya begitu masuk Voice/Live/Standby (di latar belakang, tidak menahan apa pun): model bahasa dimuat ke GPU, pengenalan suara dan suara
+// jawaban disiapkan. Tanpa ini, ucapan PERTAMA menanggung semua waktu pemuatan itu.
+let warming = 0;
+function prewarm() {
+  if (warming && performance.now() - warming < 90000) return; warming = performance.now();
+  const m = currentModel();
+  if (m && !m.loaded && !String(m.id).startsWith('sd_')) fetch(`/api/models/${encodeURIComponent(m.id)}/load`, { method: 'POST' }).then(() => emit('state')).catch(() => {});
+  fetch('/api/voice/warmup', { method: 'POST' }).catch(() => {});
+  eng?.warmTts?.();
+}
 
 export async function enter(mode) {
   if (!hasChat()) { location.hash = '#/baru'; await new Promise((r) => setTimeout(r, 120)); }
@@ -122,7 +251,7 @@ export async function enter(mode) {
     if (mode === 'live' && !media.stream) { try { await startCamera(); } catch { ui.note('Kamera tidak tersedia/ditolak. Pakai tombol Layar untuk berbagi layar.', true); } ui.sync(); }
     if (mode === 'voice') stopMedia();
   }
-  ui.state(e.state); redrawSwitches();
+  ui.state(e.state); redrawSwitches(); prewarm();
   // Voice, Live & Standby langsung mendengarkan begitu dibuka, seperti mengobrol: tidak perlu mengetuk mikrofon dulu.
   if (cfg.auto && !cfg.muted && e.state === 'idle' && !isBusy()) e.listen();
 }
@@ -211,6 +340,11 @@ function approvalCard(ev) {
 }
 function tagText() {
   const e = eng; if (!e?.active) return { t: '', c: '' };
+  if (rec.on) return { t: `● Merekam ${fmtT(performance.now() - rec.t0)}`, c: 'rec' };
+  if (modes.current === 'live' && media.stream) {                // transparan: pengguna selalu tahu kapan kamera/layar dipakai
+    if (performance.now() < eye.flashUntil) return { t: media.kind === 'screen' ? 'Layar dikirim ke NeVa' : 'Gambar dikirim ke NeVa', c: 'seen' };
+    if (!cfg.muted && !(cfg.wake && e.intent() !== 'off')) return { t: media.kind === 'screen' ? 'Layar dibagikan' : 'Kamera aktif', c: 'seen' };
+  }
   if (cfg.muted) return { t: 'Mikrofon dibisukan', c: 'mute' };
   if (cfg.wake && e.intent() !== 'off' || (modes.current === 'standby' && e.micInfo().open)) { const left = Math.ceil(e.awakeLeft() / 1000); return left ? { t: `Terbangun · ${left} dtk`, c: 'awake' } : { t: `Siaga — ucapkan “Hai ${wakeWord()}”`, c: 'standby' }; }
   return { t: '', c: '' };
@@ -254,9 +388,9 @@ const modelItems = () => {
   return list.length ? list.map((m) => ({ label: m.name, sel: m.id === act, run: () => setActiveModel(m) })) : [{ label: 'Belum ada model', sub: 'Tambahkan di halaman Model' }];
 };
 // Satu menu untuk mode dan model: mode di atas, daftar model di bawah (tampil ±6 baris, sisanya digulir).
-function modeMenu(anchor) {
+function modeMenu(anchor, rich) {
   const modeItems = ['chat', 'voice', 'live', 'standby'].map((m) => ({ label: LABEL[m], sub: DESC[m], icon: ICON[m], sel: modes.current === m, run: () => (m === 'chat' ? leave() : enter(m)) }));
-  menu(anchor, [{ head: 'Mode' }, ...modeItems.map(({ sub, ...x }) => x), '-', { head: 'Model' }, { list: modelItems(), rows: 6 }], { up: true, align: 'right' });
+  menu(anchor, [{ head: 'Mode' }, ...modeItems.map(({ sub, ...x }) => x), '-', { head: 'Model' }, { list: rich ? chatModelMenu().list : modelItems(), rows: 6 }, ...(rich ? ['-', ...chatModelMenu().foot] : [])], { up: true, align: 'right' });
 }
 
 // Tali suara: satu garis yang bergetar seperti senar; ujungnya terikat, amplitudo mengikuti keadaan (dengar/bicara/berpikir/diam).
@@ -324,7 +458,7 @@ function buildDock(live) {
   const fileIn = h('input', { type: 'file', multiple: true, hidden: true, onchange: async (e) => { const f = [...e.target.files]; e.target.value = ''; if (f.length) await voiceAttach(f); } });
   const btnAttach = h('button', { class: 'vc-b', type: 'button', title: 'Lampirkan berkas', 'aria-label': 'Lampirkan berkas', onclick: () => fileIn.click() }, icon('clip'));
   bindVoiceAttach(attRow);
-  const row = h('div', { class: 'vc-row' }, cv, btnMic, btnAttach, fileIn, btnMute, btnAuto, btnMode);
+  const row = h('div', { class: 'vc-row' }, btnAttach, fileIn, cv, btnMic, btnMute, btnAuto, btnMode);
   root.append(attRow, h('div', { class: 'vc-top' }, st, tagEl, metEl), row);
   const stopWave = dots(cv, () => (live && livePaused ? 'idle' : eng?.state || 'idle'));
   let noteT = 0, curState = 'idle', waitingOk = false;

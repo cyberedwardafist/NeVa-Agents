@@ -76,7 +76,7 @@ function clauseSplit(seg, limit) {
   return out;
 }
 class SentenceStream {
-  constructor(o) { this.o = Object.assign({ firstMax: 90, maxLen: 200 }, o); this.pos = 0; this.count = 0; }
+  constructor(o) { this.o = Object.assign({ firstMax: 70, maxLen: 200 }, o); this.pos = 0; this.count = 0; }
   /* raw = teks Markdown KUMULATIF. Mengembalikan kalimat baru yang sudah lengkap. */
   feed(raw, final) {
     const t = cleanForSpeech(raw, { final }), out = [];
@@ -158,9 +158,9 @@ class Vad {
   constructor(o) { this.o = Object.assign({ absMin: .015, ratio: 2.8, playBoost: 2.2, playAbsMin: .04, minSpeechMs: 160, playMinSpeechMs: 320, hangoverMs: 900,
     minUtterMs: 280, maxUtterMs: 30000, calibMs: 500, floorMax: .02, hysteresis: .7, fastHangMs: 650 }, o); this.reset(); }
   reset() { this.floor = null; this.calT = 0; this.cal = []; this.calRun = 0; this.last = null; this.speaking = false; this.run = 0; this.start = 0; this.lastVoice = 0; this.fast = false; }
-  threshold(playing) { const f = this.floor == null ? this.o.absMin : this.floor; const base = Math.max(this.o.absMin, f * this.o.ratio); return playing ? Math.max(base * this.o.playBoost, this.o.playAbsMin) : base; }
+  threshold(playing, boost) { const f = this.floor == null ? this.o.absMin : this.floor; const base = Math.max(this.o.absMin, f * this.o.ratio); return playing ? Math.max(base * this.o.playBoost, this.o.playAbsMin) * (boost || 1) : base; }
   /* level = RMS 0..1, now = ms. Mengembalikan 'start' | 'end' | 'discard' | 'maxlen' | null */
-  step(level, now, playing) {
+  step(level, now, playing, boost) {
     const dt = this.last == null ? 0 : Math.min(200, Math.max(0, now - this.last)); this.last = now;
     const o = this.o;
     if (this.floor == null) {                          // kalibrasi derau latar
@@ -176,7 +176,7 @@ class Vad {
       if (this.calT >= o.calibMs) this.floor = Math.min(o.floorMax, est());
       return null;
     }
-    const thr = this.threshold(playing), loud = level > (this.speaking ? thr * o.hysteresis : thr);
+    const thr = this.threshold(playing, boost), loud = level > (this.speaking ? thr * o.hysteresis : thr);
     if (!this.speaking) {
       if (!loud) { const k = level < this.floor ? .3 : (playing ? 0 : .02); this.floor = Math.min(o.floorMax, this.floor + (level - this.floor) * k); this.run = Math.max(0, this.run - dt * 2); }
       else this.run += dt;

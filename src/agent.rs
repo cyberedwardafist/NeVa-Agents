@@ -34,17 +34,54 @@ fn content_tokens(v: &Value) -> usize {
 }
 
 /// Pesan tersimpan -> format OpenAI (dengan tool_calls dan hasil tool).
-pub fn to_openai(messages: &[Value]) -> Vec<Value> {
+/// Apakah model ini bisa melihat gambar: model lokal dengan proyektor gambar (mmproj), model API OpenAI-kompatibel,
+/// atau model Ollama yang namanya dikenal sebagai model vision.
+pub fn model_sees(m: &Value) -> bool {
+    if m["mmprojPath"].as_str().is_some_and(|s| !s.is_empty()) {
+        return true;
+    }
+    match m["source"].as_str() {
+        Some("openai") => true,
+        Some("ollama") => {
+            let name = format!("{} {} {}", m["name"].as_str().unwrap_or(""), m["id"].as_str().unwrap_or(""), m["apiModel"].as_str().unwrap_or("")).to_lowercase();
+            ["llava", "vision", "-vl", "vl:", "minicpm-v", "moondream", "gemma3", "gemma-3", "gemma4", "gemma-4", "bakllava", "pixtral", "mistral-small3"].iter().any(|k| name.contains(k))
+        }
+        _ => false,
+    }
+}
+
+/// Tambahkan jam ke pesan pengguna terakhir (hanya untuk permintaan ini; tidak disimpan di percakapan).
+pub fn stamp_clock(history: &mut [Value], clock: &str) {
+    let Some(m) = history.iter_mut().rev().find(|m| m["role"] == "user") else { return };
+    let tail = format!("\n\n[Jam sekarang: {clock}]");
+    if let Some(t) = m["content"].as_str() {
+        m["content"] = json!(format!("{t}{tail}"));
+    } else if let Some(parts) = m["content"].as_array_mut() {
+        if let Some(p) = parts.iter_mut().find(|p| p["type"] == "text") {
+            let t = p["text"].as_str().unwrap_or("").to_string();
+            p["text"] = json!(format!("{t}{tail}"));
+        }
+    }
+}
+
+pub fn to_openai(messages: &[Value], vision: bool) -> Vec<Value> {
     let mut out = Vec::new();
     for m in messages {
         match m["role"].as_str() {
             Some("user") => {
-                let n = m["images"].as_array().map(|a| a.len()).unwrap_or(0);
+                let imgs: Vec<&str> = m["images"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
                 let text = m["content"].as_str().unwrap_or("");
-                let content = if n > 0 {
-                    format!("{text}\n\n[{n} gambar dibagikan pengguna di giliran ini; analisis gambar belum tersedia di versi Rust]")
+                let content = if imgs.is_empty() {
+                    json!(text)
+                } else if vision {
+                    // Format OpenAI (juga dipakai llama-server/Ollama): teks + gambar sebagai bagian `image_url`.
+                    let mut parts = vec![json!({ "type": "text", "text": text })];
+                    for u in &imgs {
+                        parts.push(json!({ "type": "image_url", "image_url": { "url": u } }));
+                    }
+                    Value::Array(parts)
                 } else {
-                    text.to_string()
+                    json!(format!("{text}\n\n[{} gambar kamera/layar dikirim, tetapi model ini tidak bisa melihat gambar (tidak punya proyektor gambar/vision)]", imgs.len()))
                 };
                 out.push(json!({ "role": "user", "content": content }));
             }
@@ -166,8 +203,8 @@ pub fn build_system_prompt(cwd: &str, home: &str, vault: &str, user_prompt: &str
     let mut parts: Vec<String> = vec![
         "Kamu adalah NeVa, asisten agen yang berjalan langsung di komputer pengguna dan memakai model AI lokal. Kamu tidak punya kepribadian atau karakter khusus: jawab lugas, jelas, dan sopan tanpa basa-basi, tanpa roleplay, tanpa menyebut dirimu \"manusia\".\nGunakan bahasa yang dipakai pengguna (bawaan: Bahasa Indonesia). Format jawaban Markdown; kode selalu dalam blok kode berbahasa.\nTampilan chat bisa merender: rumus LaTeX ($...$ atau $$...$$); blok ```mermaid (diagram); ```chart berisi JSON {\"type\":\"bar|line\",\"labels\":[],\"values\":[]}; ```quiz berisi JSON [{\"q\":\"\",\"options\":[],\"answer\":0,\"why\":\"\"}]; ```map berisi JSON [{\"name\":\"\",\"lat\":0,\"lng\":0}]; ```flashcards berisi JSON [{\"front\":\"\",\"back\":\"\"}]; ```choices berisi JSON [\"pilihan A\",\"pilihan B\"] untuk bertanya balik dengan tombol; ```timeline berisi JSON [{\"time\":\"\",\"text\":\"\"}]; tabel Markdown (bisa diurutkan). Untuk PDF pakai create_office dengan path .pdf. ```widget berisi satu dokumen HTML lengkap (CSS/JS inline, tanpa jaringan) untuk kalkulator/simulasi interaktif; ```weather didapat dari alat get_weather, salin apa adanya. Pakai bila membantu.".to_string(),
         format!(
-            "## Lingkungan\n- Sistem: {os_name} ({}), shell bawaan: {shell}\n- Tanggal sekarang: {hari}, {} {bulan} {}, {:02}.{:02}.{:02}\n- Folder kerja saat ini: {cwd}\n- Folder rumah pengguna: {user_home}\n- Penyimpanan NeVa: {home}\n- Vault Obsidian: {vault}",
-            std::env::consts::ARCH, now.day(), now.year(), now.hour(), now.minute(), now.second()
+            "## Lingkungan\n- Sistem: {os_name} ({}), shell bawaan: {shell}\n- Tanggal sekarang: {hari}, {} {bulan} {}\n- Folder kerja saat ini: {cwd}\n- Folder rumah pengguna: {user_home}\n- Penyimpanan NeVa: {home}\n- Vault Obsidian: {vault}",
+            std::env::consts::ARCH, now.day(), now.year()
         ),
         "## Cara bekerja\n- Kamu punya tools untuk membaca/menulis berkas, menjalankan perintah, mencari di web, membuka aplikasi, mengambil tangkapan layar, dan memakai aplikasi yang dihubungkan pengguna (tool berawalan mcp__ atau nama aplikasinya). Pakai tool saat itu membuat jawaban lebih benar; jangan menebak isi berkas atau hasil perintah.\n- Baca dulu sebelum mengubah. Ubah seperlunya (edit_file untuk perubahan kecil). Setelah mengubah kode, jalankan tes/build bila ada untuk membuktikannya.\n- Untuk pekerjaan multi-langkah, panggil update_tasks agar pengguna melihat kemajuan. Kerjakan satu langkah, periksa hasilnya, baru lanjut.\n- Tool bisa ditolak pengguna. Bila ditolak, jangan memaksa atau mengakali; tanyakan alternatif.\n- Jangan pernah mengarang keluaran tool, path, atau fakta. Bila tool gagal, baca galatnya, perbaiki, coba lagi (maks. 2 kali dengan cara berbeda), lalu laporkan apa adanya.\n- Tindakan yang merusak atau tidak bisa dibatalkan (menghapus banyak berkas, git push --force, format) harus dikonfirmasi dulu lewat pertanyaan singkat, kecuali pengguna sudah memintanya jelas.\n- Jangan menjalankan perintah yang meminta masukan interaktif; gunakan flag non-interaktif.\n- Setelah selesai, beri ringkasan singkat: apa yang dilakukan, hasilnya, dan path berkas penting. Jangan mengulang seluruh langkah.\n- Pengguna hanya melihat Markdown biasa. Sebut path berkas dengan format `kode`.\n- Pengetahuan tahan-lama (bukan fakta tentang pengguna) disimpan dengan note_save ke vault Obsidian; cari yang sudah pernah dibahas dengan note_search sebelum menjawab dari nol.".to_string(),
     ];
@@ -176,7 +213,7 @@ pub fn build_system_prompt(cwd: &str, home: &str, vault: &str, user_prompt: &str
     }
     if mode != "chat" {
         let judul = match mode { "live" => "Live (suara + kamera/layar)", "standby" => "Standby (suara, ringkas)", _ => "Suara" };
-        let live = if mode == "live" { "\n- Gambar terlampir adalah tangkapan kamera/layar pengguna SAAT INI. Pakai bila pertanyaannya menyangkut apa yang terlihat; bila tidak ada hubungannya, abaikan." } else { "" };
+        let live = if mode == "live" { "\n- Gambar terlampir (di pesan ini atau di pesan terakhir yang memuat gambar) adalah tangkapan kamera/layar pengguna. Gambar baru hanya dikirim saat tampilan berubah atau pengguna memintamu melihat; bila pesan ini tanpa gambar, tampilan belum berubah dari gambar terakhir. Pakai bila pertanyaannya menyangkut apa yang terlihat; bila tidak ada hubungannya, abaikan." } else { "" };
         parts.push(format!("## Mode {judul}\nJawabanmu akan DIBACAKAN dengan suara, jadi:\n- Jawab seperti bicara: kalimat pendek, alami, langsung ke inti (biasanya 1–4 kalimat). Tanpa tabel, tanpa daftar bernomor panjang, tanpa emoji, tanpa tautan mentah.\n- Jangan membacakan kode atau path panjang; tulis kodenya di blok kode (akan ditampilkan di layar, tidak dibacakan) dan cukup sebutkan apa fungsinya.\n- Bila perlu bekerja dengan tool, lakukan lalu laporkan hasilnya singkat.{live}"));
     }
     if !memory.trim().is_empty() {
@@ -513,6 +550,9 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
         return Ok("done");
     }
 
+    // Jam dipasang di pesan pengguna terakhir (bukan di system prompt) dan dihitung SEKALI per jawaban: system prompt + riwayat tetap
+    // identik antar giliran, sehingga llama-server memakai ulang cache prompt-nya dan giliran berikutnya jauh lebih cepat.
+    let clock = Local::now().format("%H.%M").to_string();
     for _step in 0..MAX_STEPS {
         if *cx.abort.borrow() {
             return Ok("aborted");
@@ -553,7 +593,8 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
         let was_lite = lite;
         let sys = json!({ "role": "system", "content": sys_text });
         let budget = ((ctx_n * 0.8) as usize).saturating_sub(spec_tokens).saturating_sub(600).max(1500);
-        let history = to_openai(&with_pinned_skills(chat["messages"].as_array().map(|v| v.as_slice()).unwrap_or(&[]), env.skills_dir.as_deref()));
+        let mut history = to_openai(&with_pinned_skills(chat["messages"].as_array().map(|v| v.as_slice()).unwrap_or(&[]), env.skills_dir.as_deref()), model_sees(cx.model));
+        stamp_clock(&mut history, &clock);
         let mut all = vec![sys];
         all.extend(history);
         let messages = fit_context(all, budget);
@@ -1091,5 +1132,41 @@ mod tests_ringan {
     fn prompt_ringan_membatasi_memori_dan_instruksi() {
         let s = build_system_prompt_lite("/w", &"x".repeat(5000), "chat", &"m".repeat(5000));
         assert!(s.chars().count() < 3500, "{}", s.chars().count());
+    }
+}
+
+#[cfg(test)]
+mod vision_tests {
+    use super::*;
+    #[test]
+    fn gambar_jadi_image_url_bila_model_bisa_melihat() {
+        let msgs = vec![json!({ "role": "user", "content": "apa ini?", "images": ["data:image/jpeg;base64,AAAA"] })];
+        let v = to_openai(&msgs, true);
+        assert_eq!(v[0]["content"][0]["type"], "text");
+        assert_eq!(v[0]["content"][1]["type"], "image_url");
+        assert_eq!(v[0]["content"][1]["image_url"]["url"], "data:image/jpeg;base64,AAAA");
+        let t = to_openai(&msgs, false);
+        assert!(t[0]["content"].as_str().unwrap().contains("tidak bisa melihat"));
+        let plain = to_openai(&[json!({ "role": "user", "content": "halo" })], true);
+        assert_eq!(plain[0]["content"], "halo");
+    }
+    #[test]
+    fn jam_hanya_di_pesan_pengguna_terakhir() {
+        let mut h = vec![json!({ "role": "user", "content": "a" }), json!({ "role": "assistant", "content": "b" }), json!({ "role": "user", "content": "c" })];
+        stamp_clock(&mut h, "18.42");
+        assert_eq!(h[0]["content"], "a");
+        assert_eq!(h[2]["content"], "c\n\n[Jam sekarang: 18.42]");
+        let mut v = to_openai(&[json!({ "role": "user", "content": "x", "images": ["data:image/jpeg;base64,AA"] })], true);
+        stamp_clock(&mut v, "09.05");
+        assert!(v[0]["content"][0]["text"].as_str().unwrap().ends_with("[Jam sekarang: 09.05]"));
+        let p = build_system_prompt("/w", "/h", "/v", "", "chat", "", "");
+        assert!(!p.contains("Jam sekarang") && p.contains("Tanggal sekarang"));
+    }
+    #[test]
+    fn deteksi_model_vision() {
+        assert!(model_sees(&json!({ "mmprojPath": "/x/mmproj.gguf" })));
+        assert!(!model_sees(&json!({ "source": "local" })));
+        assert!(model_sees(&json!({ "source": "ollama", "name": "llava:7b" })));
+        assert!(!model_sees(&json!({ "source": "ollama", "name": "llama3:8b" })));
     }
 }

@@ -15,7 +15,7 @@ export function createVoice(o) {
   // o: { cfg(), mode(), wakeWord(), ask(text,{images,mode}), stopAnswer(), isBusy(), frame(), onState(s), onCaption(text,kind), onNote(msg,err), onMetric(k,v), onTag() }
   const E = { state: 'idle', active: false, level: 0, metrics: {}, status: null };
   let stream = null, ac = null, micOK = true, micNote = '';
-  const Ear = { open: false, proc: null, src: null, sink: null, vad: null, sr: 48000, ring: [], ringMs: 0, rec: null, intent: 'off' };
+  const Ear = { open: false, proc: null, src: null, sink: null, vad: null, sr: 48000, ring: [], ringMs: 0, rec: null, intent: 'off', eb: 1, spkAt: 0, echoWarned: false };
   let dictCb = null, token = 0, turn = null, listenId = 0, awakeUntil = 0, wakeBusy = false, transcribing = false, pttHeld = false, audio = null;
   let skipRun = false, utter = null, warnedVoice = false;
   const cache = new Map();
@@ -42,6 +42,19 @@ export function createVoice(o) {
   function releaseMic() { earClose(); try { stream?.getTracks().forEach((t) => t.stop()); } catch {} try { ac?.close(); } catch {} stream = ac = null; }
   const openSoon = () => ensureMic().then(() => { if (E.active && earOpen()) o.onTag?.(); });
   E.micInfo = () => ({ ok: micOK, open: !!stream, note: micNote, label: stream?.getAudioTracks()[0]?.label || '' });
+  // Panaskan jalur suara sebelum kamu bicara: muat TTS (permintaan kecil, hasilnya dibuang) supaya kalimat pertama jawaban tidak menunggu model suara dimuat.
+  // Dipanggil begitu masuk Voice/Live/Standby. (1) Suara browser disiapkan dulu (daftar suara dimuat + ucapan hening) karena juga dipakai
+  // sebagai cadangan; (2) mesin server (F5/Piper/OpenAI) diuji dengan permintaan kecil. Gagal = langsung diberi tahu, bukan baru saat jawaban pertama.
+  E.warmTts = async () => {
+    try { if ('speechSynthesis' in window) { await voices(); const u = new SpeechSynthesisUtterance(' '); u.volume = 0; u.rate = 2; speechSynthesis.speak(u); } } catch {}
+    if (ttsKind() === 'browser') return true;
+    try {
+      const r = await fetch('/api/voice/tts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'Siap.' }) });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `TTS ${r.status}`);
+      await r.blob(); return true;
+    } catch (e) { o.onNote?.(`Mesin suara belum siap (${e.message}). Jawaban memakai suara browser.`, true); return false; }
+  };
+  E.micTrack = () => stream?.getAudioTracks()[0] || null;   // untuk rekaman video (suaramu ikut terekam)
   E.listMics = async () => { try { return (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput' && d.deviceId !== 'communications'); } catch { return []; } };
   E.switchMic = async () => { const was = !!stream; releaseMic(); micOK = true; if (E.active || was) { await ensureMic(); if (E.active) earOpen(); } };
 
@@ -67,7 +80,9 @@ export function createVoice(o) {
     const c = new Float32Array(d); Ear.ring.push(c); Ear.ringMs += ms;
     while (Ear.ringMs > 1400 && Ear.ring.length > 1) { Ear.ringMs -= (Ear.ring[0].length / Ear.sr) * 1000; Ear.ring.shift(); }
     const r = Ear.rec; if (r) { r.chunks.push(c); r.ms += ms; r.dur += ms; if (E.level > (r.peak || 0)) r.peak = E.level; }
-    onVad(Ear.vad.step(E.level, now, E.state === 'speak'));
+    // 'Sedang memutar' juga berlaku saat menunggu jawaban (think): derau kecil tidak boleh membatalkan jawaban yang belum sempat diucapkan.
+    const playing = E.state === 'speak' || (E.state === 'think' && Ear.intent === 'barge');
+    onVad(Ear.vad.step(E.level, now, playing, Ear.eb));
     preSegment(now);
     const q = Ear.rec;
     if (q && !q.started && !q.ptt && now > q.noSpeechAt) { // VAD tak memicu tapi ada suara jelas: serahkan ke Whisper (punya VAD sendiri)
@@ -183,13 +198,22 @@ export function createVoice(o) {
     if (!ev) return; const r = Ear.rec;
     if (ev === 'start') {
       if (r) { if (!r.started) { r.started = true; const t = tail(r.chunks, PRE + Ear.vad.o.minSpeechMs + 120); r.chunks = t.chunks; r.ms = t.ms; } return; }
-      if (Ear.intent === 'barge' && turn) { barge(); recStart({ preMs: PRE + Ear.vad.o.playMinSpeechMs + 120, started: true, kind: 'utter', done: onUtterance }); return; }
+      if (Ear.intent === 'barge' && turn) { if (echoSuspect()) return; barge(); recStart({ preMs: PRE + Ear.vad.o.playMinSpeechMs + 120, started: true, kind: 'utter', done: onUtterance }); return; }
       if (Ear.intent === 'wake') recStart({ preMs: PRE + Ear.vad.o.minSpeechMs + 120, started: true, kind: 'wake', done: onWakeSeg });
       return;
     }
     if (!r || r.ptt) return;
     if (ev === 'end' || ev === 'maxlen') { if (r.started) recFinish(); return; }
     if (ev === 'discard') { if (r.kind === 'utter' && r.noSpeechAt < Infinity) r.started = false; else recCancel('discard'); }
+  }
+  // Gema: suara NeVa dari speaker bocor ke mikrofon (peredam gema browser tidak melihat suara sistem Windows), lalu terbaca sebagai
+  // ucapanmu dan memutus jawaban sesaat setelah mulai bicara. Sela yang terpicu <1,6 dtk sejak kalimat mulai dibacakan dianggap gema:
+  // jawaban tidak dipotong dan ambang sela dinaikkan. Menyela sungguhan tetap bisa (lebih keras / lewat headset / tombol).
+  function echoSuspect() {
+    if (E.state !== 'speak' || performance.now() - Ear.spkAt > 1600) return false;
+    Ear.eb = Math.min(4, Ear.eb * 1.6); metric('echo', (E.metrics.echo || 0) + 1);
+    if (!Ear.echoWarned) { Ear.echoWarned = true; o.onNote?.('Suara NeVa terdengar masuk ke mikrofon (gema), jadi tidak kupotong. Pakai headset bila ingin menyela.', true); }
+    return true;
   }
   function syncIntent() {
     let i = 'off';
@@ -264,7 +288,7 @@ export function createVoice(o) {
   async function submit(text) {
     setState('think'); o.onCaption?.(text, 'user');
     turn = newTurn(); syncIntent();
-    const images = o.mode() === 'live' ? [await o.frame?.()].filter(Boolean) : [];
+    const images = o.mode() === 'live' ? [await o.frame?.(text)].filter(Boolean) : [];   // Live: gambar hanya bila tampilan berubah atau diminta melihat
     const ok = await o.ask(text, { images, mode: o.mode() });
     if (!ok) { turn = null; setState('idle'); o.onNote?.('NeVa masih menjawab. Tunggu sebentar atau hentikan dulu.'); }
   }
@@ -303,6 +327,7 @@ export function createVoice(o) {
       while (t.q.length && t.my === token && !t.dead) {
         const s = t.q.shift(); t.q.slice(0, 2).forEach(warm);
         if (E.state !== 'speak') setState('speak');
+        Ear.spkAt = performance.now();
         o.onCaption?.(s, 'ai'); if (!t.tAud) { t.tAud = performance.now(); metric('first', t.tAud - t.t0); }
         await speakOne(s, () => t.my === token && !t.dead);
       }
