@@ -66,7 +66,7 @@ function askDelete() {
       h('div', { class: 'foot' },
         h('button', { class: 'btn', onclick: () => { res('batal'); m.close(); } }, 'Batal'),
         h('button', { class: 'btn danger', onclick: () => { res('hapus'); m.close(); } }, 'Hapus tanpa cadangan'),
-        h('button', { class: 'btn pri', onclick: () => { res('cadangan'); m.close(); } }, 'Cadangkan lalu hapus'))), { onClose: () => res('batal') });
+        h('button', { class: 'btn pri', onclick: () => { res('cadangan'); m.close(); } }, 'Cadangkan lalu hapus'))), { popup: true, onClose: () => res('batal') });
   });
 }
 

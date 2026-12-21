@@ -92,7 +92,9 @@ pub fn inspect_local(input: &str) -> Result<Value, String> {
         "path": first, "name": name, "quant": detect_quant(&fname), "size": size,
         "parts": parts.iter().map(|(f, sz)| json!({ "path": s(f), "size": sz })).collect::<Vec<_>>(),
         "complete": missing.is_empty(), "missing": missing, "partial": partial,
-        "mmprojCandidates": cands, "mmproj": cands.first().map(|c| c["path"].clone()).unwrap_or(Value::Null),
+        "mmprojCandidates": cands,
+        // Dipasang otomatis hanya bila namanya benar-benar cocok dengan modelnya; mmproj model lain di folder yang sama tetap jadi pilihan manual.
+        "mmproj": cands.first().filter(|c| c["score"].as_u64().unwrap_or(0) > 0).map(|c| c["path"].clone()).unwrap_or(Value::Null),
     }))
 }
 
@@ -224,6 +226,19 @@ mod mmproj_tests {
         // memilih mmproj sebagai model utama → pesan jelas, bukan lanjut diam-diam
         let e = inspect_local(&s(&d.join("mmproj-Inkling-2-Mini-F16.gguf"))).unwrap_err();
         assert!(e.contains("proyektor gambar"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn mmproj_model_lain_tidak_dipasang_otomatis() {
+        let d = std::env::temp_dir().join(format!("neva-mmproj-lain-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        fake_gguf(&d.join("deepseek-r1-7b-Q4_K_M.gguf"));
+        fake_gguf(&d.join("mmproj-Inkling-2-Mini-F16.gguf"));
+        let info = inspect_local(&s(&d.join("deepseek-r1-7b-Q4_K_M.gguf"))).unwrap();
+        assert_eq!(info["mmprojCandidates"].as_array().unwrap().len(), 1, "tetap tersedia untuk dipilih manual");
+        assert!(info["mmproj"].is_null(), "tidak cocok nama: jangan dipasang otomatis");
         let _ = fs::remove_dir_all(&d);
     }
 

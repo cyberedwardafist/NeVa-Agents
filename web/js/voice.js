@@ -3,7 +3,7 @@
 import { SentenceStream, Vad, SENS, encodeWav, wakeMatch } from './voice-core.js';
 
 const KEY = 'neva.voice.v1';
-export const DEF = { auto: true, bargeIn: true, wake: false, wakeGreeting: false, wakeWindow: 20, ptt: true, sens: 'normal', hangover: 900, maxUtter: 30,
+export const DEF = { auto: true, bargeIn: true, wake: false, wakeGreeting: false, wakeWindow: 20, ptt: true, sens: 'normal', hangover: 900, maxUtter: 30, preStt: true, fastEnd: true, segMs: 2000, liveSub: true,
   echo: true, noise: true, agc: true, chime: true, muted: false, micId: '', rate: 1, voiceName: '', debug: false };
 export function loadCfg() { try { return { ...DEF, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch { return { ...DEF }; } }
 export function saveCfg(c) { try { localStorage.setItem(KEY, JSON.stringify(c)); } catch {} }
@@ -68,18 +68,115 @@ export function createVoice(o) {
     while (Ear.ringMs > 1400 && Ear.ring.length > 1) { Ear.ringMs -= (Ear.ring[0].length / Ear.sr) * 1000; Ear.ring.shift(); }
     const r = Ear.rec; if (r) { r.chunks.push(c); r.ms += ms; r.dur += ms; if (E.level > (r.peak || 0)) r.peak = E.level; }
     onVad(Ear.vad.step(E.level, now, E.state === 'speak'));
+    preSegment(now);
     const q = Ear.rec;
     if (q && !q.started && !q.ptt && now > q.noSpeechAt) { // VAD tak memicu tapi ada suara jelas: serahkan ke Whisper (punya VAD sendiri)
       if (q.kind === 'utter' && q.ms > 1500 && (q.peak || 0) > Math.max(0.03, (Ear.vad.floor || 0) * 3)) recFinish(); else recCancel('nospeech');
     }
   }
   const tail = (chunks, ms) => { let acc = 0; const out = []; for (let i = chunks.length - 1; i >= 0 && acc < ms; i--) { out.unshift(chunks[i]); acc += (chunks[i].length / Ear.sr) * 1000; } return { chunks: out, ms: acc }; };
-  function recStart(p) { const t = tail(Ear.ring, p.preMs || 0); Ear.rec = { chunks: t.chunks, ms: t.ms, dur: 0, started: !!p.started, ptt: !!p.ptt, kind: p.kind, done: p.done, noSpeechAt: p.noSpeechMs ? performance.now() + p.noSpeechMs : Infinity }; }
+  function recStart(p) { const t = tail(Ear.ring, p.preMs || 0); Ear.rec = { chunks: t.chunks, ms: t.ms, dur: 0, started: !!p.started, ptt: !!p.ptt, kind: p.kind, done: p.done, noSpeechAt: p.noSpeechMs ? performance.now() + p.noSpeechMs : Infinity, cut: 0, cutVoice: 0, segs: null, chain: null, ovNext: false, pvAt: 0, pvN: 0, pvBusy: false, pvId: 0 }; }
+  // ---------- transkripsi bersambung ----------
+  // Selagi user masih bicara, ucapan dipotong dan tiap potongan langsung dikirim ke STT; saat ucapan selesai tinggal sisanya
+  // (sering kosong) yang perlu dikenali. Dua pemicu potong: (1) jeda napas ±0,4 dtk, (2) interval waktu tetap (segMs, bawaan 2 dtk)
+  // supaya bicara panjang tanpa jeda tetap berjalan paralel. Potongan waktu dipotong di frame paling sepi pada 800 ms terakhir
+  // agar jarang memenggal kata. Keputusan "selesai bicara" tetap dari diam (hangover), tidak terpengaruh potongan.
+  const SEG_PAUSE = 380, SEG_MIN = 1100, SEG_SEEK = 800, SEG_OVER = 350, STT_PAR = 2;
+  const endsSentence = (t) => /[.?!…]["')\]]*$/.test(t);
+  const frameMs = (c) => (c.length / Ear.sr) * 1000;
+  const frameRms = (c) => { let s = 0; for (let i = 0; i < c.length; i++) s += c[i] * c[i]; return Math.sqrt(s / (c.length || 1)); };
+  // Tumpang tindih: potongan sesudah potongan-waktu membawa SEG_OVER ms audio dari potongan sebelumnya, supaya kata yang terpenggal
+  // di batas utuh di salah satu sisi. Saat teks disusun, kata ganda di sambungan dibuang (pencocokan kata utuh atau awalan kata).
+  const wnorm = (w) => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const wsame = (a, b) => { a = wnorm(a); b = wnorm(b); if (!a || !b) return false; if (a === b) return true; const m = Math.min(a.length, b.length); return m >= 2 && (a.startsWith(b) || b.startsWith(a)); };
+  function mergeTexts(segs) {
+    let out = [];
+    for (const sg of segs) {
+      const w = (sg.text || '').split(/\s+/).filter(Boolean); if (!w.length) continue;
+      if (sg.ov && out.length) {
+        let k = Math.min(4, out.length, w.length);
+        for (; k > 0; k--) { let ok = true; for (let i = 0; i < k; i++) if (!wsame(out[out.length - k + i], w[i])) { ok = false; break; } if (ok) break; }
+        if (k > 0) out = out.slice(0, out.length - k);      // buang kata di ekor potongan lama yang diulang (dan mungkin terpenggal) di kepala yang baru
+      }
+      out = out.concat(w);
+    }
+    return out.join(' ').trim();
+  }
+  function overFrom(r) {                                         // indeks frame awal potongan berikutnya (termasuk tumpang tindih)
+    if (!r.ovNext) return r.cut || 0; let acc = 0, i = r.cut || 0;
+    while (i > 0 && acc < SEG_OVER) { i--; acc += frameMs(r.chunks[i]); } return i;
+  }
+  let sttBusy = 0; const sttWait = [];
+  const sttSlot = () => sttBusy < STT_PAR ? (sttBusy++, Promise.resolve()) : new Promise((res) => sttWait.push(res));
+  const sttFree = () => { const n = sttWait.shift(); if (n) n(); else sttBusy--; };
+  function livePreview(r, now) {                                // subtitle langsung: kenali sementara audio sejak potongan terakhir
+    const v = Ear.vad; if (cfg().liveSub === false || r.pvBusy || sttBusy > 0 || !v.speaking) return;
+    if (now - (r.pvAt || 0) < 500 || v.lastVoice <= (r.cutVoice || 0)) return;
+    const from = overFrom(r), n = r.chunks.length; let ms = 0; for (let i = r.cut || 0; i < n; i++) ms += frameMs(r.chunks[i]);
+    if (ms < 450 || n === r.pvN) return;                          // belum cukup audio baru / tak ada yang berubah
+    r.pvAt = now; r.pvN = n; r.pvBusy = true; const id = (r.pvId = (r.pvId || 0) + 1), ov = !!r.ovNext && from < (r.cut || 0);
+    const w = encodeWav(r.chunks.slice(from, n), Ear.sr, 16000);
+    stt(new Blob([w.buffer], { type: 'audio/wav' }), false).then((j) => {
+      if (Ear.rec !== r || E.state !== 'listen' || r.pvId !== id) return;
+      const all = mergeTexts([...(r.segs || []), { text: (j.text || '').trim(), ov }]); if (all) o.onCaption?.(all, 'user');
+    }, () => {}).then(() => { r.pvBusy = false; });
+  }
+  function queueSeg(r, blob, ov) {
+    const seg = { text: '', err: null, ov: !!ov }; (r.segs || (r.segs = [])).push(seg); r.pvId = (r.pvId || 0) + 1;   // pratinjau yang masih jalan jadi basi
+    // paralel: tiap potongan langsung berangkat (maks STT_PAR sekaligus); urutan teks dijaga lewat urutan r.segs
+    seg.p = sttSlot().then(() => stt(blob, false)).then((j) => { seg.text = (j.text || '').trim(); }, (e) => { seg.err = e; }).then(() => {
+      sttFree();
+      if (Ear.rec !== r || E.state !== 'listen' || seg.err) return;
+      const all = mergeTexts(r.segs);
+      if (all) o.onCaption?.(all, 'user');                      // teks muncul selagi masih bicara
+      if (cfg().fastEnd !== false && Ear.vad && Ear.vad.lastVoice === r.cutVoice && r.segs[r.segs.length - 1] === seg && endsSentence(seg.text)) Ear.vad.fast = true;
+    });
+  }
+  function preSegment(now) {
+    const r = Ear.rec, v = Ear.vad;
+    if (!r || !r.started || r.kind !== 'utter' || cfg().preStt === false || !v) return;
+    if (v.fast && v.lastVoice > (r.cutVoice || 0)) v.fast = false;   // bicara lagi: batalkan akhir cepat
+    if (v.lastVoice <= (r.cutVoice || 0)) return;                    // belum ada suara baru sejak potongan terakhir
+    livePreview(r, now);
+    const from = r.cut || 0; let ms = 0; for (let i = from; i < r.chunks.length; i++) ms += frameMs(r.chunks[i]);
+    if (ms < SEG_MIN) return;
+    if (v.speaking && now - v.lastVoice < SEG_PAUSE) {               // masih bicara terus: potong menurut waktu
+      const segMs = cfg().segMs ?? 2000;
+      if (!(segMs > 0) || ms < Math.max(segMs, SEG_MIN + SEG_SEEK)) return;
+      let best = -1, bl = Infinity, acc = 0;                         // frame paling sepi pada SEG_SEEK ms terakhir
+      for (let i = r.chunks.length - 1; i > from && acc < SEG_SEEK; i--) { acc += frameMs(r.chunks[i]); const l = frameRms(r.chunks[i]); if (l < bl) { bl = l; best = i; } }
+      if (best < 0) return;
+      let after = 0; for (let i = best + 1; i < r.chunks.length; i++) after += frameMs(r.chunks[i]);
+      const of = overFrom(r), hadOv = r.ovNext && of < from;
+      const w = encodeWav(r.chunks.slice(of, best + 1), Ear.sr, 16000);
+      r.cut = best + 1; r.ovNext = !(bl < v.threshold(false));   // celah nyata (frame di bawah ambang suara): tak ada kata terpenggal, tanpa tumpang tindih r.cutVoice = Math.min(v.lastVoice, now - after);  // suara setelah titik potong dihitung belum terkirim
+      queueSeg(r, new Blob([w.buffer], { type: 'audio/wav' }), hadOv);
+      return;
+    }
+    if (!v.speaking) return;
+    if (now - v.lastVoice < SEG_PAUSE) return;
+    const of = overFrom(r), hadOv = r.ovNext && of < from;
+    const w = encodeWav(r.chunks.slice(of), Ear.sr, 16000);
+    r.cut = r.chunks.length; r.cutVoice = v.lastVoice; r.ovNext = false;
+    queueSeg(r, new Blob([w.buffer], { type: 'audio/wav' }), hadOv);
+  }
   function recFinish() {
     const r = Ear.rec; Ear.rec = null; if (!r || !r.done) return;
     const w = encodeWav(r.chunks, Ear.sr, 16000);
     if (w.seconds < 0.25) { r.done(null, 'short'); return; }
-    r.done({ blob: new Blob([w.buffer], { type: 'audio/wav' }), seconds: w.seconds });
+    const res = { blob: new Blob([w.buffer], { type: 'audio/wav' }), seconds: w.seconds };
+    if (r.segs?.length) {                                      // sebagian besar ucapan sudah ditranskrip selagi user bicara
+      if (Ear.vad.lastVoice > r.cutVoice) {                    // masih ada ucapan setelah potongan terakhir: kirim sisanya saja
+        const of = overFrom(r), hadOv = r.ovNext && of < r.cut;
+        const t = encodeWav(r.chunks.slice(of), Ear.sr, 16000);
+        if (t.seconds >= 0.25) queueSeg(r, new Blob([t.buffer], { type: 'audio/wav' }), hadOv);
+      }
+      res.pre = Promise.all(r.segs.map((x) => x.p)).then(() => {
+        if (r.segs.some((x) => x.err)) throw new Error('segmen gagal');
+        return { text: mergeTexts(r.segs) };
+      });
+    }
+    r.done(res);
   }
   function recCancel(why) { const r = Ear.rec; Ear.rec = null; if (r?.done) r.done(null, why); }
   function onVad(ev) {
@@ -126,7 +223,11 @@ export function createVoice(o) {
       return;
     }
     setState('think'); o.onCaption?.('Mengenali suara…', 'sys'); transcribing = true; syncIntent();
-    let r = null, err = null; try { r = await stt(res.blob, false); } catch (e) { err = e; }
+    let r = null, err = null; const t0 = performance.now();
+    try {
+      if (res.pre) { try { r = await res.pre; } catch {} if (r) r.ms = Math.round(performance.now() - t0); if (!r?.text) r = null; }   // hasil bersambung; gagal/kosong: kenali ulang utuh
+      if (!r) r = await stt(res.blob, false);
+    } catch (e) { err = e; }
     transcribing = false;
     if (id !== listenId || E.state !== 'think') { syncIntent(); return; }
     const txt = (r?.text || '').trim();

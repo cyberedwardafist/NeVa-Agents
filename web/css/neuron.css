@@ -6,7 +6,7 @@
 .setup-card .variants{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px}
 .setup-card .variant{display:flex;gap:10px;align-items:center;border:1px solid var(--line2);background:var(--surface);border-radius:12px;padding:10px 12px;cursor:pointer}
 .setup-card .variant.sel{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
-.setup-card .foot{display:flex;justify-content:flex-end;margin-top:18px}
+.setup-card .foot{display:flex;gap:10px;justify-content:flex-end;margin-top:18px}
 
 
 /* ===== Halaman Pengetahuan (v28): peta pengetahuan kaca =====

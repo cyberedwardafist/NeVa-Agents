@@ -323,7 +323,10 @@ textarea.inp{font-family:var(--mono);font-size:13px;resize:vertical}
 .modal{background:var(--surface);border:1px solid var(--line);border-radius:18px;width:min(640px,100%);max-height:90vh;overflow:auto;box-shadow:var(--shadow);padding:22px 24px;animation:pop .18s ease}
 @keyframes pop{from{transform:translateY(8px) scale(.98);opacity:0}}
 .modal h2{font:500 24px var(--serif);margin:0 0 4px}.modal .lead{margin:0 0 16px;color:var(--muted)}
+/* baris tombol bawah form: dasar untuk semua tempat (modal, kartu, halaman); tombol tidak boleh menempel */
+.foot{display:flex;gap:10px;justify-content:flex-end;align-items:center;flex-wrap:wrap}
 .modal .foot{display:flex;gap:10px;justify-content:flex-end;margin-top:18px}
+.modal.pop{width:min(460px,100%);padding:20px 22px}.modal.pop h2{font-size:20px}.modal.pop .lead{margin-bottom:6px;line-height:1.5}
 .variant{display:flex;gap:12px;align-items:center;border:1px solid var(--line);border-radius:10px;padding:9px 12px;cursor:pointer;margin-bottom:6px}
 .variant:hover{border-color:var(--line2)}.variant.sel{border-color:var(--accent);background:var(--accent-soft)}
 .variant .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.variant b{font-variant-numeric:tabular-nums}

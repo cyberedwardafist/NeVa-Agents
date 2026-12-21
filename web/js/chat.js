@@ -53,9 +53,15 @@ export const stopAnswer = () => stop();
 export const currentChatId = () => V?.chat?.id || null;
 
 /** Kirim pesan dari mode suara. images: dataURL[]; mode: 'voice' | 'live' | 'standby'. */
+export async function voiceAttach(files) { if (!V) { toast('Buka sebuah chat dulu untuk melampirkan berkas', 'err'); return; } await attach(files); }
+/** Baris lampiran milik dock Voice/Live (ikut dilukis bersama baris lampiran komposer). null = lepas. */
+export function bindVoiceAttach(row, unbind) { if (!V) return; if (unbind) { if (V.voiceRow === row) V.voiceRow = null; return; } V.voiceRow = row; renderAttach(); }
+
 export async function ask(text, { images = [], mode = 'chat' } = {}) {
   if (!V || V.busy) return false;
+  let sent = null;
   try {
+    if (V.files.length) { sent = V.files; text += `\n\n${sent.map((f) => `[Lampiran: ${f.path}]`).join('\n')}`; V.files = []; renderAttach(); }   // berkas yang dilampirkan di dock ikut terkirim bersama ucapan
     if (!V.chat) {
       const c = await post('/api/chats', { modelId: V.modelId, cwd: V.pendingCwd });
       V.chat = c; V.id = c.id; renderTop(); emit('chats'); history.replaceState(null, '', `#/c/${c.id}`); S.route = { page: 'chat', id: c.id };
@@ -66,7 +72,7 @@ export async function ask(text, { images = [], mode = 'chat' } = {}) {
     try { await post(`/api/chats/${V.chat.id}/run`, { text, modelId: V.modelId, images, mode }); }
     catch (e) { if (e.code === 'NO_MODEL') { hideActivity(); openAddModel({ continuation: { chatId: V.chat.id, text } }); return true; } throw e; }
     subscribe(); emit('chats'); return true;
-  } catch (e) { hideActivity(); toast(e.message, 'err'); setBusy(false); return false; }
+  } catch (e) { hideActivity(); toast(e.message, 'err'); setBusy(false); if (sent) { V.files = sent; renderAttach(); } return false; }
 }
 const userBubble = (text, images = [], ts = Date.now(), mid = '', ver = null, skills = []) => {
   const pa = parseAttachments(text);
@@ -952,7 +958,11 @@ async function attach(files) {
   }
   renderAttach(); updateSend();
 }
-function renderAttach() { paintAttachRow(V.attachRow, V.files, updateSend, { onOpen: (f) => openFile(f) }); }
+function renderAttach() {
+  const o = { onOpen: (f) => openFile(f) }, again = () => { updateSend(); renderAttach(); };   // hapus di satu baris → baris lain ikut segar
+  paintAttachRow(V.attachRow, V.files, again, o);
+  if (V.voiceRow) paintAttachRow(V.voiceRow, V.files, again, o);
+}
 
 document.addEventListener('neva-send', (e) => { V.ta.value = e.detail; submit(); });
 

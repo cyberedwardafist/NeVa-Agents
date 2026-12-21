@@ -101,7 +101,7 @@ function addModelForm({ continuation = null, prefill = '', isModal = false, star
     try {
       info = await post('/api/models/inspect-local', { path: v }); name.value = info.suggestedName; filePath.value = info.path;
       mmManual = ''; const cands = info.mmprojCandidates || [];
-      mmChk = h('input', { type: 'checkbox', checked: cands.length > 0, onchange: () => draw(true) });
+      mmChk = h('input', { type: 'checkbox', checked: !!info.mmproj, onchange: () => draw(true) });
       mmSel = h('select', { class: 'inp' }, cands.map((c, i) => h('option', { value: c.path, selected: i === 0 }, `${c.name} · ${bytes(c.size)}`)));
       draw();
     }
@@ -503,7 +503,7 @@ function askSaveGguf(m) {
       h('div', { class: 'foot' },
         h('button', { class: 'btn', onclick: () => pick(null) }, 'Batal'),
         h('button', { class: 'btn danger', onclick: () => pick(false) }, icon('trash'), 'Hapus saja (hemat ruang)'),
-        h('button', { class: 'btn pri', onclick: () => pick(true) }, icon('download'), 'Simpan GGUF, lalu hapus'))), { onClose: () => res(null) });
+        h('button', { class: 'btn pri', onclick: () => pick(true) }, icon('download'), 'Simpan GGUF, lalu hapus'))), { popup: true, onClose: () => res(null) });
   });
 }
 

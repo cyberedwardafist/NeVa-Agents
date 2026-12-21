@@ -8,7 +8,7 @@ import { get, put } from './api.js';
 import { createVoice, loadCfg, saveCfg } from './voice.js';
 import { toggleSidebar } from './sidebar.js';
 import { approvalPanel } from './approval.js';
-import { chatBus, ask as chatAsk, isBusy, stopAnswer, hasChat, voiceHost, currentModel, switchModel } from './chat.js';
+import { chatBus, ask as chatAsk, isBusy, stopAnswer, hasChat, voiceHost, currentModel, switchModel, voiceAttach, bindVoiceAttach } from './chat.js';
 
 // Jembatan ke jendela desktop (wry): ada `window.ipc` hanya di jendela NeVa, tidak di peramban biasa.
 // Di jendela NeVa, Standby mengubah seluruh jendela jadi "pulau" (Dynamic Island): tanpa bingkai, tanpa tombol taskbar,
@@ -253,35 +253,58 @@ const modelItems = () => {
   const list = S.state?.models || [], act = currentModel()?.id;
   return list.length ? list.map((m) => ({ label: m.name, sel: m.id === act, run: () => setActiveModel(m) })) : [{ label: 'Belum ada model', sub: 'Tambahkan di halaman Model' }];
 };
-// Menu mode (plus daftar model hanya di layar sempit, saat tombol model disembunyikan).
+// Satu menu untuk mode dan model: mode di atas, daftar model di bawah (tampil ±6 baris, sisanya digulir).
 function modeMenu(anchor) {
   const modeItems = ['chat', 'voice', 'live', 'standby'].map((m) => ({ label: LABEL[m], sub: DESC[m], icon: ICON[m], sel: modes.current === m, run: () => (m === 'chat' ? leave() : enter(m)) }));
-  // Daftar model hanya ikut di menu ini bila tombol model terpisah disembunyikan (layar sempit); selain itu cukup satu tempat.
-  const mb = anchor.parentElement?.querySelector('.vc-model');
-  const modelGone = !mb || getComputedStyle(mb).display === 'none';
-  menu(anchor, modelGone ? [{ head: 'Mode' }, ...modeItems, '-', { head: 'Model' }, ...modelItems()] : [{ head: 'Mode' }, ...modeItems], { up: true, align: 'right' });
+  menu(anchor, [{ head: 'Mode' }, ...modeItems.map(({ sub, ...x }) => x), '-', { head: 'Model' }, { list: modelItems(), rows: 6 }], { up: true, align: 'right' });
 }
 
+// Tali suara: satu garis yang bergetar seperti senar; ujungnya terikat, amplitudo mengikuti keadaan (dengar/bicara/berpikir/diam).
 function dots(canvas, getState) {
-  const lv = []; let raf = 0, col = '#2E6B6A', colAt = 0; const t0 = performance.now();
+  const lv = []; let raf = 0, col = '#2E6B6A', ucol = '#D8D5CC', colAt = 0, sp = 0.3; const t0 = performance.now();
   const loop = (now) => {
     raf = requestAnimationFrame(loop);
     const W = canvas.clientWidth, H = canvas.clientHeight; if (!W) return;
     const dpr = Math.min(2, devicePixelRatio || 1); if (canvas.width !== Math.round(W * dpr)) { canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); }
     const c = canvas.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H);
-    if (now - colAt > 500) { col = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || col; colAt = now; }
-    const st = getState(), t = now - t0, lvl = eng?.level || 0, N = Math.max(8, Math.floor(W / 11)), step = W / N;
-    c.fillStyle = col;
-    for (let i = 0; i < N; i++) {
-      const env = Math.sin((i / (N - 1)) * Math.PI); let v;
-      if (st === 'listen') v = Math.min(1, (Math.min(1, lvl * 9) * (0.5 + 0.9 * Math.abs(Math.sin(t / 130 + i * 0.6)))) * (0.4 + 0.9 * env) + 0.04);
-      else if (st === 'speak') v = Math.min(1, (0.25 + 0.5 * Math.abs(Math.sin(t / 140 + i * 0.45)) * Math.abs(Math.sin(t / 410 + i * 0.2))) * (0.5 + 0.7 * env));
-      else if (st === 'think') { const x = ((t / 700) % 1.4) - 0.2; v = Math.max(0, 0.5 - Math.abs(i / N - x) * 3.2) * 0.8 + 0.03; }
-      else v = 0.05 + 0.025 * Math.sin(t / 900 + i * 0.3);
-      const prev = lv[i] || 0; lv[i] = prev + (v - prev) * (v > prev ? 0.45 : 0.15);
-      c.globalAlpha = st === 'idle' ? 0.5 : 0.55 + lv[i] * 0.45;
-      c.beginPath(); c.arc((i + 0.5) * step, H / 2, 1.5 + lv[i] * 3.4, 0, Math.PI * 2); c.fill();
+    if (now - colAt > 500) { const cs = getComputedStyle(document.documentElement); col = cs.getPropertyValue('--accent').trim() || col; ucol = cs.getPropertyValue('--text').trim() || ucol; colAt = now; }
+    const st = getState(), t = now - t0, lvl = eng?.level || 0, N = Math.max(24, Math.floor(W / 6)), mid = H / 2, amp = Math.max(2, mid - 3);
+    if (st === 'speak') {                                        // NeVa bicara: tiga gelombang mulus bersusun, berdenyut seperti suku kata, warna aksen
+      const env = 0.3 + 0.7 * Math.abs(Math.sin(t / 190) * Math.sin(t / 610 + 1.3)); sp += (env - sp) * 0.22;
+      c.lineCap = 'round'; c.lineJoin = 'round'; c.strokeStyle = col;
+      for (let j = 0; j < 3; j++) {
+        c.globalAlpha = [0.95, 0.5, 0.28][j]; c.lineWidth = [2.4, 1.5, 1][j]; c.beginPath();
+        for (let x = 0; x <= W; x += 3) {
+          const u = x / W, pin = Math.pow(Math.sin(u * Math.PI), 0.8);
+          const y = mid + Math.sin(u * Math.PI * (3.8 + j * 1.3) - t / (230 + j * 70) + j * 1.7) * amp * sp * pin * (1 - j * 0.25);
+          x ? c.lineTo(x, y) : c.moveTo(x, y);
+        }
+        c.stroke();
+      }
+      return;
     }
+    const scol = st === 'listen' ? ucol : col;                   // kamu bicara: tali bergetar nyata mengikuti mik, warna teks (beda dari NeVa)
+    const pts = []; let sum = 0;
+    for (let i = 0; i < N; i++) {
+      const u = i / (N - 1), pin = Math.pow(Math.sin(u * Math.PI), 0.85); let v;      // pin: ujung tali terikat
+      if (st === 'listen') v = Math.min(1, (Math.min(1, lvl * 9) * (0.55 + 0.7 * Math.abs(Math.sin(t / 210 + i * 0.35)))) + 0.05);
+      else if (st === 'speak') v = Math.min(1, 0.22 + 0.5 * Math.abs(Math.sin(t / 380 + i * 0.22)) * Math.abs(Math.sin(t / 900 + i * 0.1)));
+      else if (st === 'think') { const x = ((t / 800) % 1.5) - 0.25; v = Math.max(0, 0.55 - Math.abs(u - x) * 3.4) + 0.04; }
+      else v = 0.035 + 0.02 * Math.sin(t / 1100 + i * 0.12);
+      const prev = lv[i] || 0; lv[i] = prev + (v - prev) * (v > prev ? 0.4 : 0.14); sum += lv[i];
+      const fast = st === 'idle' ? 1400 : st === 'think' ? 260 : 120;
+      pts.push([u * W, mid + Math.sin(t / fast + i * 0.5) * lv[i] * amp * pin, Math.sin(t / (fast * 1.7) - i * 0.33) * lv[i] * amp * pin]);
+    }
+    const level = sum / N;
+    const draw = (k, w, a) => {
+      c.globalAlpha = a; c.strokeStyle = scol; c.lineWidth = w; c.lineCap = 'round'; c.lineJoin = 'round'; c.beginPath();
+      const Y = (p) => (k === 1 ? p[1] : mid + p[2] * 0.6);
+      c.moveTo(pts[0][0], Y(pts[0]));
+      for (let i = 1; i < N - 1; i++) { const mx = (pts[i][0] + pts[i + 1][0]) / 2, my = (Y(pts[i]) + Y(pts[i + 1])) / 2; c.quadraticCurveTo(pts[i][0], Y(pts[i]), mx, my); }
+      c.lineTo(pts[N - 1][0], Y(pts[N - 1])); c.stroke();
+    };
+    draw(2, 1.2, st === 'idle' ? 0.18 : 0.3 + level * 0.3);      // bayangan tali (getaran kedua, lebih tipis)
+    draw(1, 2, st === 'idle' ? 0.55 : 0.7 + Math.min(0.3, level * 0.6));
   };
   raf = requestAnimationFrame(loop);
   return () => cancelAnimationFrame(raf);
@@ -294,14 +317,15 @@ function buildDock(live) {
   const tagEl = h('span', { class: 'vo-tag', hidden: true }), metEl = h('span', { class: 'vo-met', hidden: true });
   const cv = h('canvas', { class: 'vc-wave', 'aria-hidden': 'true' });
   const btnMic = h('button', { class: 'vc-mic', type: 'button', title: 'Ketuk untuk bicara / berhenti (Spasi)', 'aria-label': 'Bicara atau berhenti', onclick: micAction }, icon('mic'));
-  const btnCfg = h('button', { class: 'vc-b vc-cfg', type: 'button', title: 'Pengaturan suara', 'aria-label': 'Pengaturan suara', onclick: () => { location.hash = '#/pengaturan/suara'; } }, icon('sliders'));
   const btnMute = h('button', { class: 'vc-b', type: 'button', title: 'Bisukan mikrofon', onclick: () => { cfg.muted = !cfg.muted; save(); eng.applyCfg(); if (cfg.muted && eng.state === 'listen') eng.cancel(); sync(); state(eng.state); } }, icon('micoff'));
   const btnAuto = h('button', { class: 'vc-b vc-auto', type: 'button', title: 'Percakapan terus: otomatis mendengar lagi setelah NeVa selesai bicara', onclick: () => { if (isLive()) liveAuto = !liveAuto; else { cfg.auto = !cfg.auto; save(); } eng.applyCfg(); sync(); } }, icon('retry'));
   const btnMode = h('button', { class: 'vc-sel', type: 'button', 'aria-haspopup': 'menu', onclick: (e) => modeMenu(e.currentTarget) });
-  const modelName = h('span', {});
-  const btnModel = h('button', { class: 'vc-model', type: 'button', title: 'Ganti model', 'aria-haspopup': 'menu', onclick: (e) => menu(e.currentTarget, modelItems(), { up: true, align: 'right' }) }, modelName, icon('chevd'));
-  const row = h('div', { class: 'vc-row' }, btnCfg, cv, btnMic, btnMute, btnAuto, btnMode, btnModel);
-  root.append(h('div', { class: 'vc-top' }, st, tagEl, metEl), row);
+  const attRow = h('div', { class: 'attach-row ac vc-att', hidden: true });
+  const fileIn = h('input', { type: 'file', multiple: true, hidden: true, onchange: async (e) => { const f = [...e.target.files]; e.target.value = ''; if (f.length) await voiceAttach(f); } });
+  const btnAttach = h('button', { class: 'vc-b', type: 'button', title: 'Lampirkan berkas', 'aria-label': 'Lampirkan berkas', onclick: () => fileIn.click() }, icon('clip'));
+  bindVoiceAttach(attRow);
+  const row = h('div', { class: 'vc-row' }, cv, btnMic, btnAttach, fileIn, btnMute, btnAuto, btnMode);
+  root.append(attRow, h('div', { class: 'vc-top' }, st, tagEl, metEl), row);
   const stopWave = dots(cv, () => (live && livePaused ? 'idle' : eng?.state || 'idle'));
   let noteT = 0, curState = 'idle', waitingOk = false;
   const base = () => (waitingOk ? 'Butuh izin: ucapkan “izinkan” atau “tolak”' : livePaused ? 'Dijeda. Ketuk mikrofon untuk lanjut' : cfg.muted ? 'Mikrofon dibisukan' : STATE_TXT[curState]);
@@ -310,8 +334,8 @@ function buildDock(live) {
     btnMute.classList.toggle('on', !!cfg.muted); btnMute.setAttribute('aria-pressed', !!cfg.muted); btnMute.replaceChildren(icon(cfg.muted ? 'micoff' : 'mic')); btnMute.title = cfg.muted ? 'Bunyikan mikrofon' : 'Bisukan mikrofon';
     btnAuto.classList.toggle('on', auto); btnAuto.setAttribute('aria-pressed', auto);
     btnMute.disabled = off; btnAuto.disabled = off;
-    btnMode.title = `Mode: ${LABEL[modes.current]} · ganti mode atau model`; btnMode.replaceChildren(icon(ICON[modes.current]), h('span', {}, LABEL[modes.current]), icon('chevd'));
-    modelName.textContent = currentModel()?.name || 'Belum ada model'; btnModel.title = `Model: ${modelName.textContent}`;
+    const mdl = currentModel()?.name || 'Belum ada model';
+    btnMode.title = `Mode: ${LABEL[modes.current]} · Model: ${mdl} (ganti mode atau model)`; btnMode.replaceChildren(icon(ICON[modes.current]), h('span', { class: 'vc-mn' }, LABEL[modes.current]), h('span', { class: 'vc-md' }, mdl), icon('chevd'));
     root.classList.toggle('paused', off);
     if (Date.now() > noteT) st.textContent = base();
     tag();
@@ -322,12 +346,12 @@ function buildDock(live) {
     if (Date.now() > noteT) { st.classList.remove('err', 'user'); st.textContent = base(); }
     tag();
   }
-  function userText(t) { if (!t) return; st.classList.remove('err'); st.classList.add('user'); st.textContent = t; }
+  function userText(t) { if (!t) return; st.classList.remove('err'); st.classList.add('user'); st.textContent = t; st.scrollTop = st.scrollHeight; }
   function note(m, err) { noteT = Date.now() + 5000; st.classList.remove('user'); st.textContent = m; st.classList.toggle('err', !!err); setTimeout(() => { if (Date.now() >= noteT) { st.classList.remove('err'); st.textContent = base(); } }, 5100); }
   function tag() { const g = tagText(); tagEl.hidden = !g.t; tagEl.textContent = g.t; tagEl.className = `vo-tag ${g.c}`; const m = metricText(); metEl.hidden = !m; metEl.textContent = m; }
   function approval(ev) { waitingOk = !!ev; if (Date.now() > noteT) { st.classList.remove('err', 'user'); st.textContent = base(); } }
   sync();
-  return { el: root, row, api: { sync, state, userText, note, tag, approval }, destroy: stopWave };
+  return { el: root, row, api: { sync, state, userText, note, tag, approval }, destroy() { stopWave(); bindVoiceAttach(attRow, true); } };
 }
 
 // Pintasan papan ketik + jeda otomatis saat jendela disembunyikan.
@@ -348,8 +372,6 @@ function bindKeys(onHidden) {
 function buildVoiceBar() {
   const host = voiceHost(); if (!host) return null;
   const d = buildDock(false);
-  const btnEnd = h('button', { class: 'vc-b', type: 'button', title: 'Selesai, kembali ke ketik (Esc)', 'aria-label': 'Keluar dari mode Voice', onclick: () => leave() }, icon('x'));
-  d.row.prepend(btnEnd);
   host.classList.add('voicing'); host.append(d.el);
   const unbind = bindKeys();
   return { ...d.api, caption: (t, k) => { if (k !== 'ai') d.api.userText(t); }, metrics: d.api.tag, destroy() { d.destroy(); unbind(); host.classList.remove('voicing'); d.el.remove(); } };
@@ -479,7 +501,7 @@ function buildIsland() {
   document.addEventListener('keydown', key);
   let noteT = 0;
   function state(s) { curState = s; draw(); if (s === 'listen' && !open && !tucked) { open = true; autoOpened = true; place(); } clearTimeout(closeT); if (NATIVE && s === 'idle' && autoOpened && open) closeT = setTimeout(() => { if (curState === 'idle' && autoOpened && !apBox.children.length) { open = false; autoOpened = false; place(); } }, 6000); if (Date.now() > noteT) capEl.textContent = s === 'idle' ? (sharing ? 'Layar dibagikan · bicara saja' : 'Standby') : s === 'listen' ? 'Mendengarkan…' : s === 'think' ? 'Berpikir…' : 'Berbicara…'; }
-  function caption(t, kind) { if (!t) return; if (kind === 'user') capEl.textContent = t; else if (kind === 'ai') capEl.textContent = t; else capEl.textContent = t; }
+  function caption(t, kind) { if (!t) return; if (kind === 'user') { capEl.textContent = t; capEl.scrollTop = capEl.scrollHeight; } else if (kind === 'ai') capEl.textContent = t; else capEl.textContent = t; }
   function note(m, err) { noteT = Date.now() + 5000; capEl.textContent = m; capEl.classList.toggle('err', !!err); setTimeout(() => capEl.classList.remove('err'), 5100); }
   function approval(ev) { apBox.replaceChildren(...(ev ? [approvalCard(ev)] : [])); if (ev && !open) { open = true; autoOpened = true; place(); } }
   place(); draw();

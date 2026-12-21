@@ -94,13 +94,14 @@ html.sb-collapsed .vo-top .vo-side{display:inline-flex}
 .vc{container-type:inline-size;display:flex;flex-direction:column;gap:6px;padding:10px 14px 10px;animation:vofade .2s ease}
 .vc-top{display:flex;align-items:center;gap:10px;min-height:22px;padding:0 4px}
 .vc-st{flex:1;min-width:0;font-size:13.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.vc-st.user{color:var(--text)}.vc-st.err{color:var(--danger)}
+.vc-st.user{color:var(--text);white-space:normal;text-overflow:clip;overflow-y:auto;max-height:4.2em;line-height:1.4;scrollbar-width:none}.vc-st.user::-webkit-scrollbar{display:none}.vc-st.err{color:var(--danger)}
 .vc-row{display:flex;align-items:center;gap:6px;min-width:0}
 .vc-wave{flex:1;min-width:24px;height:44px;margin:0 8px}
 .vc-b,.vc-sel,.vc-model{flex:none;height:34px;border:0;border-radius:10px;background:none;color:var(--muted);display:inline-flex;align-items:center;justify-content:center}
 .vc-b{width:34px}
 .vc-sel,.vc-model{gap:6px;padding:0 8px;font:500 13.5px var(--sans);white-space:nowrap}
-.vc-model span{max-width:170px;overflow:hidden;text-overflow:ellipsis}
+.vc-sel .vc-md{max-width:190px;overflow:hidden;text-overflow:ellipsis;padding-left:8px;border-left:1px solid color-mix(in srgb,var(--text) 16%,transparent);font-weight:400}
+.vc-att.attach-row{padding:2px 4px 8px}
 .vc-b:hover,.vc-sel:hover,.vc-model:hover{background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--text)}
 .vc-b.on{color:var(--accent);background:var(--accent-soft)}
 .vc-b:disabled{opacity:.45;cursor:default}
@@ -113,7 +114,7 @@ html.sb-collapsed .vo-top .vo-side{display:inline-flex}
 .vc[data-s=speak] .vc-mic{background:var(--warn)}
 .vc button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 /* dock sempit: tombol model disembunyikan dulu (model tetap bisa diganti lewat menu mode), lalu nama mode */
-@container (max-width:620px){.vc-model{display:none}}
+@container (max-width:620px){.vc-sel .vc-md{display:none}}
 @container (max-width:470px){.vc-sel span{display:none}.vc-wave{margin:0 2px}}
 /* dock sangat sempit: sembunyikan tombol sekunder bertahap supaya tidak meluap atau menumpuk (tombol utama mik, bisu, mode tetap) */
 @container (max-width:300px){.vc-cfg{display:none}}
@@ -129,6 +130,7 @@ html.sb-collapsed .vo-top .vo-side{display:inline-flex}
 .vo.live.has-video .vc-b:hover,.vo.live.has-video .vc-sel:hover,.vo.live.has-video .vc-model:hover{background:rgba(255,255,255,.14);color:#fff}
 .vo.paused .vc-wave{opacity:.35}
 @media (prefers-reduced-motion:reduce){.vc,.vc-mic.live{animation:none}}
+.menu .mscroll{position:relative;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;margin:0 -2px;padding:0 2px}
 .menu .mh{padding:8px 12px 4px;font:600 11.5px var(--sans);letter-spacing:.05em;text-transform:uppercase;color:var(--faint)}
 
 /* tombol dikte: menyala saat mendengarkan */

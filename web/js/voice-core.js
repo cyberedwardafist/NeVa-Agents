@@ -156,8 +156,8 @@ const SENS = {                                         // sensitivitas mikrofon
 };
 class Vad {
   constructor(o) { this.o = Object.assign({ absMin: .015, ratio: 2.8, playBoost: 2.2, playAbsMin: .04, minSpeechMs: 160, playMinSpeechMs: 320, hangoverMs: 900,
-    minUtterMs: 280, maxUtterMs: 30000, calibMs: 500, floorMax: .02, hysteresis: .7 }, o); this.reset(); }
-  reset() { this.floor = null; this.calT = 0; this.cal = []; this.calRun = 0; this.last = null; this.speaking = false; this.run = 0; this.start = 0; this.lastVoice = 0; }
+    minUtterMs: 280, maxUtterMs: 30000, calibMs: 500, floorMax: .02, hysteresis: .7, fastHangMs: 650 }, o); this.reset(); }
+  reset() { this.floor = null; this.calT = 0; this.cal = []; this.calRun = 0; this.last = null; this.speaking = false; this.run = 0; this.start = 0; this.lastVoice = 0; this.fast = false; }
   threshold(playing) { const f = this.floor == null ? this.o.absMin : this.floor; const base = Math.max(this.o.absMin, f * this.o.ratio); return playing ? Math.max(base * this.o.playBoost, this.o.playAbsMin) : base; }
   /* level = RMS 0..1, now = ms. Mengembalikan 'start' | 'end' | 'discard' | 'maxlen' | null */
   step(level, now, playing) {
@@ -184,7 +184,9 @@ class Vad {
       return null;
     }
     if (loud) this.lastVoice = now;
-    const dur = now - this.start, hang = o.hangoverMs + Math.min(500, dur * .15);   // ucapan panjang boleh jeda (napas) lebih lama
+    let hang = o.hangoverMs + Math.min(500, (now - this.start) * .15);   // ucapan panjang boleh jeda (napas) lebih lama
+    const dur = now - this.start;
+    if (this.fast) hang = Math.min(hang, o.fastHangMs);                // kalimat terakhir sudah selesai (tanda baca akhir dari STT): tak perlu menunggu penuh
     if (dur >= o.maxUtterMs) { this.speaking = false; this.run = 0; return 'maxlen'; }
     if (now - this.lastVoice >= hang) { this.speaking = false; this.run = 0; return (this.lastVoice - this.start) >= o.minUtterMs ? 'end' : 'discard'; }
     return null;

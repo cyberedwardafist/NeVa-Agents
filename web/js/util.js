@@ -122,14 +122,25 @@ export function toast(msg, kind = '') {
 
 export function menu(anchor, items, { align = 'left', up = false } = {}) {
   document.querySelectorAll('.menu').forEach((m) => m.remove());
-  const m = h('div', { class: 'menu' });
+  const m = h('div', { class: 'menu' }), scrolls = [];
+  const btn = (it) => h('button', { class: `it ${it.sel ? 'sel' : ''}`, onclick: () => { m.remove(); it.run?.(); } },
+    it.icon ? icon(it.icon) : null, h('div', { style: { flex: 1, minWidth: 0 } }, h('div', {}, it.label), it.sub ? h('div', { class: 'sub' }, it.sub) : null), it.sel ? icon('check') : null);
   for (const it of items) {
     if (it === '-') { m.append(h('hr')); continue; }
     if (it.head) { m.append(h('div', { class: 'mh' }, it.head)); continue; }
-    m.append(h('button', { class: `it ${it.sel ? 'sel' : ''}`, onclick: () => { m.remove(); it.run?.(); } },
-      it.icon ? icon(it.icon) : null, h('div', { style: { flex: 1, minWidth: 0 } }, h('div', {}, it.label), it.sub ? h('div', { class: 'sub' }, it.sub) : null), it.sel ? icon('check') : null));
+    if (it.list) { const box = h('div', { class: 'mscroll' }, it.list.map(btn)); box._rows = it.rows || 6; scrolls.push(box); m.append(box); continue; }   // { list, rows }: daftar panjang, tampil `rows` baris lalu bisa digulir
+    m.append(btn(it));
   }
   document.body.append(m);
+  if (scrolls.length) {                                          // menu dengan daftar panjang: menu luar tidak ikut menggulir, hanya daftarnya
+    m.style.maxHeight = `${window.innerHeight - 16}px`; m.style.overflow = 'visible';
+    for (const box of scrolls) {
+      const first = box.querySelector('.it'); if (!first || box.children.length <= box._rows) continue;
+      let rows = box._rows; const fit = () => { box.style.maxHeight = `${Math.round(first.offsetHeight * (rows + 0.4))}px`; };   // +0,4 baris: tanda masih ada yang di bawah
+      fit(); while (rows > 3 && m.offsetHeight > window.innerHeight - 16) { rows--; fit(); }          // layar pendek: kurangi baris tampil
+      const sel = box.querySelector('.sel'); if (sel) box.scrollTop = Math.max(0, sel.offsetTop - box.clientHeight / 2 + sel.offsetHeight / 2);   // model aktif terlihat
+    }
+  }
   const r = anchor.getBoundingClientRect();
   const w = Math.min(340, window.innerWidth - 20);
   m.style.minWidth = `${Math.max(240, Math.min(w, r.width))}px`;
@@ -145,10 +156,36 @@ export function menu(anchor, items, { align = 'left', up = false } = {}) {
   return m;
 }
 
-// Tidak ada pop-up: modal() membuka layar yang menggantikan isi halaman (#main), dengan panah kembali di kiri atas.
+// modal() membuka layar yang menggantikan isi halaman (#main) untuk alur/form; pertanyaan singkat memakai { popup: true }, dengan panah kembali di kiri atas.
 // Judul (h2) dan teks pengantar diangkat ke atas, tombol di .foot menjadi bilah tindakan di bawah. Esc / panah = tutup.
 const modalStack = [];
-export function modal(content, { onClose } = {}) {
+// Pertanyaan singkat (konfirmasi, pilih tindakan) = pop-up kecil di tengah, TANPA pindah layar.
+// Layar penuh hanya untuk alur panjang (pemasangan, form). Dipakai lewat modal(content, { popup: true }).
+function popupModal(content, onClose) {
+  const box = h('div', { class: 'modal pop', role: 'dialog', 'aria-modal': 'true' }, content);
+  const scrim = h('div', { class: 'scrim', onmousedown: (e) => { if (e.target === scrim) close(); } }, box);
+  let closed = false;
+  const api = {};
+  const close = () => {
+    if (closed) return; closed = true;
+    document.removeEventListener('keydown', key, true);
+    const i = modalStack.indexOf(api); if (i >= 0) modalStack.splice(i, 1);
+    scrim.remove();
+    onClose?.();
+  };
+  const key = (e) => {
+    if (e.key === 'Escape' && modalStack[modalStack.length - 1] === api) { e.preventDefault(); e.stopPropagation(); close(); }
+  };
+  document.addEventListener('keydown', key, true);
+  Object.assign(api, { close, el: scrim });
+  modalStack.push(api);
+  document.body.append(scrim);
+  box.querySelector('.foot .btn')?.focus(); // fokus awal di tombol paling aman (Batal)
+  return api;
+}
+
+export function modal(content, { onClose, popup } = {}) {
+  if (popup) return popupModal(content, onClose);
   const main = document.getElementById('main') || document.body;
   const hidden = [...main.children].map((c) => [c, c.style.display]); hidden.forEach(([c]) => { c.style.display = 'none'; });
   const back = h('button', { class: 'flow-back', type: 'button', title: 'Kembali', 'aria-label': 'Kembali', onclick: () => close() }, icon('back'));
@@ -187,6 +224,6 @@ export function modal(content, { onClose } = {}) {
 export function confirmBox(title, text, okLabel = 'Hapus', danger = true) {
   return new Promise((res) => {
     const m = modal(h('div', {}, h('h2', {}, title), h('p', { class: 'lead' }, text),
-      h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: () => { res(false); m.close(); } }, 'Batal'), h('button', { class: `btn ${danger ? 'danger' : 'pri'}`, onclick: () => { res(true); m.close(); } }, okLabel))), { onClose: () => res(false) });
+      h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: () => { res(false); m.close(); } }, 'Batal'), h('button', { class: `btn ${danger ? 'danger' : 'pri'}`, onclick: () => { res(true); m.close(); } }, okLabel))), { popup: true, onClose: () => res(false) });
   });
 }
