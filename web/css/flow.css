@@ -63,3 +63,9 @@
 .flow-takeover>.flow-bar .btn{min-width:0}
 .flow-takeover .ap-head{padding-top:0}
 @media (max-width:700px){.flow-takeover .flow-lead{margin-left:0}}
+
+/* ringkasan rencana pemasangan model gambar/video */
+.mf-plan{margin:6px 0 4px;padding-left:18px;font-size:13px;color:var(--muted)}
+.mf-plan li{margin:2px 0}
+.mf-plan b{color:var(--text);font-weight:600}
+.mf-auto .callout{margin:8px 0 0}

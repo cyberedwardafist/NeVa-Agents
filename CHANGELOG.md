@@ -1,14 +1,22 @@
 # Changelog
 
+## 2.6.4
+
+- Rilis ini menggabungkan 2.6.3.1 dan 2.6.4 lama (keduanya berangkat dari 2.6.3; tidak ada fitur yang hilang).
+- Dari 2.6.3.1: Pengaturan → Sumber daya berlaku untuk semua sistem, bukan hanya llama.cpp: Ollama (GPU, `OLLAMA_GPU_OVERHEAD`, satu model sekaligus), gambar & foto dan video & animasi (stable-diffusion.cpp, mode sendiri-sendiri; video lebih ketat), ComfyUI (mode VRAM, `--reserve-vram`, pilihan GPU), dan Suara (F5-TTS, Whisper, whisper.cpp: pilihan GPU, batas VRAM lewat `NEVA_VRAM_FRACTION`, atau paksa CPU). Tiap mesin punya sakelar "Ikuti batas"; fitur mati = perilaku lama. LM Studio menampilkan angka VRAM/RAM yang disarankan; model API ditandai tidak memakai sumber daya lokal.
+- Dari 2.6.3.1: kartu baru "Lokasi model": NeVa mengenali model di SSD internal, HDD, hard disk eksternal (USB) dan drive jaringan. Model di disk eksternal dibaca penuh ke RAM/VRAM saat dimuat (`--no-mmap`, disk boleh dicabut) dan tidak dialirkan dari disk lambat kecuali diizinkan; perkiraan waktu muat ditampilkan. Model gambar/video ikut dihitung.
+- Dari 2.6.3.1: disk eksternal yang belum dicolok dijelaskan ("Disk E:\\ tidak terhubung") untuk model chat maupun gambar/video, dan modelnya tampil nonaktif di pratinjau rencana.
+- Dari 2.6.4: berkas pendamping gambar/video dicari otomatis lewat header berkas + API Hugging Face (menggantikan daftar tautan tetap di 2.6.3.1), cek ruang disk sebelum mengunduh, dan model chat lokal dilepas dari memori saat gambar/video dibuat (rincian di 2.6.3 di bawah).
+- Titik temu kedua sisi: batas VRAM dari Sumber daya (`sd_tune`) dan pelepasan model chat (`release_chat_for_media`) sama-sama berlaku saat `sdcpp_generate`; pelepasan dulu, lalu sd-cli dijalankan dengan batas dari Sumber daya.
+
 ## 2.6.3
 
 - Tambah model: pilihan "Jenis model" (Chat/Gambar/Video) dihapus. Tab Tambah & unduhan khusus model chat; model gambar/video ditambahkan dari tombol di kolom Gambar & video, dan jenisnya mengikuti tombol itu.
 - Model gambar/video: satu kolom per berkas (tautan atau lokasi di komputer, dikenali otomatis), tanpa tombol Unduh terpisah. Tombol Tambah mengunduh semua tautan lalu mendaftarkan model dalam satu langkah, dengan progres dan tombol Batalkan.
-- Saklar "Unduh berkas pendamping otomatis" (nyala bawaan) untuk Wan 2.1/2.2 dan Flux: NeVa mengunduh VAE dan encoder teks sendiri, jadi cukup isi berkas utama. Jenis lain (Qwen-Image, Z-Image) masih diisi manual.
+- Berkas pendamping dicari otomatis tanpa AI (saklar "Cari & unduh berkas pendamping otomatis", nyala bawaan): NeVa membaca header berkas (GGUF/safetensors, lokal atau lewat Range dari tautan) untuk mengenali jenis modelnya (Flux, Wan 2.1/2.2, Qwen-Image, Z-Image, SDXL, SD 1.5), mencari VAE/encoder di repo Hugging Face yang sama, lalu ke daftar calon NeVa; setiap tautan DICEK ada dan ukurannya dibaca sebelum dipakai. Endpoint baru `POST /api/media/plan` (modul `mediaplan.rs`). Yang tidak ketemu tetap diisi manual.
+- Ruang disk diperiksa sebelum mengunduh: di rencana (total unduhan + sisa aman 1 GB) dan lagi di setiap unduhan sebelum byte pertama ditulis, sehingga gagal di awal, bukan di tengah.
+- Model chat lokal (llama-server) dilepas dari memori saat gambar/video dibuat lewat sd-cli lokal, lalu dimuat ulang otomatis di putaran agen berikutnya (alamat barunya dipakai). Matikan dengan `settings.media.releaseChat = false`.
 - Form model gambar/video disederhanakan: cukup satu berkas utama. Berkas pendamping hanya muncul bila model yang terdeteksi mewajibkannya; yang opsional dan pilihan resep model ada di Pengaturan lanjutan.
-- Pengaturan → Sumber daya kini berlaku untuk semua sistem, bukan hanya llama.cpp: Ollama (GPU, `OLLAMA_GPU_OVERHEAD`, satu model sekaligus), gambar & foto dan video & animasi (stable-diffusion.cpp, mode sendiri-sendiri; video lebih ketat), ComfyUI (mode VRAM, `--reserve-vram`, pilihan GPU), dan Suara (F5-TTS, Whisper, whisper.cpp: pilihan GPU, batas VRAM lewat `NEVA_VRAM_FRACTION`, atau paksa CPU). Tiap mesin punya sakelar "Ikuti batas"; fitur mati = perilaku lama. LM Studio menampilkan angka VRAM/RAM yang disarankan; model API ditandai tidak memakai sumber daya lokal.
-- Kartu baru "Lokasi model": NeVa mengenali model di SSD internal, HDD, hard disk eksternal (USB) dan drive jaringan. Model di disk eksternal dibaca penuh ke RAM/VRAM saat dimuat (`--no-mmap`, disk boleh dicabut) dan tidak dialirkan dari disk lambat kecuali diizinkan; perkiraan waktu muat ditampilkan. Model gambar/video ikut dihitung.
-- Disk eksternal yang belum dicolok dijelaskan ("Disk E:\\ tidak terhubung") untuk model chat maupun gambar/video, dan modelnya tampil nonaktif di pratinjau rencana.
 
 ## 2.6.2
 

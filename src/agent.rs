@@ -401,6 +401,37 @@ fn media_kind(model: &Value) -> Option<&'static str> {
     }
 }
 
+fn is_local_llama(model: &Value, settings: &Value) -> bool {
+    !matches!(model["source"].as_str(), Some("openai" | "media")) && crate::models::via_of(model, settings) == "llama.cpp"
+}
+
+/// Lepas model chat lokal (llama-server) dari memori sebelum sd-cli jalan. Mati lewat settings.media.releaseChat = false.
+async fn release_chat_for_media(cx: &AgentCtx<'_>, args: &Value) -> bool {
+    let settings = cx.app.store.load_settings();
+    let id = cx.model["id"].as_str().unwrap_or("");
+    if settings["media"]["releaseChat"].as_bool() == Some(false) || id.is_empty() || !is_local_llama(cx.model, &settings) || !cx.app.llama.is_ready(id) || !crate::sdcpp::uses_local_engine(&settings, args) {
+        return false;
+    }
+    cx.run.push(json!({ "type": "status", "text": "Melepas model chat dari memori agar gambar/video punya ruang…" }));
+    cx.app.llama.stop().await;
+    cx.run.push(json!({ "type": "status", "text": Value::Null }));
+    true
+}
+
+/// Bila model chat lokal sedang tidak termuat (dilepas untuk gambar/video), muat lagi dan kembalikan alamat barunya.
+async fn reload_chat_if_released(cx: &AgentCtx<'_>) -> Result<Option<Target>, String> {
+    let settings = cx.app.store.load_settings();
+    let id = cx.model["id"].as_str().unwrap_or("");
+    if id.is_empty() || !is_local_llama(cx.model, &settings) || cx.app.llama.is_ready(id) {
+        return Ok(None);
+    }
+    let stage = |t: &str| cx.run.push(json!({ "type": "status", "text": t }));
+    stage("Memuat model chat kembali…");
+    let r = crate::runs::prepare_model(cx.app, cx.model, &stage).await;
+    cx.run.push(json!({ "type": "status", "text": Value::Null }));
+    r.map(Some)
+}
+
 pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'static str, String> {
     let cwd = match &cx.sandbox {
         Some(sb) => s(&sb.staging),
@@ -527,6 +558,10 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
         all.extend(history);
         let messages = fit_context(all, budget);
 
+        // Model chat lokal yang tadi dilepas (supaya gambar/video punya VRAM) dimuat ulang di sini; port-nya bisa berubah.
+        let reloaded: Option<Target> = reload_chat_if_released(&cx).await?;
+        let target: &Target = reloaded.as_ref().unwrap_or(cx.target);
+
         let msg_id = uid("m_");
         let t0 = now_ms();
         let mi = chat["messages"].as_array().map(|a| a.len()).unwrap_or(0);
@@ -572,7 +607,7 @@ pub async fn run_agent(mut cx: AgentCtx<'_>, chat: &mut Value) -> Result<&'stati
                     usage = u;
                 }
             };
-            chatstream::chat_stream(cx.target, &messages, specs_now, 0.6, &mut cx.abort, &mut on).await
+            chatstream::chat_stream(target, &messages, specs_now, 0.6, &mut cx.abort, &mut on).await
         };
         for (think, t) in split.flush() {
             if think {
@@ -999,6 +1034,8 @@ async fn exec_call(cx: &mut AgentCtx<'_>, env: &Env, chat: &mut Value, mi: usize
     } else if crate::wslbox::is_tool(&name) {
         crate::wslbox::run(loc.root.as_deref(), env.workspace_dir.as_deref(), &name, &args_obj, &mut tctx).await
     } else if name == "sdcpp_generate" {
+        // Bebaskan VRAM dari model chat selama sd-cli bekerja; model chat dimuat ulang otomatis pada putaran agen berikutnya.
+        release_chat_for_media(cx, &args_obj).await;
         crate::sdcpp::generate(&cx.app.store, env.workspace_dir.as_deref(), &args_obj, &mut tctx.abort.clone(), &mut tctx.images).await
     } else if crate::connectors::is_connector(&name) {
         // ComfyUI pasangan NeVa dinyalakan sendiri saat dibutuhkan.

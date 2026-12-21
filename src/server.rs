@@ -468,6 +468,16 @@ async fn media_fetch(State(st): State<AppState>, body: Bytes) -> Res {
     Ok(Json(e))
 }
 
+/// Rencana pemasangan: jenis model dikenali dari isi berkasnya, berkas pendamping dicari lewat API Hugging Face,
+/// dan ruang disk diperiksa. Tanpa AI; tidak mengunduh apa pun.
+async fn media_plan(State(st): State<AppState>, body: Bytes) -> Res {
+    let b = parse(&body);
+    let dir = models_dir(&st)?.join("media");
+    let token = st.store.load_settings()["hfToken"].as_str().unwrap_or("").to_string();
+    let v = crate::mediaplan::plan(b["source"].as_str().unwrap_or(""), &dir, &token).await.map_err(ApiError::bad)?;
+    Ok(Json(v))
+}
+
 async fn media_downloads() -> Response {
     Json(json!({ "downloads": crate::sdcpp::downloads() })).into_response()
 }
@@ -2059,6 +2069,7 @@ pub async fn start() -> io::Result<Running> {
         .route("/api/media/models", get(media_list).post(media_add))
         .route("/api/media/models/:id", delete(media_del))
         .route("/api/media/engine", post(media_engine_install))
+        .route("/api/media/plan", post(media_plan))
         .route("/api/media/active", put(media_active))
         .route("/api/media/config", put(media_config))
         .route("/api/media/presets", get(media_presets))

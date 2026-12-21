@@ -67,6 +67,16 @@ const PRESETS: [Preset; 8] = [
     Preset { id: "custom", label: "Lainnya (isi sendiri)", kind: "", req: &[], opt: &["model", "diffusion", "high_noise", "vae", "t5xxl", "llm", "clip_l", "clip_g"], args: "", cfg: 0.0, w: 0, h: 0, steps: 0, frames: 0, hint: "Isi berkas sesuai kebutuhan modelmu; argumen tambahan boleh diisi bebas." },
 ];
 
+/// Ringkasan resep untuk modul lain (rencana pemasangan).
+pub struct PresetInfo {
+    pub label: &'static str,
+    pub req: &'static [&'static str],
+}
+
+pub fn preset_info(id: &str) -> Option<PresetInfo> {
+    preset(id).map(|p| PresetInfo { label: p.label, req: p.req })
+}
+
 fn preset(id: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.id == id)
 }
@@ -403,6 +413,20 @@ fn hint(log: &str) -> &'static str {
     }
 }
 
+/// Apakah permintaan ini akan dijalankan lewat sd-cli lokal (memakai GPU di komputer ini)? Dipakai untuk memutuskan
+/// perlu-tidaknya melepas model chat dari memori lebih dulu.
+pub fn uses_local_engine(settings: &Value, a: &Value) -> bool {
+    let want = if a["kind"].as_str() == Some("video") { "video" } else { "image" };
+    let named = if a["_chat"].is_object() {
+        Some(a["_chat"].clone())
+    } else {
+        a["model"].as_str().map(str::trim).filter(|k| !k.is_empty()).and_then(|k| {
+            find(settings, k).or_else(|| models(settings).into_iter().find(|m| m["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(k))))
+        })
+    };
+    named.or_else(|| active_id(settings, want).and_then(|id| find(settings, &id))).is_some_and(|m| via_of(&m) == "sdcpp")
+}
+
 pub async fn generate(st: &Store, workspace: Option<&Path>, a: &Value, abort: &mut watch::Receiver<bool>, images: &mut Vec<String>) -> Result<ToolOut, String> {
     let settings = st.load_settings();
     let want = if a["kind"].as_str() == Some("video") { "video" } else { "image" };
@@ -602,7 +626,7 @@ pub fn plan_download(url: &str) -> Result<(String, String), String> {
     if !(u.starts_with("https://") || u.starts_with("http://")) {
         return Err("Tempel tautan lengkap berkas modelnya (https://…).".into());
     }
-    let u = if u.contains("huggingface.co/") { u.replace("/blob/", "/resolve/") } else { u.to_string() };
+    let u = if u.contains("huggingface.co/") || u.starts_with(&crate::hf::hf_base()) { u.replace("/blob/", "/resolve/") } else { u.to_string() };
     let tail = u.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("");
     let name: String = tail.chars().map(|c| if c.is_ascii_alphanumeric() || "._-+".contains(c) { c } else { '_' }).collect();
     if !FILE_EXT.iter().any(|e| name.to_lowercase().ends_with(e)) {
@@ -645,7 +669,15 @@ async fn fetch_to(id: &str, url: &str, dest: &Path, token: &str) -> Result<(), S
         let hint = if matches!(r.status().as_u16(), 401 | 403) { " Model ini mungkin perlu login: isi Token Hugging Face di Pengaturan." } else { "" };
         return Err(format!("Server membalas {}.{hint}", r.status().as_u16()));
     }
-    dl_set(id, json!({ "total": r.content_length().unwrap_or(0) }));
+    let total = r.content_length().unwrap_or(0);
+    // Ruang disk diperiksa SEBELUM menulis satu byte pun: lebih baik gagal di awal daripada di tengah unduhan belasan GB.
+    if total > 0 {
+        let have = std::fs::metadata(dest.with_extension("part")).map(|m| m.len()).unwrap_or(0);
+        if let Some(e) = crate::mediaplan::disk_error(dest.parent().unwrap_or(Path::new(".")), total.saturating_sub(have)) {
+            return Err(e);
+        }
+    }
+    dl_set(id, json!({ "total": total }));
     let part = dest.with_extension("part");
     let mut f = tokio::fs::File::create(&part).await.map_err(|e| e.to_string())?;
     let mut done = 0u64;

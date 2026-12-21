@@ -20,6 +20,7 @@ mod config;
 mod cursor_mcp;
 mod engine;
 mod mcp;
+mod mediaplan;
 mod models;
 mod permissions;
 mod registry;

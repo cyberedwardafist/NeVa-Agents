@@ -12,14 +12,7 @@ const GUESS = [
   [/wan[-_. ]?2[-_. ]?2/i, 'wan22'], [/wan/i, 'wan21'], [/qwen[-_ ]?image/i, 'qwen-image'], [/z[-_ ]?image/i, 'z-image'],
   [/flux/i, 'flux'], [/sd[-_ ]?1[-_.]?5|v1-5|stable-diffusion-v1/i, 'sd15'], [/sdxl|sd[-_ ]?xl|xl[-_ ]?base|pony|illustrious/i, 'sdxl'],
 ];
-// Berkas pendamping yang dikenal per resep: NeVa mengunduhnya sendiri bila saklar otomatis menyala.
-const HF = 'https://huggingface.co';
-const WAN_PAIR = { vae: `${HF}/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors`, t5xxl: `${HF}/city96/umt5-xxl-encoder-gguf/resolve/main/umt5-xxl-encoder-Q8_0.gguf` };
-const AUTO = {
-  wan21: { files: WAN_PAIR, what: 'VAE dan encoder teks umt5', size: '± 6,5 GB' },
-  wan22: { files: WAN_PAIR, what: 'VAE dan encoder teks umt5', size: '± 6,5 GB' },
-  flux: { files: { vae: `${HF}/second-state/FLUX.1-dev-GGUF/resolve/main/ae.safetensors`, clip_l: `${HF}/second-state/FLUX.1-dev-GGUF/resolve/main/clip_l.safetensors`, t5xxl: `${HF}/second-state/FLUX.1-dev-GGUF/resolve/main/t5xxl-Q8_0.gguf` }, what: 'VAE, CLIP-L, dan T5-XXL', size: '± 5,5 GB' },
-};
+const fmtSize = (n) => (n >= 1073741824 ? `${(n / 1073741824).toFixed(1)} GB` : `${Math.round(n / 1048576)} MB`);
 const isUrl = (v) => /^https?:\/\//i.test(String(v || '').trim());
 const baseName = (v) => String(v || '').split(/[?#]/)[0].split(/[\\/]/).pop().replace(/\.[^.]+$/, '');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -33,6 +26,7 @@ const guessPreset = (file, kind) => { const n = String(file || '').split(/[\\/]/
 export function mediaForm(ctx) {
   let meta = null, engine = { installed: false }, loadErr = '';
   let presetId = null, dls = {}, busy = false, cancelled = false;
+  let plan = null, planBusy = false, planSeq = 0; // rencana dari server: jenis, berkas pendamping yang ketemu, ruang disk
   const vals = {}; // isian per berkas: lokasi di komputer ATAU tautan (dikenali otomatis)
   // ComfyUI: berkas dari komputer (cfiles) atau yang sudah ada di folder ComfyUI (cnames), per slot.
   const cfiles = {}, cnames = {}; let comfyModels = [];
@@ -90,7 +84,23 @@ export function mediaForm(ctx) {
   }
   function cancelAll() { cancelled = true; for (const d of Object.values(dls)) if (d.state === 'running') del(`/api/media/downloads/${d.id}`).catch(() => {}); }
   const needKeys = (p) => (p.id === 'custom' ? [] : p.req);
-  const autoFiles = (p) => (autoPref && AUTO[p.id] ? AUTO[p.id].files : {});
+  const mainKey = (p) => (p.id === 'custom' ? null : p.req.includes('model') ? 'model' : 'diffusion');
+  const autoFiles = (p) => (autoPref && plan && plan.preset === p.id ? Object.fromEntries(plan.companions.map((c) => [c.slot, c.url])) : {});
+  // Tanya server: jenis model dikenali dari isi berkas, pendamping dicari lewat Hugging Face, ruang disk diperiksa.
+  async function refreshPlan() {
+    const p = preset(); const k = p && mainKey(p);
+    const src = (k && vals[k]) || vals.model || vals.diffusion || '';
+    const seq = ++planSeq;
+    if (!src) { plan = null; planBusy = false; return render(); }
+    planBusy = true; render();
+    try {
+      const r = await post('/api/media/plan', { source: src });
+      if (seq !== planSeq) return;
+      plan = r;
+      if (r.preset && !userPicked && r.preset !== presetId && kindPresets().some((x) => x.id === r.preset)) presetId = r.preset;
+    } catch (e) { if (seq === planSeq) plan = { ok: false, error: e.message, companions: [], missing: [] }; }
+    if (seq === planSeq) { planBusy = false; render(); }
+  }
   const haveAll = (p) => (p.id === 'custom' ? !!(vals.model || vals.diffusion) : needKeys(p).every((k) => vals[k] || autoFiles(p)[k]));
 
   // ---- satu baris berkas (utama / pendamping) ----
@@ -98,13 +108,13 @@ export function mediaForm(ctx) {
     const si = slotInfo(k);
     const input = slotInputs[k] || (slotInputs[k] = h('input', { class: 'inp mono', placeholder: 'Tempel tautan Hugging Face, atau lokasi berkas di komputer', spellcheck: 'false',
       oninput: (e) => { vals[k] = e.target.value.trim(); updateBtn(); },
-      onchange: (e) => { vals[k] = e.target.value.trim(); named(k, vals[k]); const before = presetId; autoPreset(k, vals[k]); if (presetId !== before) render(); else updateBtn(); } }));
+      onchange: (e) => { vals[k] = e.target.value.trim(); named(k, vals[k]); const before = presetId; autoPreset(k, vals[k]); if (presetId !== before) render(); else updateBtn(); if (k === 'model' || k === 'diffusion') refreshPlan(); } }));
     input.value = vals[k] || '';
     const d = dls[k];
     const pct = d?.total ? Math.min(100, (d.done / d.total) * 100) : 0;
     return h('div', { class: 'field mf-slot' },
       h('label', {}, si.label, required ? h('span', { class: 'mf-req' }, ' wajib') : h('span', { class: 'mf-opt' }, ' opsional')),
-      h('div', { class: 'inline' }, input, h('button', { class: 'btn', type: 'button', disabled: busy, onclick: () => pickPath(isUrl(vals[k]) ? '' : (vals[k] || ''), (pth) => { vals[k] = pth; input.value = pth; named(k, pth); autoPreset(k, pth); render(); }, { title: `Pilih berkas: ${si.label}`, ext: 'gguf,safetensors,ckpt,pt,pth,bin' }) }, icon('folder'), 'Telusuri…')),
+      h('div', { class: 'inline' }, input, h('button', { class: 'btn', type: 'button', disabled: busy, onclick: () => pickPath(isUrl(vals[k]) ? '' : (vals[k] || ''), (pth) => { vals[k] = pth; input.value = pth; named(k, pth); autoPreset(k, pth); render(); if (k === 'model' || k === 'diffusion') refreshPlan(); }, { title: `Pilih berkas: ${si.label}`, ext: 'gguf,safetensors,ckpt,pt,pth,bin' }) }, icon('folder'), 'Telusuri…')),
       d && busy ? (d.state === 'running'
         ? h('div', { class: 'imm-dl' }, h('b', {}, d.name), h('div', { class: `bar ${d.total ? '' : 'indet'}` }, h('i', { style: { width: `${pct}%` } })), h('span', {}, d.total ? `${bytes(d.done)} / ${bytes(d.total)} · ${Math.round(pct)}%` : bytes(d.done)))
         : d.state === 'done' ? h('span', { class: 'hl' }, `✓ ${d.name} siap.`) : null) : null,
@@ -133,7 +143,7 @@ export function mediaForm(ctx) {
     let ok = readyNow;
     if (via === 'comfy') ok = comfyReady(kind);
     else if (via !== 'llama.cpp') ok = kind === 'image' && !!remote.modelName.value.trim() && (via === 'ollama' || /^https?:\/\//.test(remote.baseUrl.value.trim()));
-    else { const p = preset(); ok = p ? haveAll(p) : false; }
+    else { const p = preset(); ok = p ? haveAll(p) && !(autoPref && plan && plan.preset === p.id && plan.enough === false) : false; }
     submitBtn.disabled = busy || !ok || !name.value.trim();
   }
 
@@ -175,14 +185,27 @@ export function mediaForm(ctx) {
         engine.installed ? null : h('div', { class: 'callout' }, engine.engine?.running ? 'Mesin gambar & video sedang dipasang otomatis. Kamu tetap bisa menambahkan modelnya sekarang.' : 'Mesin gambar & video belum terpasang; NeVa memasangnya otomatis. Modelnya tetap bisa ditambahkan sekarang.'),
       );
       const main = p.id === 'custom' ? ['model', 'diffusion'] : p.req.includes('model') ? ['model'] : ['diffusion'];
-      const auto = AUTO[p.id];
-      const extraReq = p.req.filter((k) => !main.includes(k) && !(autoPref && auto?.files[k]));
-      // Cukup satu berkas utama. Pendamping yang dikenal diunduh NeVa sendiri (saklar); sisanya baru ditampilkan.
+      const companionKeys = p.req.filter((k) => !main.includes(k) && k !== 'high_noise');
+      const waiting = autoPref && (planBusy || !plan); // menunggu hasil pencarian: jangan banjiri formulir dengan kolom dulu
+      const extraReq = waiting ? [] : p.req.filter((k) => !main.includes(k) && !(autoPref && autoFiles(p)[k]));
+      // Cukup satu berkas utama. Pendamping dicari NeVa sendiri (saklar); yang tidak ketemu baru ditampilkan untuk diisi.
       parts.push(...main.map((k) => slotRow(k, p.req.includes(k))));
-      if (auto) {
+      if (companionKeys.length) {
         const sw = h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: autoPref, disabled: busy, onchange: (e) => { autoPref = e.target.checked; render(); } }), h('i'));
-        parts.push(h('div', { class: 'mf-slot mf-auto' }, h('div', { class: 'inline' }, sw, h('div', { class: 'grow' }, h('b', {}, 'Unduh berkas pendamping otomatis'),
-          h('span', { class: 'hl', style: { display: 'block' } }, autoPref ? `NeVa mengunduh ${auto.what} sendiri saat kamu menekan Tambah (${auto.size}). Kamu cukup mengisi berkas utama.` : `Mati: isi sendiri ${auto.what} di bawah.`)))));
+        const here = plan && plan.preset === p.id;
+        const lines = [];
+        if (autoPref) {
+          if (planBusy) lines.push(h('span', { class: 'hl', style: { display: 'block' } }, 'Memeriksa berkas dan mencari pendamping di Hugging Face…'));
+          else if (!plan) lines.push(h('span', { class: 'hl', style: { display: 'block' } }, 'Isi berkas utama dulu; NeVa lalu mencari berkas pendampingnya sendiri.'));
+          else if (plan.ok === false) lines.push(h('span', { class: 'hl', style: { display: 'block', color: 'var(--danger)' } }, plan.error));
+          else if (here) {
+            if (plan.companions.length) lines.push(h('ul', { class: 'mf-plan' }, plan.companions.map((c) => h('li', {}, h('b', {}, c.label), ` — ${c.have ? 'sudah ada' : fmtSize(c.size)} · ${c.from}`))));
+            if (plan.missing.length) lines.push(h('span', { class: 'hl', style: { display: 'block' } }, `Belum ketemu otomatis: ${plan.missing.map((m) => m.label).join(', ')}. Isi sendiri di bawah.`));
+            lines.push(h('span', { class: 'hl', style: { display: 'block' } }, `Total yang akan diunduh ± ${fmtSize(plan.need)}${plan.free != null ? ` · ruang disk tersisa ${fmtSize(plan.free)}` : ''}.`));
+            if (!plan.enough && plan.note) lines.push(h('div', { class: 'callout err' }, plan.note));
+          }
+        } else lines.push(h('span', { class: 'hl', style: { display: 'block' } }, 'Mati: isi sendiri berkas pendampingnya di bawah.'));
+        parts.push(h('div', { class: 'mf-slot mf-auto' }, h('div', { class: 'inline' }, sw, h('div', { class: 'grow' }, h('b', {}, 'Cari & unduh berkas pendamping otomatis'), ...lines))));
       }
       if (extraReq.length) parts.push(h('p', { class: 'hl mf-comp' }, `Model ${p.label} butuh berkas pendamping berikut agar bisa jalan:`), ...extraReq.map((k) => slotRow(k, true)));
       advanced.push(...p.opt.filter((k) => !main.includes(k)).map((k) => slotRow(k, false)));
@@ -190,7 +213,7 @@ export function mediaForm(ctx) {
         h('span', { class: 'hl' }, `Terdeteksi otomatis dari nama berkas (${p.label}). Ubah hanya bila salah. ${p.hint || ''}`)));
       if (p.id === 'custom') parts.push(h('div', { class: 'callout' }, 'Isi minimal satu berkas model utama (model atau difusi); sisanya sesuai kebutuhan modelmu.'));
       advancedBox = advanced;
-      ready = haveAll(p);
+      ready = haveAll(p) && !(autoPref && plan && plan.preset === p.id && plan.enough === false);
       const missing = needKeys(p).filter((k) => !vals[k] && !autoFiles(p)[k]).map((k) => slotInfo(k).label);
       if (!ready && p.id !== 'custom') parts.push(h('p', { class: 'hl' }, `Masih kurang: ${missing.join(', ')}.`));
     } else if (via === 'comfy') {
