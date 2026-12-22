@@ -213,7 +213,7 @@ pub fn build_system_prompt(cwd: &str, home: &str, vault: &str, user_prompt: &str
     }
     if mode != "chat" {
         let judul = match mode { "live" => "Live (suara + kamera/layar)", "standby" => "Standby (suara, ringkas)", _ => "Suara" };
-        let live = if mode == "live" { "\n- Gambar terlampir (di pesan ini atau di pesan terakhir yang memuat gambar) adalah tangkapan kamera/layar pengguna. Gambar baru hanya dikirim saat tampilan berubah atau pengguna memintamu melihat; bila pesan ini tanpa gambar, tampilan belum berubah dari gambar terakhir. Pakai bila pertanyaannya menyangkut apa yang terlihat; bila tidak ada hubungannya, abaikan." } else { "" };
+        let live = if mode == "live" { format!("{}{}", "\n- Gambar terlampir (di pesan ini atau di pesan terakhir yang memuat gambar) adalah tangkapan kamera/layar pengguna. Gambar baru hanya dikirim saat tampilan berubah atau pengguna memintamu melihat; bila pesan ini tanpa gambar, tampilan belum berubah dari gambar terakhir. Pakai bila pertanyaannya menyangkut apa yang terlihat; bila tidak ada hubungannya, abaikan.", crate::detect::summary()) } else { String::new() };
         parts.push(format!("## Mode {judul}\nJawabanmu akan DIBACAKAN dengan suara, jadi:\n- Jawab seperti bicara: kalimat pendek, alami, langsung ke inti (biasanya 1–4 kalimat). Tanpa tabel, tanpa daftar bernomor panjang, tanpa emoji, tanpa tautan mentah.\n- Jangan membacakan kode atau path panjang; tulis kodenya di blok kode (akan ditampilkan di layar, tidak dibacakan) dan cukup sebutkan apa fungsinya.\n- Bila perlu bekerja dengan tool, lakukan lalu laporkan hasilnya singkat.{live}"));
     }
     if !memory.trim().is_empty() {

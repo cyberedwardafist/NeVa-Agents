@@ -7,6 +7,16 @@
 .vo-cam{position:absolute;inset:0;z-index:0;overflow:hidden;background:#000}
 .vo-video{width:100%;height:100%;object-fit:cover;display:none;background:#000}
 .vo-video.mirror{transform:scaleX(-1)}
+.vo-det{position:absolute;inset:0;width:100%;height:100%;z-index:1;pointer-events:none;display:none}
+.vo.has-video .vo-det{display:block}
+.vo-detbtn{display:inline-flex;align-items:center;gap:6px;height:30px;margin-left:10px;padding:0 12px 0 10px;border-radius:15px;border:1px solid var(--edge);background:var(--glass2);color:var(--text);font:600 12.5px/1 var(--sans);cursor:pointer;transition:background .15s,color .15s,border-color .15s}
+.vo-detbtn .i{width:16px;height:16px}
+.vo-detbtn.on{background:var(--accent);color:var(--accent-ink);border-color:transparent}
+.vo-detbtn.busy .i{animation:vodetp 1s ease-in-out infinite}
+.vo-detbtn.err{border-color:#ef4444}
+@keyframes vodetp{50%{opacity:.35}}
+.vo.live.has-video .vo-detbtn{background:rgba(18,22,21,.55);border-color:rgba(255,255,255,.2);color:#fff}
+.vo.live.has-video .vo-detbtn.on{background:var(--accent);color:var(--accent-ink);border-color:transparent}
 .vo-video.scr{object-fit:contain}
 .vo.has-video .vo-video{display:block}
 .vo.paused .vo-video{filter:brightness(.55)}

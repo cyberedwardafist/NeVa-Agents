@@ -5,6 +5,7 @@
 
 mod agent;
 mod caps;
+mod detect;
 mod sdcpp;
 mod box_api;
 mod repos;

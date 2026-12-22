@@ -8,6 +8,8 @@ import { get, put } from './api.js';
 import { createVoice, loadCfg, saveCfg } from './voice.js';
 import { toggleSidebar } from './sidebar.js';
 import { approvalPanel } from './approval.js';
+import { createDetector } from './detect.js';
+import { ENGINES } from './detect-engines.js';
 import { chatBus, ask as chatAsk, isBusy, stopAnswer, hasChat, voiceHost, currentModel, switchModel, voiceAttach, bindVoiceAttach, modelMenu as chatModelMenu } from './chat.js';
 
 // Jembatan ke jendela desktop (wry): ada `window.ipc` hanya di jendela NeVa, tidak di peramban biasa.
@@ -36,19 +38,24 @@ let eng = null, ui = null, share = null, shareTimer = 0;
 // ---------- sumber gambar (kamera / layar) ----------
 const media = { stream: null, kind: null, facing: 'user', video: document.createElement('video') };
 media.video.muted = true; media.video.playsInline = true;
+// ---------- pendeteksi Live: kotak kepala / tangan / tubuh / benda / gerakan (lihat detect.js) ----------
+// Berjalan di Worker + kanvas terpisah di atas video: video tetap native (resolusi & fps penuh), model tidak menyentuh thread utama.
+const DET_KEY = 'neva.live.det';
+let detOn = true; try { detOn = localStorage.getItem(DET_KEY) !== '0'; } catch { /* default hidup */ }
+let det = null; const detector = () => det || (det = createDetector());
 async function startCamera(facing = media.facing) {
   stopMedia();
-  const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 } }, audio: false });
+  const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, frameRate: { ideal: 60 } }, audio: false });
   media.stream = s; media.kind = 'camera'; media.facing = facing; media.video.srcObject = s; await media.video.play().catch(() => {}); eyeStart();
   s.getVideoTracks()[0].onended = () => { stopMedia(); ui?.sync(); };
 }
 async function startScreen() {
   stopMedia();
-  const s = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+  const s = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 60 } }, audio: false });
   media.stream = s; media.kind = 'screen'; media.video.srcObject = s; await media.video.play().catch(() => {}); eyeStart();
   s.getVideoTracks()[0].onended = () => { stopMedia(); ui?.sync(); };
 }
-function stopMedia() { if (rec.on) recAbort(); eyeStop(); try { media.stream?.getTracks().forEach((t) => t.stop()); } catch {} media.stream = null; media.kind = null; media.video.srcObject = null; }
+function stopMedia() { det?.setActive(false); if (rec.on) recAbort(); eyeStop(); try { media.stream?.getTracks().forEach((t) => t.stop()); } catch {} media.stream = null; media.kind = null; media.video.srcObject = null; }
 // ---------- mata Live: hemat, tetap melihat ----------
 // Kamera tidak dikirim terus-menerus. Selagi Live aktif, tiap ±1 dtk diambil sketsa kecil (32×18 abu-abu, murah) hanya untuk
 // membandingkan "apakah tampilan berubah dibanding yang terakhir dikirim?". Gambar baru (JPEG) disiapkan di latar belakang HANYA
@@ -248,6 +255,7 @@ export async function enter(mode) {
   }
   else {
     ui = (mode === 'voice' && buildVoiceBar()) || buildOverlay(mode);
+    if (mode === 'live' && detOn) detector().prewarm(); // model dimuat selagi kamera dibuka, jadi saat tampil sudah siap
     if (mode === 'live' && !media.stream) { try { await startCamera(); } catch { ui.note('Kamera tidak tersedia/ditolak. Pakai tombol Layar untuk berbagi layar.', true); } ui.sync(); }
     if (mode === 'voice') stopMedia();
   }
@@ -520,7 +528,15 @@ function buildOverlay(mode) {
   const aiLn = h('div', { class: 'vo-ai' }), apBox = h('div', { class: 'vo-ap' });
   const btnEnd = h('button', { class: 'vo-x', type: 'button', title: 'Selesai — kembali ke chat (Esc)', 'aria-label': 'Selesai', onclick: () => leave() }, icon('x'));
   const btnSide = h('button', { class: 'ic-btn vo-side', type: 'button', title: 'Buka sidebar (Ctrl B)', 'aria-label': 'Buka/tutup sidebar', onclick: toggleSidebar }, icon('panel'));
-  const top = h('div', { class: 'vo-top' }, btnSide, h('span', { class: 'vo-mode' }, icon(live ? 'live' : 'voice'), live ? 'Live' : 'Voice'), h('span', { class: 'sp' }), live ? null : btnEnd); // Live: tanpa tombol X (bertabrakan dengan tombol tema); keluar lewat menu Mode → Chat atau Esc
+  const detCv = live ? h('canvas', { class: 'vo-det', 'aria-hidden': 'true' }) : null;
+  const btnDet = live ? h('button', { class: 'vo-detbtn', type: 'button', title: 'Deteksi kepala, tangan, tubuh, benda & gerakan', onclick: () => { detOn = !detOn; try { localStorage.setItem(DET_KEY, detOn ? '1' : '0'); } catch {} if (detOn) detector().prewarm(); sync(); } }, icon('scan'), h('span', {}, 'Deteksi')) : null;
+  const engName = () => (ENGINES.find((e) => e.id === detector().engine) || ENGINES[0]).name;
+  const btnEng = live ? h('button', { class: 'vo-detbtn', type: 'button', title: 'Ganti mesin pendeteksi benda', onclick: () => {
+    const i = ENGINES.findIndex((e) => e.id === detector().engine);
+    detector().setEngine(ENGINES[(i + 1) % ENGINES.length].id);
+    btnEng.textContent = `Mesin: ${engName()}`;
+  } }, `Mesin: ${engName()}`) : null;
+  const top = h('div', { class: 'vo-top' }, btnSide, h('span', { class: 'vo-mode' }, icon(live ? 'live' : 'voice'), live ? 'Live' : 'Voice'), btnDet, btnEng, h('span', { class: 'sp' }), live ? null : btnEnd); // Live: tanpa tombol X (bertabrakan dengan tombol tema); keluar lewat menu Mode → Chat atau Esc
   const center = h('div', { class: 'vo-center' }, apBox, aiLn);
   const dockRow = h('div', { class: 'vo-dockrow' });
   let btnCam, btnScr, btnFlip, btnPause, offMsg, capT = 0;
@@ -533,7 +549,13 @@ function buildOverlay(mode) {
     if (!navigator.mediaDevices?.getDisplayMedia) { btnScr.classList.add('ghost'); btnScr.tabIndex = -1; btnScr.setAttribute('aria-hidden', 'true'); }
     offMsg = h('span', {}, 'Kamera mati');
     media.video.className = 'vo-video';
-    root.append(h('div', { class: 'vo-cam' }, media.video, h('div', { class: 'vo-off' }, markSvg('vo-off-mark'), offMsg)));
+    root.append(h('div', { class: 'vo-cam' }, media.video, h('div', { class: 'vo-off' }, markSvg('vo-off-mark'), offMsg)), detCv);
+    detector().attach({
+      video: media.video, canvas: detCv, hud: () => !!cfg.debug,
+      getView: () => ({ fit: media.kind === 'screen' ? 'contain' : 'cover', mirror: media.kind === 'camera' && media.facing === 'user' }),
+      onEngine: (e) => d.api.note(e.error ? `Mesin tambahan gagal, memakai bawaan: ${e.error}` : `${e.name} aktif (${e.device === 'webgpu' ? 'GPU' : 'CPU'}).`, !!e.error),
+      onStatus: (s) => { btnDet.classList.toggle('busy', detOn && s.state === 'loading'); btnDet.classList.toggle('err', s.state === 'error'); if (s.state === 'error' && detOn) d.api.note(`Pendeteksi tidak bisa dijalankan: ${s.msg}`, true); },
+    });
     dockRow.append(h('div', { class: 'vo-side-g' }, btnCam, btnScr), d.el, h('div', { class: 'vo-side-g' }, btnFlip, btnPause));
   } else dockRow.append(d.el);
   root.append(top, center, dockRow);
@@ -548,6 +570,8 @@ function buildOverlay(mode) {
       btnPause.classList.toggle('on', livePaused); btnPause.replaceChildren(icon(livePaused ? 'play' : 'pause')); btnPause.title = livePaused ? 'Lanjutkan' : 'Jeda'; btnPause.setAttribute('aria-pressed', String(livePaused));
       root.classList.toggle('paused', livePaused);
       media.video.classList.toggle('mirror', cam && media.facing === 'user'); media.video.classList.toggle('scr', scr);
+      btnDet.classList.toggle('on', detOn); btnDet.setAttribute('aria-pressed', String(detOn));
+      detector().setActive(detOn && !!media.stream && !livePaused);
     }
     root.classList.toggle('has-video', !!media.stream);
     d.api.sync();
@@ -563,7 +587,7 @@ function buildOverlay(mode) {
   function caption(t, kind) { if (kind === 'ai') { clearTimeout(capT); aiLn.textContent = t || ''; } else { d.api.userText(t); if (t && kind === 'user') aiLn.textContent = ''; } }
   function approval(ev) { d.api.approval(ev); apBox.replaceChildren(...(ev ? [approvalCard(ev)] : [])); }
   sync();
-  return { state, caption, note: d.api.note, tag: d.api.tag, sync, approval, metrics: d.api.tag, destroy() { clearTimeout(capT); livePaused = false; d.destroy(); unbind(); root.remove(); } };
+  return { state, caption, note: d.api.note, tag: d.api.tag, sync, approval, metrics: d.api.tag, destroy() { clearTimeout(capT); livePaused = false; if (live) detector().detach(); d.destroy(); unbind(); root.remove(); } };
 }
 
 // ---------- Standby: pulau melayang ----------

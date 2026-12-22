@@ -1,0 +1,7 @@
+Pendeteksi Live (kepala / tangan / tubuh / benda) memakai pustaka dan model berikut, semuanya dijalankan lokal di perangkat:
+- Human (@vladmandic/human 3.3.6, lisensi MIT) — human.esm.js, sudah memuat TensorFlow.js 4.22.0 (Apache-2.0). Lisensi: LICENSE-human.txt
+- models/movenet-multipose.*  : MoveNet MultiPose (Google, Apache-2.0)  — tubuh & titik wajah banyak orang
+- models/handtrack.*, handlandmark-lite.* : deteksi & landmark tangan (HandTrack / MediaPipe Hands, Apache-2.0)
+- models/centernet.* : CenterNet MobileNetV3, 80 kelas COCO (Apache-2.0) — benda
+- wasm/*.wasm : backend WebAssembly TensorFlow.js (cadangan bila GPU/WebGL tidak tersedia)
+Sumber berkas model: paket npm @vladmandic/human-models 3.0.4.

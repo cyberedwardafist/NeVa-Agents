@@ -31,7 +31,7 @@ use crate::{engine, fsbrowse, hf, jobs, mcp, models, registry, runs, safety, san
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MASK: &str = "••••••••";
-const CSP: &str = "default-src 'self'; img-src 'self' data: blob: https://tile.openstreetmap.org; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'";
+const CSP: &str = "default-src 'self'; img-src 'self' data: blob: https://tile.openstreetmap.org; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; frame-ancestors 'none'";
 const FILE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:";
 const FILE_EXT: [&str; 15] = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "mp3", "wav", "ogg", "mp4", "webm", "txt", "md", "json"];
 const SECRETS: [&[&str]; 7] = [
@@ -2128,6 +2128,11 @@ pub async fn start() -> io::Result<Running> {
         .route("/api/settings", put(put_settings))
         .route("/api/storage", get(storage_get))
         .route("/api/resources", get(crate::resources::get_resources).put(crate::resources::put_resources))
+        .route("/api/detect/plan", get(crate::detect::plan))
+        .route("/api/detect/status", get(crate::detect::status))
+        .route("/api/detect/install", post(crate::detect::install))
+        .route("/api/detect/library", get(crate::detect::library).post(crate::detect::learn))
+        .route("/detect-hf/*path", get(crate::detect::model_file))
         .route("/api/resources/plan", post(crate::resources::post_plan))
         .route("/api/setup/info", get(setup_info))
         .route("/api/setup/storage", post(setup_storage))
