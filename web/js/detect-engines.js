@@ -2,13 +2,13 @@
 import { loadYolox } from './yolox.js';
 
 export const ENGINES = [
-  { id: 'human', name: 'Bawaan' },
-  { id: 'dfine-n', name: 'D-FINE Nano', repo: 'onnx-community/dfine_n_coco-ONNX' },
-  { id: 'dfine-s', name: 'D-FINE Small', repo: 'onnx-community/dfine_s_coco-ONNX' },
-  { id: 'rtdetr', name: 'RT-DETRv2', repo: 'onnx-community/rtdetr_v2_r18vd-ONNX' },
-  { id: 'yolox-n', name: 'YOLOX Nano', repo: 'yolox/nano', file: 'yolox_nano.onnx' },
-  { id: 'yolox-t', name: 'YOLOX Tiny', repo: 'yolox/tiny', file: 'yolox_tiny.onnx' },
-  { id: 'yolos', name: 'YOLOS Tiny', repo: 'Xenova/yolos-tiny' },
+  { id: 'human', desc: 'Paling ringan, langsung siap tanpa unduhan', name: 'Bawaan' },
+  { id: 'dfine-n', desc: 'Ringan dan cukup teliti', name: 'D-FINE Nano', repo: 'onnx-community/dfine_n_coco-ONNX' },
+  { id: 'dfine-s', desc: 'Lebih teliti, sedikit lebih berat', name: 'D-FINE Small', repo: 'onnx-community/dfine_s_coco-ONNX' },
+  { id: 'rtdetr', desc: 'Paling teliti, paling berat (GPU disarankan)', name: 'RT-DETRv2', repo: 'onnx-community/rtdetr_v2_r18vd-ONNX' },
+  { id: 'yolox-n', desc: 'Sangat ringan, cocok untuk laptop biasa', name: 'YOLOX Nano', repo: 'yolox/nano', file: 'yolox_nano.onnx' },
+  { id: 'yolox-t', desc: 'Ringan, lebih teliti dari Nano', name: 'YOLOX Tiny', repo: 'yolox/tiny', file: 'yolox_tiny.onnx' },
+  { id: 'yolos', desc: 'Alternatif ringan', name: 'YOLOS Tiny', repo: 'Xenova/yolos-tiny' },
 ];
 
 export async function loadEngine(id) {

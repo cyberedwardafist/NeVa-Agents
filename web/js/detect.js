@@ -15,7 +15,7 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const BASE = new URL('../vendor/human/', import.meta.url).pathname;
 
 export function createDetector() {
-  let worker = null, readyP = null, state = 'off', backend = '', errMsg = '', idleT = 0;
+  let booted = '', worker = null, readyP = null, state = 'off', backend = '', errMsg = '', idleT = 0;
   let view = null, size = { cw: 0, ch: 0, dpr: 1 }, ro = null;
   let active = false, loopId = 0, rafId = 0, inflight = false, seq = 0, cycle = 0, errRun = 0, lastRes = 0;
   // Rem otomatis: kelancaran layar didahulukan. Bila selang frame layar (rAF) melebar saat deteksi jalan, jeda antar-deteksi diperpanjang.
@@ -37,7 +37,7 @@ export function createDetector() {
       const to = setTimeout(() => fail(new Error(`Backend ${be} terlalu lama dimuat.`)), ms);
       w.onmessage = (ev) => {
         const m = ev.data;
-        if (m.type === 'ready') { clearTimeout(to); worker = w; w.onmessage = (e2) => { const r = e2.data; if (r.type === 'result') onResult(r); else if (r.type === 'engine') view?.onEngine?.(r); }; w.onerror = null; w.postMessage({ type: 'engine', engine: engineId() }); resolve(m); }
+        if (m.type === 'ready') { clearTimeout(to); worker = w; w.onmessage = (e2) => { const r = e2.data; if (r.type === 'result') onResult(r); else if (r.type === 'engine') view?.onEngine?.(r); }; w.onerror = null; booted = engineId(); w.postMessage({ type: 'engine', engine: booted }); resolve(m); }
         else if (m.type === 'error' && !m.soft) fail(new Error(m.message));
       };
       w.onerror = (e) => fail(new Error(e.message || 'Worker pendeteksi gagal dijalankan.'));
@@ -199,7 +199,8 @@ export function createDetector() {
     /** Siapkan worker + model di latar belakang (dipanggil saat masuk Live) supaya saat dibutuhkan sudah siap. */
     prewarm() { boot().catch(() => {}); },
     attach(v) { // v: {video, canvas, getView(): {fit, mirror}, onStatus(s), hud(): boolean}
-      clearTimeout(idleT); view = { ...v, ctx: v.canvas.getContext('2d', { desynchronized: true }) };
+      clearTimeout(idleT); if (readyP && booted && booted !== engineId()) { kill(); state = 'off'; } // mesin diganti dari Pengaturan
+      view = { ...v, ctx: v.canvas.getContext('2d', { desynchronized: true }) };
       ro = new ResizeObserver(resize); ro.observe(v.canvas); resize(); status();
     },
     detach() { setActive(false); ro?.disconnect(); ro = null; view = null; clearTimeout(idleT); idleT = setTimeout(() => { kill(); state = 'off'; }, IDLE_MS); },

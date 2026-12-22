@@ -713,8 +713,8 @@ mod tests {
         assert!(p("voice").contains("## Mode Suara\nJawabanmu akan DIBACAKAN dengan suara, jadi:"));
         assert!(p("standby").contains("## Mode Standby (suara, ringkas)"));
         let live = p("live");
-        assert!(live.contains("## Mode Live (suara + kamera/layar)") && live.contains("tangkapan kamera/layar pengguna SAAT INI"));
-        assert!(!p("voice").contains("SAAT INI. Pakai"));
+        assert!(live.contains("## Mode Live (suara + kamera/layar)") && live.contains("adalah tangkapan kamera/layar pengguna."));
+        assert!(!p("voice").contains("tangkapan kamera/layar pengguna"));
         assert!(p("voice").contains("Jangan membacakan kode atau path panjang"));
     }
 

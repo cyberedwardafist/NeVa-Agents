@@ -41,18 +41,20 @@ media.video.muted = true; media.video.playsInline = true;
 // ---------- pendeteksi Live: kotak kepala / tangan / tubuh / benda / gerakan (lihat detect.js) ----------
 // Berjalan di Worker + kanvas terpisah di atas video: video tetap native (resolusi & fps penuh), model tidak menyentuh thread utama.
 const DET_KEY = 'neva.live.det';
-let detOn = true; try { detOn = localStorage.getItem(DET_KEY) !== '0'; } catch { /* default hidup */ }
+const readDet = () => { try { return localStorage.getItem(DET_KEY) !== '0'; } catch { return true; } };
+let detOn = readDet();
 let det = null; const detector = () => det || (det = createDetector());
 async function startCamera(facing = media.facing) {
   stopMedia();
-  const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, frameRate: { ideal: 60 } }, audio: false });
-  media.stream = s; media.kind = 'camera'; media.facing = facing; media.video.srcObject = s; await media.video.play().catch(() => {}); eyeStart();
+  media.busy = true; ui?.sync();                                  // jangan tampilkan "Kamera mati" selagi kamera sedang dibuka
+  let s; try { s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, frameRate: { ideal: 60 } }, audio: false }); } finally { media.busy = false; ui?.sync(); }
+  media.stream = s; media.kind = 'camera'; media.facing = facing; media.video.srcObject = s; ui?.sync(); await media.video.play().catch(() => {}); eyeStart();
   s.getVideoTracks()[0].onended = () => { stopMedia(); ui?.sync(); };
 }
 async function startScreen() {
   stopMedia();
   const s = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 60 } }, audio: false });
-  media.stream = s; media.kind = 'screen'; media.video.srcObject = s; await media.video.play().catch(() => {}); eyeStart();
+  media.stream = s; media.kind = 'screen'; media.video.srcObject = s; ui?.sync(); await media.video.play().catch(() => {}); eyeStart();
   s.getVideoTracks()[0].onended = () => { stopMedia(); ui?.sync(); };
 }
 function stopMedia() { det?.setActive(false); if (rec.on) recAbort(); eyeStop(); try { media.stream?.getTracks().forEach((t) => t.stop()); } catch {} media.stream = null; media.kind = null; media.video.srcObject = null; }
@@ -522,7 +524,7 @@ function buildVoiceBar() {
 // ---------- Live (dan cadangan Voice bila komposer tidak ada): lapisan penuh ----------
 function buildOverlay(mode) {
   const live = mode === 'live';
-  livePaused = false; if (live) liveAuto = true;
+  livePaused = false; if (live) { liveAuto = true; detOn = readDet(); }
   const root = h('div', { class: `vo ${live ? 'live' : ''}`, 'data-s': 'idle' });
   const d = buildDock(live);
   const aiLn = h('div', { class: 'vo-ai' }), apBox = h('div', { class: 'vo-ap' });
@@ -531,12 +533,14 @@ function buildOverlay(mode) {
   const detCv = live ? h('canvas', { class: 'vo-det', 'aria-hidden': 'true' }) : null;
   const btnDet = live ? h('button', { class: 'vo-detbtn', type: 'button', title: 'Deteksi kepala, tangan, tubuh, benda & gerakan', onclick: () => { detOn = !detOn; try { localStorage.setItem(DET_KEY, detOn ? '1' : '0'); } catch {} if (detOn) detector().prewarm(); sync(); } }, icon('scan'), h('span', {}, 'Deteksi')) : null;
   const engName = () => (ENGINES.find((e) => e.id === detector().engine) || ENGINES[0]).name;
-  const btnEng = live ? h('button', { class: 'vo-detbtn', type: 'button', title: 'Ganti mesin pendeteksi benda', onclick: () => {
-    const i = ENGINES.findIndex((e) => e.id === detector().engine);
-    detector().setEngine(ENGINES[(i + 1) % ENGINES.length].id);
-    btnEng.textContent = `Mesin: ${engName()}`;
-  } }, `Mesin: ${engName()}`) : null;
-  const top = h('div', { class: 'vo-top' }, btnSide, h('span', { class: 'vo-mode' }, icon(live ? 'live' : 'voice'), live ? 'Live' : 'Voice'), btnDet, btnEng, h('span', { class: 'sp' }), live ? null : btnEnd); // Live: tanpa tombol X (bertabrakan dengan tombol tema); keluar lewat menu Mode → Chat atau Esc
+  const engLabel = live ? h('span', { class: 'vo-englbl' }, engName()) : null;
+  const btnEng = live ? h('button', { class: 'vo-detbtn vo-eng', type: 'button', title: 'Pilih mesin pendeteksi benda', 'aria-label': 'Pilih mesin pendeteksi', 'aria-haspopup': 'menu', onclick: (ev) => menu(ev.currentTarget, [
+    { head: 'Mesin pendeteksi benda' },
+    ...ENGINES.map((e) => ({ label: e.name, sub: e.desc, sel: e.id === detector().engine, run: () => { detector().setEngine(e.id); engLabel.textContent = engName(); if (e.repo) d.api.note(`Memuat ${e.name}… pertama kali bisa mengunduh model.`); } })),
+    '-', { label: 'Pengaturan deteksi', icon: 'scan', run: () => { leave(); location.hash = '#/pengaturan/deteksi'; } },
+  ]) }, engLabel, icon('chevd')) : null;
+  const detGrp = live ? h('div', { class: 'vo-detgrp' }, btnDet, btnEng) : null;
+  const top = h('div', { class: 'vo-top' }, btnSide, h('span', { class: 'vo-mode' }, icon(live ? 'live' : 'voice'), live ? 'Live' : 'Voice'), detGrp, h('span', { class: 'sp' }), live ? null : btnEnd); // Live: tanpa tombol X (bertabrakan dengan tombol tema); keluar lewat menu Mode → Chat atau Esc
   const center = h('div', { class: 'vo-center' }, apBox, aiLn);
   const dockRow = h('div', { class: 'vo-dockrow' });
   let btnCam, btnScr, btnFlip, btnPause, offMsg, capT = 0;
@@ -569,6 +573,7 @@ function buildOverlay(mode) {
       btnFlip.classList.toggle('ghost', !cam); btnFlip.tabIndex = cam ? 0 : -1; btnFlip.setAttribute('aria-hidden', String(!cam));
       btnPause.classList.toggle('on', livePaused); btnPause.replaceChildren(icon(livePaused ? 'play' : 'pause')); btnPause.title = livePaused ? 'Lanjutkan' : 'Jeda'; btnPause.setAttribute('aria-pressed', String(livePaused));
       root.classList.toggle('paused', livePaused);
+      offMsg.textContent = media.busy ? 'Menyalakan kamera…' : 'Kamera mati';
       media.video.classList.toggle('mirror', cam && media.facing === 'user'); media.video.classList.toggle('scr', scr);
       btnDet.classList.toggle('on', detOn); btnDet.setAttribute('aria-pressed', String(detOn));
       detector().setActive(detOn && !!media.stream && !livePaused);

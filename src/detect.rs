@@ -44,18 +44,36 @@ pub async fn model_file(Path(path): Path<String>) -> Response {
 
 const FILES: [&str; 4] = ["config.json", "preprocessor_config.json", "onnx/model.onnx", "onnx/model_quantized.onnx"];
 
-fn root() -> std::path::PathBuf {
+/// Lokasi lama (selalu di drive sistem).
+fn old_root() -> std::path::PathBuf {
     dirs::data_local_dir().unwrap_or_default().join("neva-agents")
 }
 
+/// Ikut folder data pilihan pengguna (NEVA_HOME diisi `confine_env`).
+fn root() -> std::path::PathBuf {
+    std::env::var("NEVA_HOME").ok().filter(|h| !h.trim().is_empty()).map(std::path::PathBuf::from).unwrap_or_else(old_root)
+}
+
+fn under(base: std::path::PathBuf, path: &str) -> std::path::PathBuf {
+    path.split('/').fold(base.join("detect-models"), |d, s| d.join(s))
+}
+
 fn local(path: &str) -> std::path::PathBuf {
-    path.split('/').fold(root().join("detect-models"), |d, s| d.join(s))
+    under(root(), path)
 }
 
 async fn cached(path: &str) -> Result<Vec<u8>, StatusCode> {
     let file = local(path);
     if let Ok(d) = tokio::fs::read(&file).await {
         return Ok(d);
+    }
+    // Model yang terlanjur ada di lokasi lama dipindahkan, tidak diunduh ulang.
+    let old = under(old_root(), path);
+    if old != file {
+        if let Ok(d) = tokio::fs::read(&old).await {
+            if store(&file, &d).await { let _ = tokio::fs::remove_file(&old).await; }
+            return Ok(d);
+        }
     }
     // YOLOX diambil dari rilis resmi GitHub, sisanya dari Hugging Face.
     let url = if path.starts_with("yolox/") {
@@ -65,11 +83,15 @@ async fn cached(path: &str) -> Result<Vec<u8>, StatusCode> {
         format!("https://huggingface.co/{path}")
     };
     let d = download(&url).await?;
-    // Tulis ke berkas sementara dulu agar unduhan terputus tidak dianggap utuh.
+    store(&file, &d).await;
+    Ok(d)
+}
+
+/// Tulis ke berkas sementara dulu agar unduhan terputus tidak dianggap utuh.
+async fn store(file: &std::path::Path, d: &[u8]) -> bool {
     let tmp = file.with_extension(format!("part{}", rand::random::<u32>()));
     if let Some(dir) = file.parent() { let _ = tokio::fs::create_dir_all(dir).await; }
-    if tokio::fs::write(&tmp, &d).await.is_ok() { let _ = tokio::fs::rename(&tmp, &file).await; }
-    Ok(d)
+    tokio::fs::write(&tmp, d).await.is_ok() && tokio::fs::rename(&tmp, file).await.is_ok()
 }
 
 fn files(repo: &str) -> Vec<String> {
@@ -82,7 +104,7 @@ fn files(repo: &str) -> Vec<String> {
 pub async fn status() -> Json<Value> {
     let list: Vec<Value> = MODELS.iter().map(|m| json!({
         "repo": m.0,
-        "installed": files(m.0).iter().all(|f| local(&format!("{}/resolve/main/{f}", m.0)).is_file())
+        "installed": files(m.0).iter().all(|f| { let p = format!("{}/resolve/main/{f}", m.0); local(&p).is_file() || under(old_root(), &p).is_file() })
     })).collect();
     Json(json!({ "models": list }))
 }
@@ -99,7 +121,7 @@ pub async fn install(Json(b): Json<Value>) -> StatusCode {
 static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn load() -> serde_json::Map<String, Value> {
-    std::fs::read(root().join("detect-library.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+    std::fs::read(root().join("detect-library.json")).or_else(|_| std::fs::read(old_root().join("detect-library.json"))).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
 }
 
 pub async fn library() -> Json<Value> {

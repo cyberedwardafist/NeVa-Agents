@@ -926,7 +926,7 @@ export function modelMenu() {
   const s = S.state; const cur = V?.modelId || s.settings.activeModel;
   const list = [
     ...s.models.map((m) => ({ label: m.name, sub: `${m.source === 'local' ? bytes(m.size) : m.source}${m.quant ? ' · ' + m.quant : ''}`, sel: m.id === cur, run: () => switchModel(m).catch((e) => toast(e.message, 'err')) })),
-    ...mediaList(s).map((m) => ({ label: m.name, sub: `${m.kind === 'video' ? 'Video' : 'Gambar'} · ${m.via === 'ollama' ? 'Ollama' : m.via === 'api' ? 'API' : 'Bawaan NeVa'}`, sel: m.id === cur, run: async () => { V.modelId = m.id; if (V.chat) await patch(`/api/chats/${V.chat.id}`, { modelId: m.id }); emit('state'); } })),
+    ...(V ? mediaList(s) : []).map((m) => ({ label: m.name, sub: `${m.kind === 'video' ? 'Video' : 'Gambar'} · ${m.via === 'ollama' ? 'Ollama' : m.via === 'api' ? 'API' : 'Bawaan NeVa'}`, sel: m.id === cur, run: async () => { V.modelId = m.id; if (V.chat) await patch(`/api/chats/${V.chat.id}`, { modelId: m.id }); emit('state'); } })),
   ];
   const foot = [
     { label: 'Model lokal…', sub: 'Tempel tautan GGUF Hugging Face', icon: 'plus', run: () => openAddModel({}) },

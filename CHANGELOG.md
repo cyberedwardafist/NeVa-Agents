@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.6.8
+
+- **Live: bulatan hitam di atas dock hilang** (kotak teks balasan yang kosong tidak digambar lagi).
+- **Live: tulisan "Kamera mati" tidak muncul selagi kamera sedang dibuka**; diganti "Menyalakan kamera…".
+- **Deteksi dan Mesin** jadi satu kontrol; mesin dipilih dari menu, bukan diklik berputar.
+- **Pengaturan → Deteksi (baru):** nyala/mati bawaan, pilih dan unduh mesin.
+- Model deteksi ikut folder data pilihan, tidak lagi di drive sistem. Perlu build ulang.
+
+## 2.6.9
+
+- **Pengetahuan: graf 3D ditata sebagai tata surya.** NeVa di pusat, tiap jenis punya cincin orbit sendiri; pilihan **Galaksi** (lengan spiral) ada di dok bawah dan tersimpan. Garis keanggotaan folder disembunyikan, tautan lain melengkung ke pusat. Perlu build ulang.
+
 ## 2.6.6
 
 - **Live: pendeteksi kotak (baru).** Di mode Live ada tombol **Deteksi** (bilah atas) yang menggambar kotak berlabel untuk **kepala, tangan (menggenggam/menunjuk/mencubit), tubuh orang (hingga 6), benda (80 kelas, label Indonesia, mis. Cangkir/Ponsel/Laptop)**, dan **gerakan** (kotak putus-putus oranye + label "• bergerak" pada kotak yang bergerak). Nyala/mati tersimpan. Semua lokal, tanpa internet.

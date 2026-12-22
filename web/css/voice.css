@@ -44,6 +44,7 @@
 .vo-ai:empty{display:none}
 .vo.live .vo-ai{width:auto;max-width:min(620px,100%);padding:8px 14px;border-radius:14px;font:500 16px/1.45 var(--sans);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;background:var(--glass2);color:var(--text);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
 .vo.live.has-video .vo-ai{background:rgba(0,0,0,.5);color:#fff}
+.vo.live .vo-ai:empty{display:none}
 .vo-ap{width:min(520px,100%)}.vo-ap:empty{display:none}
 /* baris bawah: [kamera][layar] [dock] [balik][jeda] */
 .vo-dockrow{flex:none;display:flex;align-items:center;justify-content:center;gap:10px;width:100%;max-width:940px;margin:0 auto;box-sizing:border-box;padding:0 18px 22px}
@@ -175,3 +176,12 @@ html.standby-native body>*:not(.sbi){display:none!important}
 .mode-pick{max-width:min(46vw,340px)}
 .mode-pick .vc-md{min-width:0;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-left:8px;border-left:1px solid color-mix(in srgb,var(--text) 16%,transparent);font-weight:400}
 @media (max-width:640px){.mode-pick .vc-md{display:none}}
+
+/* Deteksi + pilihan mesin: satu kontrol bersambung */
+.vo-detgrp{display:inline-flex;margin-left:10px}
+.vo-detgrp .vo-detbtn{margin:0;height:32px;white-space:nowrap}
+.vo-detgrp .vo-detbtn:first-child{border-radius:16px 0 0 16px}
+.vo-detgrp .vo-eng{border-radius:0 16px 16px 0;border-left-width:0;padding:0 10px 0 12px}
+.vo-englbl{max-width:130px;overflow:hidden;text-overflow:ellipsis}
+.vo-detgrp .vo-eng .i{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+@media (max-width:560px){.vo-detgrp .vo-detbtn:first-child span{display:none}.vo-englbl{max-width:90px}}

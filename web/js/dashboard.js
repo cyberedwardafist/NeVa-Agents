@@ -64,21 +64,9 @@ export function mountDashboard(main) {
     setTimeout(() => inp.select(), 30);
   };
   const setPerm = async (k) => { try { await put('/api/settings', { permissionMode: k }); await refresh(); } catch (e) { toast(e.message, 'err'); } };
-  const modelPill = h('button', { class: 'pill', 'aria-haspopup': 'menu' });
   const permPill = h('button', { class: 'pill', 'aria-haspopup': 'menu' });
-  modelPill.onclick = () => {
-    const s = S.state; const cur = activeModel();
-    menu(modelPill, [
-      ...s.models.map((m) => ({ label: m.name, sub: `${m.source === 'local' ? bytes(m.size) : m.source}${m.quant ? ' · ' + m.quant : ''}`, sel: m.id === cur?.id, run: async () => { await put('/api/settings', { activeModel: m.id }); await refresh(); } })),
-      s.models.length ? '-' : null,
-      { label: 'Model lokal…', sub: 'Tempel tautan GGUF Hugging Face', icon: 'plus', run: () => openAddModel({}) },
-      { label: 'Kelola model', icon: 'box', run: go('#/model') },
-    ].filter(Boolean));
-  };
   permPill.onclick = () => menu(permPill, MODES.map(([k, l, d]) => ({ label: l, sub: d, sel: S.state.settings.permissionMode === k, run: () => setPerm(k) })));
   const drawPills = () => {
-    const m = activeModel();
-    modelPill.replaceChildren(h('i', { class: `led ${m?.loaded ? 'on' : ''}` }), h('span', {}, m ? m.name : 'Pilih model'), icon('chevd'));
     { const cwd = pendingCwd || S.state.settings.workspaces[0] || ''; dirPill.replaceChildren(icon('folder'), h('span', {}, base(cwd) || 'Folder kerja')); }
     permPill.replaceChildren(icon('shield'), h('span', {}, MODES.find((x) => x[0] === S.state.settings.permissionMode)?.[1] || 'Izin'), icon('chevd'));
   };
@@ -88,7 +76,7 @@ export function mountDashboard(main) {
     h('div', { class: 'composer' }, attachRow, ta,
       h('div', { class: 'cbar' },
         h('button', { class: 'ic-btn', type: 'button', title: 'Lampirkan berkas', 'aria-label': 'Lampirkan berkas', onclick: () => fileIn.click() }, icon('clip')), fileIn,
-        dirPill, permPill, h('span', { class: 'sp' }), modelPill, modePicker(), dictationButton(ta), send)),
+        dirPill, permPill, h('span', { class: 'sp' }), modePicker(), dictationButton(ta), send)),
     h('div', { class: 'chips' }, SUGGEST.map(([ic, t, text]) => h('button', { class: 'chip-s', onclick: () => { ta.value = text; ta.dispatchEvent(new Event('input')); ta.focus(); } }, icon(ic, ''), t))));
 
   // ---------- strip ringkas (satu baris, tiap tile bisa diklik) ----------

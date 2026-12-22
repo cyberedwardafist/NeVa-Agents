@@ -17,6 +17,7 @@ export function mountNeuron(main) {
   let types = {}; let data = null; let alive = true; let raf = 0; let ro = null; let es = null;
   let view = 'graf'; let dark = isDark(); let accent = [46, 107, 106];
   let query = ''; let matches = 0;
+  let layout = 'surya'; try { if (localStorage.getItem('nv.kn.layout') === 'galaksi') layout = 'galaksi'; } catch {}
 
   // ---------- kerangka ----------
   const canvas = h('canvas', { role: 'img', 'aria-label': 'Graf pengetahuan 3D' });
@@ -49,21 +50,26 @@ export function mountNeuron(main) {
   // dok alat melayang
   const opt = { rotate: !reduce, pulses: !reduce, labels: true };
   const tog = (k, ic, label) => { const b = h('button', { class: `kn-ib ${opt[k] ? 'on' : ''}`, title: label, 'aria-label': label, 'aria-pressed': String(opt[k]), onclick: () => { opt[k] = !opt[k]; b.classList.toggle('on', opt[k]); b.setAttribute('aria-pressed', String(opt[k])); } }, icon(ic)); return b; };
-  const zoom = (f) => { cam.dist = clamp(cam.dist * f, 120, 2200); autofit = false; cam.goal = null; };
+  const zoom = (f) => { cam.dist = clamp(cam.dist * f, 120, 4000); autofit = false; cam.goal = null; };
+  const layBtns = [['surya', 'Tata surya'], ['galaksi', 'Galaksi']].map(([k, l]) => h('button', { 'data-l': k, onclick: () => setLayout(k) }, l));
+  const laySeg = h('div', { class: 'kn-seg sm', role: 'group', 'aria-label': 'Susunan graf' }, layBtns);
   const dock = h('div', { class: 'kn-dock', role: 'toolbar', 'aria-label': 'Alat graf' },
+    laySeg, h('i', { class: 'kn-sep' }),
     h('button', { class: 'kn-ib', title: 'Perkecil', 'aria-label': 'Perkecil', onclick: () => zoom(1.25) }, icon('minus')),
     h('button', { class: 'kn-ib', title: 'Perbesar', 'aria-label': 'Perbesar', onclick: () => zoom(0.8) }, icon('plus')),
     h('i', { class: 'kn-sep' }),
     tog('rotate', 'flip', 'Putar otomatis'), tog('pulses', 'bolt', 'Impuls sinaps'), tog('labels', 'tag', 'Label'),
     h('i', { class: 'kn-sep' }),
-    h('button', { class: 'kn-ib', title: 'Pas ke layar', 'aria-label': 'Pas ke layar', onclick: () => { cam.tx = cam.ty = cam.tz = 0; cam.yaw = 0.6; cam.pitch = 0.25; cam.goal = null; autofit = true; heat(0.6); } }, icon('target')));
+    h('button', { class: 'kn-ib', title: 'Pas ke layar', 'aria-label': 'Pas ke layar', onclick: () => { cam.tx = cam.ty = cam.tz = 0; cam.yaw = 0.6; cam.pitch = 0.82; cam.goal = null; autofit = true; heat(0.6); } }, icon('target')));
+  layBtns.forEach((b) => { const on = b.dataset.l === layout; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
   stage.append(canvas, legend, dock, hint);
 
   // ---------- model graf ----------
-  let N = 0; let nodes = []; let edges = []; let adj = []; let pos, vel, rad, col; let vis = []; let hidden = new Set();
+  let N = 0; let nodes = []; let edges = []; let adj = []; let pos, goal, rad, col; let vis = []; let hidden = new Set();
   let hover = -1; let sel = -1; let alpha = 1; const pulses = []; let autofit = true; let legendOpen = !narrow();
-  const cam = { yaw: 0.6, pitch: 0.25, dist: 620, tx: 0, ty: 0, tz: 0, goal: null, idle: 0, vy: 0, vp: 0 };
-  const HUBDIR = {};
+  const cam = { yaw: 0.6, pitch: 0.82, dist: 900, tx: 0, ty: 0, tz: 0, goal: null, idle: 0, vy: 0, vp: 0 };
+  let groups = []; let outer = 300;
+  const stars = Array.from({ length: 260 }, (_, i) => { const a = hash(`a${i}`) * 6.283, b = Math.acos(2 * hash(`b${i}`) - 1), r = 700 + hash(`c${i}`) * 700; return [Math.sin(b) * Math.cos(a) * r, Math.cos(b) * r * 0.6, Math.sin(b) * Math.sin(a) * r, 0.5 + hash(`d${i}`)]; });
   const halos = new Map();
   const colorOf = (n) => (types[n.type]?.color) || '#9AA5B1';
   // di mode terang warna pastel diredam agar terbaca di atas krem; putih (konsep) jadi tinta
@@ -96,21 +102,68 @@ export function mountNeuron(main) {
     const idx = new Map(nodes.map((n, i) => [n.id, i]));
     edges = d.links.map((l) => ({ a: idx.get(l.source), b: idx.get(l.target), kind: l.kind, label: l.label, seed: hash(`${l.source}>${l.target}`) })).filter((e) => e.a != null && e.b != null);
     adj = nodes.map(() => []); edges.forEach((e, i) => { adj[e.a].push([e.b, i]); adj[e.b].push([e.a, i]); });
-    pos = new Float32Array(N * 3); vel = new Float32Array(N * 3); rad = new Float32Array(N);
-    const typeKeys = [...new Set(nodes.map((n) => n.type))];
-    typeKeys.forEach((t, i) => { const a = (i / typeKeys.length) * Math.PI * 2; const y = ((i % 3) - 1) * 0.55; HUBDIR[t] = [Math.cos(a), y, Math.sin(a)]; });
-    nodes.forEach((n, i) => {
-      const dir = HUBDIR[n.type] || [0, 0, 0]; const s = n.hub ? 0.4 : 1;
-      pos[i * 3] = dir[0] * 190 * s + (hash(n.id + 'x') - 0.5) * 150; pos[i * 3 + 1] = dir[1] * 190 * s + (hash(n.id + 'y') - 0.5) * 150; pos[i * 3 + 2] = dir[2] * 190 * s + (hash(n.id + 'z') - 0.5) * 150;
-      rad[i] = n.id === 'hub:neva' ? 13 : n.hub ? 8.5 : n.tag ? 3 : 3.4 + Math.min(6, Math.sqrt(n.degree || 0) * 1.3);
-    });
+    pos = new Float32Array(N * 3); goal = new Float32Array(N * 3); rad = new Float32Array(N);
+    nodes.forEach((n, i) => { rad[i] = n.id === 'hub:neva' ? 19 : n.hub ? 10 : n.tag ? 3 : 3.6 + Math.min(4.4, Math.sqrt(n.degree || 0)); });
     col = nodes.map((n) => tone(colorOf(n)));
-    vis = nodes.map(() => true); hidden = new Set(); hover = sel = -1; pulses.length = 0; alpha = 1; autofit = true;
+    vis = nodes.map(() => true); hidden = new Set(); hover = sel = -1; pulses.length = 0; autofit = true;
+    arrange();
     closeSide(); drawLegend(); drawStats(); setQuery(query, true); if (view === 'daftar') renderList();
   }
 
   const noteNodes = () => nodes.map((n, i) => i).filter((i) => !nodes[i].hub && !nodes[i].tag);
   const heat = (a) => { alpha = Math.max(alpha, a); };
+
+  // ---------- tata letak ----------
+  // Tiap jenis = satu lintasan: cincin (tata surya) atau lengan spiral (galaksi). NeVa di pusat.
+  const at = (g, u) => {
+    if (layout === 'surya') return [Math.cos(u) * g.r, 0, Math.sin(u) * g.r];
+    const a = g.phase + u * 0.0085; return [Math.cos(a) * u, 0, Math.sin(a) * u];
+  };
+  function arrange() {
+    const by = new Map();
+    nodes.forEach((n, i) => { if (n.id === 'hub:neva' || !vis[i]) return; let g = by.get(n.type); if (!g) by.set(n.type, (g = { type: n.type, hubs: [], items: [] })); (n.hub ? g.hubs : g.items).push(i); });
+    // kelompok kecil di dalam, yang ramai di luar
+    const list = [...by.values()].sort((a, b) => a.items.length - b.items.length || a.type.localeCompare(b.type));
+    const ang = new Float32Array(N).fill(NaN);
+    const put3 = (i, p) => { goal[i * 3] = p[0]; goal[i * 3 + 1] = p[1]; goal[i * 3 + 2] = p[2]; };
+    nodes.forEach((n, i) => { if (n.id === 'hub:neva') put3(i, [0, 0, 0]); });
+    groups = []; outer = 120;
+    if (layout === 'surya') {
+      let r = 72;
+      // cincin teramai disusun dulu (urut waktu); cincin lain mengikuti arah tetangganya agar tautan pendek
+      const rings = list.map((g) => {
+        const items = g.items.slice(); const out = [];
+        do { const cap = Math.max(6, Math.floor((6.283 * r) / 30) - g.hubs.length * 2); out.push({ type: g.type, r, hubs: out.length ? [] : g.hubs, items: items.splice(0, cap) }); r += items.length ? 24 : 46; } while (items.length);
+        return out;
+      }).flat();
+      rings.map((g, k) => [g, k]).sort((a, b) => b[0].items.length - a[0].items.length).forEach(([g, k]) => {
+        const want = (i) => { let x = 0, y = 0; for (const [j] of adj[i]) if (!Number.isNaN(ang[j])) { x += Math.cos(ang[j]); y += Math.sin(ang[j]); } return x || y ? (Math.atan2(y, x) + 6.283) % 6.283 : 7 + i / 1e5; };
+        const items = g.items.map((i) => [want(i), i]).sort((a, b) => a[0] - b[0] || (nodes[b[1]].mtime || 0) - (nodes[a[1]].mtime || 0));
+        const slots = items.length + g.hubs.length * 2; const step = 6.283 / Math.max(1, slots);
+        const planet = k * 2.4; // sudut emas: planet tidak segaris
+        let off = planet + step * 1.5;
+        if (items.length && items[0][0] < 7) off = items[0][0];
+        g.hubs.forEach((i) => { const u = g.items.length ? off - step * 1.5 : planet; put3(i, at(g, u)); ang[i] = (u + 6.283) % 6.283; });
+        items.forEach(([, i], t) => { const u = off + t * step; put3(i, at(g, u)); ang[i] = u % 6.283; });
+        groups.push(g); outer = Math.max(outer, g.r);
+      });
+    } else {
+      list.forEach((g, k) => {
+        g.phase = (k / list.length) * 6.283; g.end = 420; // semua lengan sama panjang agar simetris
+        const space = 300 / Math.max(1, g.items.length);
+        g.items.sort((a, b) => (nodes[b].mtime || 0) - (nodes[a].mtime || 0));
+        g.items.forEach((i, t) => { const p = at(g, 85 + (t + 0.5) * space); const side = (t % 2 ? 1 : -1) * (space < 22 ? 11 : 0); p[0] += Math.cos(g.phase + 1.57) * side; p[2] += Math.sin(g.phase + 1.57) * side; put3(i, p); });
+        g.hubs.forEach((i) => put3(i, at(g, g.end)));
+        groups.push(g); outer = Math.max(outer, g.end);
+      });
+    }
+    alpha = 1;
+  }
+  function setLayout(k) {
+    layout = k; try { localStorage.setItem('nv.kn.layout', k); } catch {}
+    layBtns.forEach((b) => { const on = b.dataset.l === k; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
+    arrange(); autofit = true; cam.goal = null; cam.tx = cam.ty = cam.tz = 0;
+  }
 
   // ---------- header, legenda, daftar ----------
   function drawStats() {
@@ -128,7 +181,7 @@ export function mountNeuron(main) {
     legend.replaceChildren(h('button', { class: 'kn-legend-h', 'aria-expanded': String(legendOpen), onclick: () => { legendOpen = !legendOpen; drawLegend(); } }, h('span', {}, 'Jenis'), icon(legendOpen ? 'chevd' : 'chev')), legendOpen && rows.length ? h('div', { class: 'kn-legend-b' }, rows) : null);
     legend.hidden = !rows.length;
   }
-  function applyHidden() { vis = nodes.map((n) => n.hub || n.tag || !hidden.has(n.type)); if (sel >= 0 && !vis[sel]) closeSide(); heat(0.5); if (view === 'daftar') renderList(); setQuery(query, true); }
+  function applyHidden() { vis = nodes.map((n) => n.hub || n.tag || !hidden.has(n.type)); arrange(); if (sel >= 0 && !vis[sel]) closeSide(); heat(0.5); if (view === 'daftar') renderList(); setQuery(query, true); }
 
   function setQuery(v, quiet) {
     query = (v || '').trim().toLowerCase();
@@ -154,30 +207,34 @@ export function mountNeuron(main) {
     }));
   }
 
-  // ---------- simulasi ----------
+  // ---------- animasi menuju posisi ----------
   function step() {
-    if (alpha < 0.02 || !N) return;
-    const k = alpha; const big = N > 900;
-    for (let i = 0; i < N; i++) {
-      if (!vis[i]) continue; const xi = pos[i * 3], yi = pos[i * 3 + 1], zi = pos[i * 3 + 2];
-      let fx = -xi * 0.004, fy = -yi * 0.004, fz = -zi * 0.004;
-      const cnt = big ? 36 : N;
-      for (let t = 0; t < cnt; t++) {
-        const j = big ? (Math.random() * N) | 0 : t; if (j === i || !vis[j]) continue;
-        const dx = xi - pos[j * 3], dy = yi - pos[j * 3 + 1], dz = zi - pos[j * 3 + 2]; const d2 = dx * dx + dy * dy + dz * dz + 30;
-        const f = ((rad[i] + rad[j] + 14) * 26 / d2) * (big ? N / cnt : 1); const inv = 1 / Math.sqrt(d2);
-        fx += dx * inv * f; fy += dy * inv * f; fz += dz * inv * f;
-      }
-      vel[i * 3] += fx * k; vel[i * 3 + 1] += fy * k; vel[i * 3 + 2] += fz * k;
+    if (alpha < 0.01 || !N) return;
+    const k = reduce ? 1 : 0.11;
+    for (let i = 0; i < N * 3; i++) pos[i] += (goal[i] - pos[i]) * k;
+    alpha = reduce ? 0 : alpha * 0.95;
+  }
+  // tautan melengkung ke arah pusat (bundel rapi)
+  const ctrl = (e) => {
+    const mx = (P.x[e.a] + P.x[e.b]) / 2, my = (P.y[e.a] + P.y[e.b]) / 2;
+    const c = { x: new Float32Array(1), y: new Float32Array(1), z: new Float32Array(1), s: new Float32Array(1) }; project(0, 0, 0, c, 0);
+    const k = e.kind === 'folder' ? 0 : 0.34; return [mx + (c.x[0] - mx) * k, my + (c.y[0] - my) * k];
+  };
+  const tmp = { x: new Float32Array(1), y: new Float32Array(1), z: new Float32Array(1), s: new Float32Array(1) };
+  function drawOrbits(ctx, focus) {
+    ctx.fillStyle = dark ? '#cfe6df' : '#2e6b6a';
+    for (const [x, y, z, r] of stars) { project(x, y, z, tmp, 0); if (!tmp.s[0]) continue; ctx.globalAlpha = dark ? 0.16 * r : 0.1 * r; ctx.fillRect(tmp.x[0], tmp.y[0], r, r); }
+    ctx.globalAlpha = 1;
+    project(0, 0, 0, tmp, 0);
+    if (tmp.s[0]) { const g = 95 * tmp.s[0]; ctx.globalAlpha = dark ? 0.55 : 0.35; ctx.drawImage(halo(dark ? [214, 240, 230] : accent), tmp.x[0] - g, tmp.y[0] - g, g * 2, g * 2); ctx.globalAlpha = 1; }
+    for (const g of groups) {
+      const hi = focus >= 0 && nodes[focus].type === g.type;
+      ctx.strokeStyle = rgba(tone(types[g.type]?.color || '#9AA5B1'), hi ? 0.75 : dark ? 0.26 : 0.34);
+      ctx.lineWidth = hi ? 1.6 : 1; ctx.beginPath();
+      const from = layout === 'surya' ? 0 : 40, to = layout === 'surya' ? 6.2832 : g.end; let pen = false;
+      for (let t = 0; t <= 120; t++) { const p = at(g, from + ((to - from) * t) / 120); project(p[0], p[1], p[2], tmp, 0); if (!tmp.s[0]) { pen = false; continue; } if (pen) ctx.lineTo(tmp.x[0], tmp.y[0]); else ctx.moveTo(tmp.x[0], tmp.y[0]); pen = true; }
+      ctx.stroke();
     }
-    for (const e of edges) {
-      if (!vis[e.a] || !vis[e.b]) continue; const a = e.a * 3, b = e.b * 3;
-      const dx = pos[b] - pos[a], dy = pos[b + 1] - pos[a + 1], dz = pos[b + 2] - pos[a + 2]; const d = Math.sqrt(dx * dx + dy * dy + dz * dz) + 0.01;
-      const rest = e.kind === 'folder' ? 105 : e.kind === 'tag' ? 90 : 62; const f = (d - rest) * (e.kind === 'folder' ? 0.012 : 0.03) * k / d;
-      vel[a] += dx * f; vel[a + 1] += dy * f; vel[a + 2] += dz * f; vel[b] -= dx * f; vel[b + 1] -= dy * f; vel[b + 2] -= dz * f;
-    }
-    for (let i = 0; i < N * 3; i++) { vel[i] *= 0.8; pos[i] += clamp(vel[i], -14, 14); }
-    alpha *= 0.992;
   }
 
   // ---------- proyeksi & gambar ----------
@@ -187,10 +244,14 @@ export function mountNeuron(main) {
     const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw), cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
     const x1 = x * cy - z * sy, z1 = x * sy + z * cy; const y2 = y * cp - z1 * sp, z2 = y * sp + z1 * cp;
     const zc = z2 + cam.dist; const s = zc > 20 ? 880 / zc : 0;
-    out.x[i] = W / 2 + x1 * s; out.y[i] = H / 2 + y2 * s; out.z[i] = zc; out.s[i] = s;
+    out.x[i] = W / 2 + x1 * s; out.y[i] = H * 0.47 + y2 * s; out.z[i] = zc; out.s[i] = s;
   };
   let order = []; let fc = 0;
-  const fitDist = () => { const rs = []; for (let i = 0; i < N; i++) if (vis[i]) rs.push(Math.hypot(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2])); if (!rs.length) return 620; rs.sort((a, b) => a - b); const R = rs[Math.min(rs.length - 1, Math.floor(rs.length * 0.85))]; return clamp(((R + 30) * 880) / (Math.min(W, H) * 0.5 * 0.88), 240, 1500); };
+  const fitDist = () => {
+    const sp = Math.max(0.35, Math.abs(Math.sin(cam.pitch))); const R = outer + 24;
+    const s = Math.min((W * 0.45) / R, (H * 0.39) / (R * sp));
+    return clamp(880 / s + R * Math.cos(cam.pitch) * 0.55, 240, 4000);
+  };
 
   function frame(now) {
     if (!alive) return; raf = requestAnimationFrame(frame);
@@ -199,7 +260,7 @@ export function mountNeuron(main) {
     step(); fc++;
     if (!drag) {
       if (Math.abs(cam.vy) > 1e-4 || Math.abs(cam.vp) > 1e-4) { cam.yaw += cam.vy; cam.pitch = clamp(cam.pitch + cam.vp, -1.45, 1.45); cam.vy *= 0.93; cam.vp *= 0.93; }
-      else if (opt.rotate && cam.idle <= 0 && !cam.goal) cam.yaw += 0.0016;
+      else if (opt.rotate && cam.idle <= 0 && !cam.goal) cam.yaw += 0.0009;
     }
     if (cam.idle > 0) cam.idle -= 1;
     if (autofit && fc % 6 === 0) cam.dist += (fitDist() - cam.dist) * 0.12;
@@ -212,25 +273,27 @@ export function mountNeuron(main) {
     const edgeC = dark ? [170, 204, 197] : [46, 107, 106];
     const zfade = (z) => clamp(1.25 - z / (cam.dist * 2.2), 0.14, 1);
 
+    drawOrbits(ctx, focus);
+
     // dendrit
     ctx.lineCap = 'round';
     for (let ei = 0; ei < edges.length; ei++) {
       const e = edges[ei]; if (!vis[e.a] || !vis[e.b] || P.s[e.a] === 0 || P.s[e.b] === 0) continue;
       const hi = focus >= 0 && (e.a === focus || e.b === focus); const dim = focus >= 0 && !hi;
-      const base = e.kind === 'folder' ? 0.1 : e.kind === 'tag' ? 0.14 : e.kind === 'graphify' ? 0.3 : 0.38;
+      if (e.kind === 'folder' && !(hi && !nodes[focus].hub)) continue; // keanggotaan sudah terbaca dari lintasan
+      const base = layout === 'galaksi' ? 0.09 : e.kind === 'tag' ? 0.1 : e.kind === 'graphify' ? 0.18 : 0.22;
       const a = (hi ? 0.9 : dim ? base * 0.22 : base) * zfade((P.z[e.a] + P.z[e.b]) / 2);
-      const mx = (P.x[e.a] + P.x[e.b]) / 2, my = (P.y[e.a] + P.y[e.b]) / 2; const dx = P.x[e.b] - P.x[e.a], dy = P.y[e.b] - P.y[e.a]; const len = Math.hypot(dx, dy) || 1;
-      const bow = (e.seed - 0.5) * Math.min(e.kind === 'folder' ? 18 : 60, len * 0.28);
+      const [cx, cy] = ctrl(e);
       const c = hi ? col[e.a === focus ? e.b : e.a] : edgeC;
       ctx.strokeStyle = rgba(c, a); ctx.lineWidth = (hi ? 1.8 : e.kind === 'folder' ? 0.7 : 1) * Math.min(1.8, (P.s[e.a] + P.s[e.b]) / 2 * 0.7 + 0.3);
-      ctx.beginPath(); ctx.moveTo(P.x[e.a], P.y[e.a]); ctx.quadraticCurveTo(mx - dy / len * bow, my + dx / len * bow, P.x[e.b], P.y[e.b]); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(P.x[e.a], P.y[e.a]); ctx.quadraticCurveTo(cx, cy, P.x[e.b], P.y[e.b]); ctx.stroke();
     }
 
     // impuls sinaps
     if (opt.pulses && edges.length) {
-      while (pulses.length < Math.min(46, edges.length)) {
+      while (pulses.length < Math.min(18, edges.length)) {
         let ei = -1; if (focus >= 0 && adj[focus].length && Math.random() < 0.7) ei = adj[focus][(Math.random() * adj[focus].length) | 0][1]; else ei = (Math.random() * edges.length) | 0;
-        const e = edges[ei]; if (!vis[e.a] || !vis[e.b] || (e.kind === 'folder' && Math.random() < 0.7)) { if (Math.random() < 0.5) break; continue; }
+        const e = edges[ei]; if (!vis[e.a] || !vis[e.b] || e.kind === 'folder') { if (Math.random() < 0.5) break; continue; }
         pulses.push({ ei, t: 0, v: 0.006 + Math.random() * 0.011, dir: Math.random() < 0.5 ? 1 : -1 });
       }
       ctx.globalCompositeOperation = dark ? 'lighter' : 'source-over';
@@ -238,8 +301,7 @@ export function mountNeuron(main) {
         const p = pulses[k]; p.t += p.v; const e = edges[p.ei];
         if (p.t >= 1 || !vis[e.a] || !vis[e.b]) { pulses.splice(k, 1); continue; }
         const t = p.dir > 0 ? p.t : 1 - p.t; const ax = P.x[e.a], ay = P.y[e.a], bx = P.x[e.b], by = P.y[e.b];
-        const mx = (ax + bx) / 2, my = (ay + by) / 2; const dx = bx - ax, dy = by - ay; const len = Math.hypot(dx, dy) || 1; const bow = (e.seed - 0.5) * Math.min(e.kind === 'folder' ? 18 : 60, len * 0.28);
-        const cx = mx - dy / len * bow, cy = my + dx / len * bow; const u = 1 - t;
+        const [cx, cy] = ctrl(e); const u = 1 - t;
         const x = u * u * ax + 2 * u * t * cx + t * t * bx, y = u * u * ay + 2 * u * t * cy + t * t * by;
         const c = col[p.dir > 0 ? e.a : e.b]; const s = 8 * Math.min(1.5, (P.s[e.a] + P.s[e.b]) / 2 * 0.9 + 0.3);
         ctx.globalAlpha = Math.sin(Math.PI * p.t) * (dark ? 0.95 : 0.85); ctx.drawImage(halo(c), x - s, y - s, s * 2, s * 2);
@@ -319,7 +381,7 @@ export function mountNeuron(main) {
   canvas.addEventListener('pointermove', (e) => {
     const p = local(e);
     if (ptrs.has(e.pointerId)) ptrs.set(e.pointerId, p);
-    if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; const d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (pinch) cam.dist = clamp(cam.dist * pinch / d, 120, 2200); pinch = d; moved = 99; return; }
+    if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; const d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (pinch) cam.dist = clamp(cam.dist * pinch / d, 120, 4000); pinch = d; moved = 99; return; }
     if (drag && last) {
       const dx = p[0] - last[0], dy = p[1] - last[1]; moved += Math.abs(dx) + Math.abs(dy); last = p; touch(); cam.goal = null;
       if (e.shiftKey || e.buttons === 2) { const k = cam.dist / 880; const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw); cam.tx -= (dx * cy) * k; cam.tz -= (dx * sy) * k; cam.ty -= dy * k; }
@@ -331,7 +393,7 @@ export function mountNeuron(main) {
   canvas.addEventListener('pointerleave', () => { if (!drag) hover = -1; });
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   canvas.addEventListener('dblclick', (e) => { const [x, y] = local(e); const i = hit(x, y); if (i >= 0) { select(i); flyTo(i); } });
-  canvas.addEventListener('wheel', (e) => { e.preventDefault(); cam.dist = clamp(cam.dist * Math.exp(e.deltaY * 0.0012), 120, 2200); touch(); cam.goal = null; }, { passive: false });
+  canvas.addEventListener('wheel', (e) => { e.preventDefault(); cam.dist = clamp(cam.dist * Math.exp(e.deltaY * 0.0012), 120, 4000); touch(); cam.goal = null; }, { passive: false });
   const flyTo = (i) => { autofit = false; cam.goal = { x: pos[i * 3], y: pos[i * 3 + 1], z: pos[i * 3 + 2], d: Math.min(cam.dist, 340) }; };
   function focusMatch() {
     if (!query) return; const i = nodes.findIndex((n, k) => !n.hub && vis[k] && n.label.toLowerCase().includes(query));
