@@ -15,6 +15,7 @@ DOMPurify.addHook('afterSanitizeAttributes', (n) => { if (n.tagName === 'A') { n
 
 export function renderMd(el, text) {
   el.classList.add('md');
+  el._md = text || ''; // teks mentah, dipakai panel obrolan Standby
   el.innerHTML = DOMPurify.sanitize(marked.parse(text || ''), { ADD_ATTR: ['data-copy', 'data-lang', 'target'] });
   rich(el);
 }

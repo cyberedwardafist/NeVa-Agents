@@ -1982,6 +1982,50 @@ async fn mcp_list(State(st): State<AppState>) -> Res {
     Ok(Json(Value::Array(st.mcp.status(&dir))))
 }
 
+/// Tombol OpenHand: pasang DeskDive (sekali, di folder data NeVa) lalu nyalakan/matikan server MCP-nya.
+async fn openhand(State(st): State<AppState>, body: Bytes) -> Res {
+    let dir = mcp_dir(&st)?;
+    let on = parse(&body)["on"].as_bool() == Some(true);
+    let known = mcp::read_config(&dir).contains_key("openhand");
+    if on && !known {
+        if !cfg!(windows) {
+            return Err(ApiError::bad("Pemasangan otomatis OpenHand baru tersedia di Windows."));
+        }
+        let home = dir.join("openhand");
+        let exe = home.join("deskdive.exe");
+        if !exe.is_file() {
+            let script = format!(
+                "$env:DESKDIVE_VERSION='v0.4.2'; $env:DESKDIVE_INSTALL_DIR={}; irm https://raw.githubusercontent.com/lymvista/DeskDive/v0.4.2/scripts/install.ps1 | iex",
+                crate::computer::ps_quote(&crate::home::s(&home))
+            );
+            let r = crate::computer::run_process("powershell", &crate::computer::ps_args(&script), std::time::Duration::from_secs(600)).await;
+            if r.code != 0 || !exe.is_file() {
+                return Err(ApiError::bad(&format!("Pemasangan DeskDive gagal. {}", r.out.chars().take(600).collect::<String>())));
+            }
+        }
+        let cfg = mcp::normalize_input(&json!({ "name": "openhand", "command": crate::home::s(&exe), "args": ["mcp"] }))?;
+        st.mcp.save_servers(&dir, cfg).await?;
+    } else if known {
+        st.mcp.set_disabled(&dir, "openhand", !on).await?;
+    }
+    Ok(Json(json!({ "on": on })))
+}
+
+/// Perintah sederhana langsung ke DeskDive. Gagal atau tidak dikenal: `handled: false`, lalu model yang mengerjakan.
+async fn openhand_instant(State(st): State<AppState>, body: Bytes) -> Res {
+    let no = Ok(Json(json!({ "handled": false })));
+    let Some(action) = crate::instant::parse(parse(&body)["text"].as_str().unwrap_or("")) else { return no };
+    let (_tx, mut abort) = tokio::sync::watch::channel(false);
+    let Ok((seen, false, _)) = st.mcp.call("openhand", "desktop_observe", &json!({ "max_size": [640, 400] }), &mut abort).await else { return no };
+    let Some(Ok(meta)) = serde_json::Deserializer::from_str(&seen).into_iter::<Value>().next() else { return no };
+    if meta["envelope"].is_null() {
+        return no;
+    }
+    let args = json!({ "envelope": meta["envelope"], "action": action });
+    let done = matches!(st.mcp.call("openhand", "desktop_act", &args, &mut abort).await, Ok((_, false, _)));
+    Ok(Json(json!({ "handled": done })))
+}
+
 async fn mcp_add(State(st): State<AppState>, body: Bytes) -> Res {
     let dir = mcp_dir(&st)?;
     let b = parse(&body);
@@ -2172,6 +2216,8 @@ pub async fn start() -> io::Result<Running> {
         .route("/api/vault/sync-all", post(vault_sync_all))
         .route("/api/vault/settings", put(vault_settings))
         .route("/api/mcp", get(mcp_list).post(mcp_add))
+        .route("/api/openhand", post(openhand))
+        .route("/api/openhand/instant", post(openhand_instant))
         .route("/api/mcp/:name", delete(mcp_remove))
         .route("/api/mcp/:name/restart", post(mcp_restart))
         .route("/api/mcp/:name/toggle", post(mcp_toggle))

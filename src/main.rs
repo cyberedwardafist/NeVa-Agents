@@ -20,6 +20,7 @@ mod computer;
 mod config;
 mod cursor_mcp;
 mod engine;
+mod instant;
 mod mcp;
 mod mediaplan;
 mod models;

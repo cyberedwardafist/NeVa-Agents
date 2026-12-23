@@ -900,7 +900,7 @@ impl Mcp {
     }
 
     /// Panggil satu tool MCP. Hasil: (teks, galat?).
-    pub async fn call(&self, server: &str, tool: &str, args: &Value, abort: &mut watch::Receiver<bool>) -> Result<(String, bool), String> {
+    pub async fn call(&self, server: &str, tool: &str, args: &Value, abort: &mut watch::Receiver<bool>) -> Result<(String, bool, Option<String>), String> {
         let conn = self.live.lock().unwrap().get(server).and_then(|e| e.conn.clone()).ok_or_else(|| format!("Server MCP \"{server}\" tidak tersambung."))?;
         let fut = conn.request("tools/call", json!({ "name": tool, "arguments": if args.is_object() { args.clone() } else { json!({}) } }));
         let res = tokio::select! {
@@ -911,10 +911,17 @@ impl Mcp {
             _ = wait_abort(abort) => return Err("Dibatalkan.".into()),
         };
         let mut parts: Vec<String> = Vec::new();
+        let mut image = None;
         for c in res["content"].as_array().into_iter().flatten() {
             match c["type"].as_str() {
                 Some("text") => parts.push(c["text"].as_str().unwrap_or("").to_string()),
-                Some("image") => parts.push(format!("[gambar {}]", c["mimeType"].as_str().unwrap_or(""))),
+                Some("image") => {
+                    let mime = c["mimeType"].as_str().unwrap_or("");
+                    if let Some(data) = c["data"].as_str() {
+                        image = Some(format!("data:{mime};base64,{data}"));
+                    }
+                    parts.push(format!("[gambar {mime}]"));
+                }
                 Some("resource") => parts.push(c["resource"]["text"].as_str().map(String::from).unwrap_or_else(|| format!("[resource {}]", c["resource"]["uri"].as_str().unwrap_or("")))),
                 Some(other) => parts.push(format!("[{other}]")),
                 None => {}
@@ -924,7 +931,7 @@ impl Mcp {
             parts.push(res["structuredContent"].to_string());
         }
         let text = if parts.is_empty() { "(kosong)".to_string() } else { parts.join("\n") };
-        Ok((text, res["isError"].as_bool() == Some(true)))
+        Ok((text, res["isError"].as_bool() == Some(true), image))
     }
 }
 

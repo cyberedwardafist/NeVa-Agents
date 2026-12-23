@@ -4,13 +4,14 @@
 //  Standby = pulau kecil melayang di tepi layar, siaga menunggu kata panggil; tahan = bagikan layar
 import { h, icon, markSvg, toast, menu } from './util.js';
 import { S, on, emit, activeModel } from './store.js';
-import { get, put } from './api.js';
+import { get, post, put } from './api.js';
 import { createVoice, loadCfg, saveCfg } from './voice.js';
 import { toggleSidebar } from './sidebar.js';
 import { approvalPanel } from './approval.js';
 import { createDetector } from './detect.js';
 import { ENGINES } from './detect-engines.js';
-import { chatBus, ask as chatAsk, isBusy, stopAnswer, hasChat, voiceHost, currentModel, switchModel, voiceAttach, bindVoiceAttach, modelMenu as chatModelMenu } from './chat.js';
+import { chatBus, ask as chatAsk, isBusy, stopAnswer, hasChat, voiceHost, currentModel, switchModel, voiceAttach, bindVoiceAttach, modelMenu as chatModelMenu, transcript } from './chat.js';
+import { renderMd } from './md.js';
 
 // Jembatan ke jendela desktop (wry): ada `window.ipc` hanya di jendela NeVa, tidak di peramban biasa.
 // Di jendela NeVa, Standby mengubah seluruh jendela jadi "pulau" (Dynamic Island): tanpa bingkai, tanpa tombol taskbar,
@@ -185,6 +186,7 @@ async function ask(text, extra) {
     const yes = /\b(izinkan|boleh|iya|ya|oke|ok|lanjut(kan)?|setuju)\b/.test(t), no = /\b(tolak|jangan|tidak|batal|nggak|gak)\b/.test(t);
     if (yes !== no) { const a = pendingApproval; pendingApproval = null; ui?.approval(null); await a.answer(yes ? 'allow' : 'deny').catch(() => {}); return true; }
   }
+  if (handOn && modes.current === 'standby' && (await post('/api/openhand/instant', { text }).catch(() => null))?.handled) return 'instant';
   if (modes.current === 'live' && !extra?.internal) {                // perintah suara: "rekam" / "berhenti merekam"
     const rc = recCommand(text); if (rc === 'start') return recStart(); if (rc === 'stop') return recStop();
     if (rec.on) rec.said.push(text.trim().slice(0, 80));
@@ -192,6 +194,7 @@ async function ask(text, extra) {
   if (!hasChat()) { location.hash = '#/baru'; for (let i = 0; i < 20 && !hasChat(); i++) await new Promise((r) => setTimeout(r, 50)); }
   return chatAsk(text, { source: media.kind || '', ...extra });
 }
+let handOn = false; // tombol OpenHand di Standby
 function engine() {
   if (eng) return eng;
   eng = createVoice({
@@ -599,29 +602,55 @@ function buildOverlay(mode) {
 const POS_KEY = 'neva.standby.v1';
 function buildIsland() {
   let pos = { edge: 'right', frac: 0.3 }; try { Object.assign(pos, JSON.parse(localStorage.getItem(POS_KEY) || '{}')); } catch {}
-  let open = false, tucked = false, sharing = false, curState = 'idle';
+  let open = false, tucked = false, sharing = false, curState = 'idle', chatOpen = false, pollT = 0;
   const cv = h('canvas', { class: 'sbi-wave' });
   const nameEl = h('b', { class: 'sbi-name' }, 'NeVa'), capEl = h('div', { class: 'sbi-cap' }, 'Standby'), tagEl = h('div', { class: 'sbi-tag' });
   const apBox = h('div', { class: 'sbi-ap' });
+  let actEl = null, handBtn = null, handBusy = false;
+  const paintHand = (on) => { handOn = on; handBtn.classList.toggle('on', on); handBtn.setAttribute('aria-pressed', String(on)); };
+  const handState = async () => (await get('/api/mcp')).find((s) => s.name === 'openhand');
+  async function toggleHand() {
+    if (handBusy) return;
+    handBusy = true; handBtn.disabled = true;
+    try {
+      const cur = await handState(), on = !cur || !!cur.disabled;
+      note(on && !cur ? 'Memasang OpenHand (sekali saja)…' : on ? 'Menyalakan OpenHand…' : 'Mematikan OpenHand…');
+      await post('/api/openhand', { on });
+      paintHand(on); note(on ? 'OpenHand aktif. Ucapkan perintahmu.' : 'OpenHand mati.');
+    } catch (e) { note(`OpenHand gagal: ${e.message}`, true); }
+    finally { handBusy = false; handBtn.disabled = false; }
+  }
   const lblEl = h('span', { class: 'sbi-lbl' }, 'NeVa');
+  // panel obrolan di sebelah kanan: isinya percakapan yang sama dengan halaman chat
+  const log = h('div', { class: 'sbi-log', 'aria-live': 'polite' });
+  const inp = h('input', { class: 'sbi-in', type: 'text', placeholder: 'Tulis pesan…', 'aria-label': 'Pesan untuk NeVa', autocomplete: 'off' });
+  const sendBtn = h('button', { class: 'sbi-x sbi-send', type: 'button', onclick: (e) => { e.stopPropagation(); if (isBusy()) { eng?.cancel(); stopAnswer(); } else submitChat(); } });
+  const files = h('div', { class: 'attach-row ac sbi-files', hidden: true }); // kartu berkas yang menunggu dikirim
+  const noteEl = h('div', { class: 'sbi-note', role: 'status' });
+  const fileIn = h('input', { type: 'file', multiple: true, hidden: true, onchange: async () => { const f = [...fileIn.files]; fileIn.value = ''; await addFiles(f); } });
+  const backBtn = h('button', { class: 'sbi-x sbi-back', type: 'button', title: 'Kembali', 'aria-label': 'Kembali', onclick: (e) => { e.stopPropagation(); setChat(false); } }, icon('back'));
+  const upBtn = h('button', { class: 'sbi-x sbi-up', type: 'button', title: 'Unggah berkas', 'aria-label': 'Unggah berkas', onclick: (e) => { e.stopPropagation(); fileIn.click(); } }, icon('plus'));
+  const compose = h('div', { class: 'sbi-compose' }, upBtn, inp, sendBtn, fileIn);
+  const chatBox = h('div', { class: 'sbi-chat', title: '', inert: '' }, backBtn, log, noteEl, files, compose, h('div', { class: 'sbi-drop' }, 'Lepaskan berkas di sini'));
+  const chatBtn = h('button', { class: 'sbi-x', title: 'Buka obrolan di samping', 'aria-label': 'Obrolan', 'aria-expanded': 'false', onclick: (e) => { e.stopPropagation(); setChat(!chatOpen); } }, icon('chat'));
   const PADX = 16, PADB = 10; let sentW = 0, sentH = 0, autoOpened = false, closeT = 0, sizeT = 0;
   const isl = h('div', { class: `sbi${NATIVE ? ' nat' : ''}`, 'data-sub': 'dock', 'data-edge': NATIVE ? 'top' : pos.edge, 'data-st': 'idle', role: 'button', tabindex: '0', title: 'Klik: buka · Tahan diam ±0,6 dtk: bagikan layar · Seret: pindahkan' },
     h('div', { class: 'sbi-clip' }, h('div', { class: 'sbi-pill' }, markSvg('sbi-mark'), lblEl, h('span', { class: 'sbi-eq' }, h('i'), h('i'), h('i'))),
-    h('div', { class: 'sbi-card' }, h('div', { class: 'sbi-top' }, markSvg('sbi-mark'), nameEl, h('span', { class: 'sp' }),
-      h('button', { class: 'sbi-x', title: 'Buka chat penuh', onclick: (e) => { e.stopPropagation(); leave(); } }, icon('chat')), h('button', { class: 'sbi-x', title: 'Tutup Standby', onclick: (e) => { e.stopPropagation(); leave(); } }, icon('x'))),
+    h('div', { class: 'sbi-card' }, h('div', { class: 'sbi-main' }, h('div', { class: 'sbi-top' }, markSvg('sbi-mark'), nameEl, h('span', { class: 'sp' }),
+      chatBtn, h('button', { class: 'sbi-x', title: 'Tutup Standby, kembali ke aplikasi', onclick: (e) => { e.stopPropagation(); leave(); } }, icon('x'))),
       cv, capEl, tagEl, apBox,
-      h('div', { class: 'sbi-act' }, h('button', { class: 'btn', onclick: (e) => { e.stopPropagation(); micAction(); } }, icon('mic'), 'Bicara'), h('button', { class: 'btn', title: 'Bisukan / bunyikan mikrofon', onclick: (e) => {
+      actEl = h('div', { class: 'sbi-act' }, h('button', { class: 'btn', onclick: (e) => { e.stopPropagation(); micAction(); } }, icon('mic'), 'Bicara'), h('button', { class: 'btn', title: 'Bisukan / bunyikan mikrofon', onclick: (e) => {
         e.stopPropagation(); cfg.muted = !cfg.muted; save(); eng.applyCfg();
         e.currentTarget.replaceChildren(icon(cfg.muted ? 'micoff' : 'mic'), cfg.muted ? 'Bunyikan' : 'Bisu');
         if (cfg.muted) eng.cancel(); else if (cfg.auto && !isBusy()) eng.listen();
-      } }, icon(cfg.muted ? 'micoff' : 'mic'), cfg.muted ? 'Bunyikan' : 'Bisu'), h('button', { class: 'btn', onclick: async (e) => { e.stopPropagation(); await toggleShare(); } }, icon('screen'), 'Layar')))));
+      } }, icon(cfg.muted ? 'micoff' : 'mic'), cfg.muted ? 'Bunyikan' : 'Bisu'), handBtn = h('button', { class: 'btn sbi-hand', 'aria-pressed': 'false', title: 'OpenHand: kendalikan kursor dan keyboard lewat suara', onclick: (e) => { e.stopPropagation(); toggleHand(); } }, icon('screen'), 'OpenHand'))), chatBox)));
   document.body.append(isl);
   const stopWave = wave(cv, () => eng?.state || 'idle');
 
   // Jendela asli = pulau + ruang transparan (PADX kiri-kanan untuk lekukan telinga, PADB di bawah untuk bayangan); sisi atas menempel tepi layar. Membesar: jendela dibesarkan dulu lalu pulau beranimasi;
   // mengecil: pulau beranimasi dulu, jendela menyusul.
   const nativePlace = () => {
-    const w = open ? 340 : 240, hh = open ? 232 : 34, ww = w + PADX * 2, wh = hh + PADB;
+    const tall = chatOpen || apBox.childElementCount > 0, w = open ? Math.min(chatOpen ? 860 : 560, (screen.availWidth || 1280) - PADX * 2) : 240, hh = open ? (tall ? 240 : 162) : 34, ww = w + PADX * 2, wh = hh + PADB;
     Object.assign(isl.style, { width: `${w}px`, height: `${hh}px` }); isl.dataset.sub = open ? 'card' : 'dock';
     clearTimeout(sizeT);
     const send = () => { if (ww !== sentW || wh !== sentH) { sentW = ww; sentH = wh; win({ cmd: 'island', w: ww, h: wh }); } };
@@ -629,12 +658,74 @@ function buildIsland() {
   };
   const place = () => {
     if (NATIVE) return nativePlace();
-    const vw = innerWidth, vh = innerHeight, M = 10, w = open ? 280 : (pos.edge === 'left' || pos.edge === 'right' ? 40 : 138), hh = open ? 236 : (pos.edge === 'left' || pos.edge === 'right' ? 126 : 40);
+    const vw = innerWidth, vh = innerHeight, M = 10, w = open ? Math.min(chatOpen ? 860 : 540, vw - 2 * M) : (pos.edge === 'left' || pos.edge === 'right' ? 40 : 138), hh = open ? (chatOpen || apBox.childElementCount ? 240 : 164) : (pos.edge === 'left' || pos.edge === 'right' ? 126 : 40);
     let x, y;
     if (pos.edge === 'top' || pos.edge === 'bottom') { x = Math.max(M, Math.min(vw - w - M, pos.frac * vw - w / 2)); y = pos.edge === 'top' ? M : vh - hh - M; }
     else { y = Math.max(M, Math.min(vh - hh - M, pos.frac * vh - hh / 2)); x = pos.edge === 'left' ? M : vw - w - M; }
     Object.assign(isl.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${hh}px` }); isl.dataset.sub = open ? 'card' : 'dock'; isl.dataset.edge = pos.edge;
   };
+  // ---- obrolan samping ----
+  let painted = [];
+  function paintChat() {
+    const items = transcript();
+    const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+    let changed = false;
+    if (!items.length) { if (painted.length || !log.firstChild) { log.replaceChildren(h('div', { class: 'sbi-empty' }, 'Belum ada obrolan. Tulis pesan di bawah, atau bicara saja.')); painted = []; } }
+    else {
+      if (!painted.length) log.replaceChildren();
+      items.forEach((m, i) => { // hanya pesan yang berubah yang digambar ulang
+        const key = `${m.role}\n${m.text}`; if (painted[i] === key) return;
+        const el = h('div', { class: `sbi-msg ${m.role}` }); if (m.role === 'ai') renderMd(el, m.text); else el.textContent = m.text;
+        if (log.children[i]) log.children[i].replaceWith(el); else log.append(el);
+        painted[i] = key; changed = true;
+      });
+      while (log.children.length > items.length) { log.lastChild.remove(); changed = true; }
+      painted.length = items.length;
+    }
+    if (changed && stick) log.scrollTop = log.scrollHeight;
+    const busy = isBusy();
+    if (sendBtn.dataset.busy !== String(busy)) { sendBtn.dataset.busy = String(busy); sendBtn.title = busy ? 'Hentikan jawaban' : 'Kirim'; sendBtn.setAttribute('aria-label', sendBtn.title); sendBtn.replaceChildren(icon(busy ? 'stop' : 'send')); }
+  }
+  function setChat(v) {
+    if (chatOpen === v) return;
+    chatOpen = v; clearInterval(pollT);
+    bindVoiceAttach(files, !v); noteEl.textContent = ''; isl.classList.remove('dropping');
+    if (v) chatBox.insertBefore(apBox, noteEl); else actEl.before(apBox); // kartu izin ikut ke tampilan yang sedang terlihat
+    isl.classList.toggle('chatting', v); chatBox.toggleAttribute('inert', !v);
+    chatBtn.setAttribute('aria-expanded', String(v)); chatBtn.title = v ? 'Tutup obrolan' : 'Buka obrolan di samping';
+    if (v) { autoOpened = false; clearTimeout(closeT); paintChat(); pollT = setInterval(paintChat, 250); }
+    place();
+    if (v) setTimeout(() => { log.scrollTop = log.scrollHeight; inp.focus({ preventScroll: true }); }, 420);
+  }
+  let uploading = false;
+  async function addFiles(list) {
+    if (!list.length || uploading) return;
+    uploading = true; note(`Mengunggah ${list.length} berkas…`);
+    const before = files.children.length;
+    try { await voiceAttach(list); } finally { uploading = false; }
+    const ok = files.children.length - before;
+    if (ok < list.length) note('Sebagian berkas gagal diunggah. Coba lagi.', true); else { noteT = 0; noteEl.textContent = ''; }
+    inp.focus({ preventScroll: true });
+  }
+  // seret & lepas berkas ke pulau: panel obrolan terbuka sendiri, berkas masuk ke pesan berikutnya
+  let dragT = 0;
+  isl.addEventListener('dragover', (e) => {
+    if (![...e.dataTransfer.types].includes('Files')) return;
+    e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
+    if (!open) { open = true; autoOpened = false; place(); }
+    setChat(true); isl.classList.add('dropping');
+    clearTimeout(dragT); dragT = setTimeout(() => isl.classList.remove('dropping'), 200);
+  });
+  isl.addEventListener('drop', (e) => { e.preventDefault(); clearTimeout(dragT); isl.classList.remove('dropping'); addFiles([...e.dataTransfer.files]); });
+  async function submitChat() {
+    const text = inp.value.trim(); if (uploading || isBusy() || (!text && !files.children.length)) return;
+    if (!S.state?.models?.length) { note('Belum ada model. Tambahkan di halaman Model.', true); return; }
+    inp.value = ''; eng?.cancel();
+    const sending = chatAsk(text, { mode: 'standby' }); paintChat();
+    if (!(await sending)) { inp.value = text; note('Pesan belum terkirim. Coba lagi.', true); }
+  }
+  inp.addEventListener('input', () => { if (eng?.state === 'listen') eng.cancel(); }); // sedang mengetik: mikrofon jangan ikut menangkap
+  inp.addEventListener('keydown', (e) => { if (e.key === 'Escape') return; e.stopPropagation(); if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); submitChat(); } });
   const savePos = () => { try { localStorage.setItem(POS_KEY, JSON.stringify(pos)); } catch {} };
   async function toggleShare() {
     if (sharing) { stopMedia(); sharing = false; clearTimeout(shareTimer); } else { try { await startScreen(); sharing = true; shareTimer = setTimeout(() => { stopMedia(); sharing = false; draw(); toast('Berbagi layar berhenti otomatis (10 menit).'); }, 10 * 60e3); } catch { note('Berbagi layar dibatalkan atau tidak didukung.', true); } }
@@ -644,7 +735,7 @@ function buildIsland() {
   // gestur: klik buka/tutup · tahan = bagikan layar · seret = pindah
   let pd = null, holdT = 0;
   isl.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('button')) return;
+    if (e.target.closest('button,.sbi-chat,.sbi-ap')) return;
     pd = { x: e.clientX, y: e.clientY, moved: false, held: false }; isl.setPointerCapture(e.pointerId);
     holdT = setTimeout(() => { if (pd && !pd.moved) { pd.held = true; toggleShare(); } }, 650);
   });
@@ -657,16 +748,16 @@ function buildIsland() {
     if (!p) return;
     if (p.moved) { const vw = innerWidth, vh = innerHeight, dl = e.clientX, dr = vw - e.clientX, dt = e.clientY, db = vh - e.clientY, m = Math.min(dl, dr, dt, db); pos.edge = m === dt ? 'top' : m === db ? 'bottom' : m === dl ? 'left' : 'right'; pos.frac = pos.edge === 'top' || pos.edge === 'bottom' ? e.clientX / vw : e.clientY / vh; savePos(); place(); return; }
     if (p.held) return;
-    open = !open; tucked = !open; autoOpened = false; clearTimeout(closeT); place();
+    open = !open; tucked = !open; autoOpened = false; clearTimeout(closeT); if (!open) setChat(false); place();
   });
   const onResize = () => place(); addEventListener('resize', onResize);
-  const key = (e) => { if (e.key === 'Escape' && open) { open = false; tucked = true; place(); } };
+  const key = (e) => { if (e.key === 'Escape' && open) { if (chatOpen) { setChat(false); return; } open = false; tucked = true; place(); } };
   document.addEventListener('keydown', key);
   let noteT = 0;
   function state(s) { curState = s; draw(); if (s === 'listen' && !open && !tucked) { open = true; autoOpened = true; place(); } clearTimeout(closeT); if (NATIVE && s === 'idle' && autoOpened && open) closeT = setTimeout(() => { if (curState === 'idle' && autoOpened && !apBox.children.length) { open = false; autoOpened = false; place(); } }, 6000); if (Date.now() > noteT) capEl.textContent = s === 'idle' ? (sharing ? 'Layar dibagikan · bicara saja' : 'Standby') : s === 'listen' ? 'Mendengarkan…' : s === 'think' ? 'Berpikir…' : 'Berbicara…'; }
   function caption(t, kind) { if (!t) return; if (kind === 'user') { capEl.textContent = t; capEl.scrollTop = capEl.scrollHeight; } else if (kind === 'ai') capEl.textContent = t; else capEl.textContent = t; }
-  function note(m, err) { noteT = Date.now() + 5000; capEl.textContent = m; capEl.classList.toggle('err', !!err); setTimeout(() => capEl.classList.remove('err'), 5100); }
-  function approval(ev) { apBox.replaceChildren(...(ev ? [approvalCard(ev)] : [])); if (ev && !open) { open = true; autoOpened = true; place(); } }
-  place(); draw();
-  return { state, caption, note, tag: draw, sync: draw, approval, metrics() {}, destroy() { stopWave(); clearTimeout(holdT); clearTimeout(shareTimer); clearTimeout(closeT); clearTimeout(sizeT); sharing = false; removeEventListener('resize', onResize); document.removeEventListener('keydown', key); isl.remove(); } };
+  function note(m, err) { noteT = Date.now() + 5000; capEl.textContent = m; capEl.classList.toggle('err', !!err); noteEl.textContent = m; noteEl.classList.toggle('err', !!err); setTimeout(() => { capEl.classList.remove('err'); if (noteEl.textContent === m) noteEl.textContent = ''; }, 5100); }
+  function approval(ev) { apBox.replaceChildren(...(ev ? [approvalCard(ev)] : [])); if (ev && !open) { open = true; autoOpened = true; } place(); }
+  place(); draw(); handState().then((s) => paintHand(!!s && !s.disabled)).catch(() => {});
+  return { state, caption, note, tag: draw, sync: draw, approval, metrics() {}, destroy() { stopWave(); clearTimeout(holdT); clearTimeout(shareTimer); clearTimeout(closeT); clearTimeout(sizeT); clearInterval(pollT); clearTimeout(dragT); if (chatOpen) bindVoiceAttach(files, true); sharing = false; removeEventListener('resize', onResize); document.removeEventListener('keydown', key); isl.remove(); } };
 }

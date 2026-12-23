@@ -290,6 +290,7 @@ export function createVoice(o) {
     turn = newTurn(); syncIntent();
     const images = o.mode() === 'live' ? [await o.frame?.(text)].filter(Boolean) : [];   // Live: gambar hanya bila tampilan berubah atau diminta melihat
     const ok = await o.ask(text, { images, mode: o.mode() });
+    if (ok === 'instant') { turn = null; setState('idle'); return; } // sudah dikerjakan tanpa model
     if (!ok) { turn = null; setState('idle'); o.onNote?.('NeVa masih menjawab. Tunggu sebentar atau hentikan dulu.'); }
   }
   const newTurn = () => ({ ss: new Map(), q: [], playing: false, done: false, dead: false, t0: performance.now(), tTok: 0, tAud: 0, said: 0, my: ++token });

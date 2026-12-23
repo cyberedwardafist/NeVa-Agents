@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.6.9 (tambahan) — OpenHand & popup Standby melebar
+
+- Popup Standby melebar; tombol **Layar** menjadi **OpenHand** (DeskDive v0.4.2 lewat MCP). Berbagi layar: tahan pulau ±0,6 detik.
+- Perintah instan tanpa model (scroll, ketik, enter, tab, zoom, kembali), ide dari Freefall, dijalankan DeskDive.
+- Tangkapan layar dari tool MCP kini sampai ke model yang bisa melihat gambar.
+
+## 2.6.9
+
+- **Standby: tombol obrolan membuka tampilan obrolan melebar** (bukan lagi kembali ke jendela penuh). Pulau hanya memanjang ke samping, tingginya tetap. Ada panah kembali di kiri atas (atau Esc), tombol unggah berkas, dan seret & lepas berkas. Jendela penuh lewat tombol ×. Perlu build ulang.
+- **Pengetahuan: graf 3D ditata sebagai tata surya.** NeVa di pusat, tiap jenis punya cincin orbit sendiri; pilihan **Galaksi** (lengan spiral) ada di dok bawah dan tersimpan. Garis keanggotaan folder disembunyikan, tautan lain melengkung ke pusat. Perlu build ulang.
+
 ## 2.6.8
 
 - **Live: bulatan hitam di atas dock hilang** (kotak teks balasan yang kosong tidak digambar lagi).
@@ -7,10 +18,6 @@
 - **Deteksi dan Mesin** jadi satu kontrol; mesin dipilih dari menu, bukan diklik berputar.
 - **Pengaturan → Deteksi (baru):** nyala/mati bawaan, pilih dan unduh mesin.
 - Model deteksi ikut folder data pilihan, tidak lagi di drive sistem. Perlu build ulang.
-
-## 2.6.9
-
-- **Pengetahuan: graf 3D ditata sebagai tata surya.** NeVa di pusat, tiap jenis punya cincin orbit sendiri; pilihan **Galaksi** (lengan spiral) ada di dok bawah dan tersimpan. Garis keanggotaan folder disembunyikan, tautan lain melengkung ke pusat. Perlu build ulang.
 
 ## 2.6.6
 

@@ -185,3 +185,42 @@ html.standby-native body>*:not(.sbi){display:none!important}
 .vo-englbl{max-width:130px;overflow:hidden;text-overflow:ellipsis}
 .vo-detgrp .vo-eng .i{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 @media (max-width:560px){.vo-detgrp .vo-detbtn:first-child span{display:none}.vo-englbl{max-width:90px}}
+
+/* Standby: obrolan menggantikan kartu suara; pulau hanya memanjang ke samping, tingginya tetap. */
+.sbi-card{flex-direction:row;gap:0}
+.sbi-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px}
+.sbi.chatting .sbi-main{display:none}
+.sbi-chat{display:none;position:relative;flex:1;min-width:0;min-height:0;flex-direction:column;gap:8px;cursor:default;text-align:left;
+  --text:#ECE9E1;--muted:#A5A59B;--faint:#6E7470;--line:#343A38;--line2:#454C49;--surface:#1b1d1d;--surface2:#171919;--bg2:#222625;--code:#161818;--accent:#7FB5A4;--accent-soft:#25403B}
+.sbi.chatting .sbi-chat{display:flex}
+.sbi-back{position:absolute;left:0;top:0;z-index:1}
+.sbi-log{padding:0 4px 0 40px;flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:8px;font-size:13px;line-height:1.45;user-select:text;scrollbar-width:thin;scrollbar-color:#454C49 transparent}
+.sbi-msg{flex:none;max-width:100%;min-width:0;overflow-wrap:anywhere;color:var(--text)}
+.sbi-msg.user{align-self:flex-end;max-width:85%;background:#2D3231;padding:5px 10px;border-radius:12px;white-space:pre-wrap}
+.sbi-msg.err{color:#E27B63}
+.sbi-msg.md>:first-child{margin-top:0}.sbi-msg.md>:last-child{margin-bottom:0}
+.sbi-msg.md h1,.sbi-msg.md h2,.sbi-msg.md h3{font-size:1.08em}
+.sbi-empty{margin:auto;max-width:24ch;text-align:center;color:var(--muted)}
+.sbi-compose{display:flex;gap:8px;align-items:center;flex:none}
+.sbi-in{flex:1;min-width:0;height:34px;padding:0 13px;border-radius:17px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.08);color:#ECE9E1;font:13px var(--sans);user-select:text}
+.sbi-in:focus{outline:none;border-color:#7FB5A4}
+.sbi-send,.sbi-up{width:34px;height:34px;flex:none}
+/* berkas menunggu dikirim: satu baris ringkas (pratinjau tidak tersedia di pulau) */
+.sbi-files.attach-row{flex:none;flex-wrap:nowrap;overflow-x:auto;padding:6px 2px 0;gap:8px;scrollbar-width:thin}
+.sbi-files[hidden],.sbi-note:empty{display:none}
+.sbi-files .acard{flex:none;pointer-events:none;height:44px;min-height:0}
+.sbi-files .acard.img{width:44px}.sbi-files .ac-thumb{width:100%;height:100%;object-fit:cover}
+.sbi-files .ac-x{pointer-events:auto;opacity:1}
+.sbi-files .ac-ico{width:32px;height:32px}
+.sbi-note{flex:none;font-size:11.5px;color:#7FB5A4}.sbi-note.err{color:#E27B63}
+.sbi-drop{position:absolute;inset:0;display:none;place-items:center;border:2px dashed #7FB5A4;border-radius:16px;background:rgba(0,0,0,.85);color:#ECE9E1;font-size:14px;pointer-events:none}
+.sbi.dropping .sbi-drop{display:grid}
+
+/* Standby melebar: gelombang + status di kiri, tombol di kanan. */
+.sbi-main{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-auto-rows:min-content;align-content:start;column-gap:14px;row-gap:6px}
+.sbi-main>*{grid-column:1/-1}
+.sbi-main>.sbi-wave{grid-column:1;grid-row:2;height:40px}
+.sbi-main>.sbi-act{grid-column:2;grid-row:2;margin:0;align-items:center}
+.sbi-main>.sbi-act .btn{flex:none}
+.sbi-main .sbi-cap{max-height:2.8em}
+.sbi-act .btn.sbi-hand.on{background:#25403B;border-color:#7FB5A4;color:#9ED3C2}

@@ -50,6 +50,17 @@ export function switchModel(m) {
 export const hasChat = () => !!V;
 export const voiceHost = () => V?.composer || null;
 export const stopAnswer = () => stop();
+/** Isi percakapan yang sedang terbuka (teks saja), untuk panel obrolan Standby. */
+export function transcript(limit = 30) {
+  if (!V) return [];
+  const out = [];
+  for (const el of V.list.children) {
+    if (el.matches('.msg.user')) { const p = parseAttachments(el._text); out.push({ role: 'user', text: [p.text, ...p.files.map((x) => `Lampiran: ${x.name}`)].filter(Boolean).join('\n') }); }
+    else if (el.matches('.msg.ai')) { const text = [...el.querySelectorAll('.md')].filter((m) => !m.closest('details')).map((m) => m._md || '').join('\n\n').trim(); if (text) out.push({ role: 'ai', text }); }
+    else if (el.matches('.callout.err')) out.push({ role: 'err', text: el.firstChild?.textContent || '' });
+  }
+  return out.slice(-limit);
+}
 export const currentChatId = () => V?.chat?.id || null;
 
 /** Kirim pesan dari mode suara. images: dataURL[]; mode: 'voice' | 'live' | 'standby'. */
