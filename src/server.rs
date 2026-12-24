@@ -1982,6 +1982,27 @@ async fn mcp_list(State(st): State<AppState>) -> Res {
     Ok(Json(Value::Array(st.mcp.status(&dir))))
 }
 
+/// Pasang DeskDive (mesin OpenHand) di folder data NeVa bila belum ada. Dipakai tombol OpenHand dan layar pemasangan.
+pub(crate) async fn ensure_deskdive(dir: &std::path::Path) -> Result<PathBuf, String> {
+    let home = dir.join("openhand");
+    let exe = home.join("deskdive.exe");
+    if !exe.is_file() {
+        let script = format!(
+            "$env:DESKDIVE_VERSION='v0.4.2'; $env:DESKDIVE_INSTALL_DIR={}; irm https://raw.githubusercontent.com/lymvista/DeskDive/v0.4.2/scripts/install.ps1 | iex",
+            crate::computer::ps_quote(&crate::home::s(&home))
+        );
+        let r = crate::computer::run_process("powershell", &crate::computer::ps_args(&script), std::time::Duration::from_secs(600)).await;
+        if r.code != 0 || !exe.is_file() {
+            return Err(format!("Pemasangan DeskDive gagal. {}", r.out.chars().take(600).collect::<String>()));
+        }
+    }
+    Ok(exe)
+}
+
+pub(crate) fn deskdive_installed(st: &AppState) -> bool {
+    mcp_dir(st).is_ok_and(|d| d.join("openhand").join("deskdive.exe").is_file())
+}
+
 /// Tombol OpenHand: pasang DeskDive (sekali, di folder data NeVa) lalu nyalakan/matikan server MCP-nya.
 async fn openhand(State(st): State<AppState>, body: Bytes) -> Res {
     let dir = mcp_dir(&st)?;
@@ -1991,39 +2012,125 @@ async fn openhand(State(st): State<AppState>, body: Bytes) -> Res {
         if !cfg!(windows) {
             return Err(ApiError::bad("Pemasangan otomatis OpenHand baru tersedia di Windows."));
         }
-        let home = dir.join("openhand");
-        let exe = home.join("deskdive.exe");
-        if !exe.is_file() {
-            let script = format!(
-                "$env:DESKDIVE_VERSION='v0.4.2'; $env:DESKDIVE_INSTALL_DIR={}; irm https://raw.githubusercontent.com/lymvista/DeskDive/v0.4.2/scripts/install.ps1 | iex",
-                crate::computer::ps_quote(&crate::home::s(&home))
-            );
-            let r = crate::computer::run_process("powershell", &crate::computer::ps_args(&script), std::time::Duration::from_secs(600)).await;
-            if r.code != 0 || !exe.is_file() {
-                return Err(ApiError::bad(&format!("Pemasangan DeskDive gagal. {}", r.out.chars().take(600).collect::<String>())));
-            }
-        }
-        let cfg = mcp::normalize_input(&json!({ "name": "openhand", "command": crate::home::s(&exe), "args": ["mcp"] }))?;
+        let exe = ensure_deskdive(&dir).await.map_err(|e| ApiError::bad(&e))?;
+        let cfg = mcp::normalize_input(&json!({ "name": "openhand", "command": crate::home::s(&exe), "args": ["mcp", "--headless"] }))?;
         st.mcp.save_servers(&dir, cfg).await?;
     } else if known {
         st.mcp.set_disabled(&dir, "openhand", !on).await?;
     }
+    crate::instant::HAND_ON.store(on, std::sync::atomic::Ordering::Relaxed);
     Ok(Json(json!({ "on": on })))
 }
 
-/// Perintah sederhana langsung ke DeskDive. Gagal atau tidak dikenal: `handled: false`, lalu model yang mengerjakan.
+/// Perintah sederhana tanpa model, tunduk pada izin NeVa. `handled: false` = model yang mengerjakan
+/// (dan bila perlu izin, model memunculkan kartu izin seperti biasa).
 async fn openhand_instant(State(st): State<AppState>, body: Bytes) -> Res {
+    use crate::instant::Instant;
     let no = Ok(Json(json!({ "handled": false })));
-    let Some(action) = crate::instant::parse(parse(&body)["text"].as_str().unwrap_or("")) else { return no };
-    let (_tx, mut abort) = tokio::sync::watch::channel(false);
-    let Ok((seen, false, _)) = st.mcp.call("openhand", "desktop_observe", &json!({ "max_size": [640, 400] }), &mut abort).await else { return no };
-    let Some(Ok(meta)) = serde_json::Deserializer::from_str(&seen).into_iter::<Value>().next() else { return no };
-    if meta["envelope"].is_null() {
+    if !crate::instant::HAND_ON.load(std::sync::atomic::Ordering::Relaxed) {
         return no;
     }
-    let args = json!({ "envelope": meta["envelope"], "action": action });
-    let done = matches!(st.mcp.call("openhand", "desktop_act", &args, &mut abort).await, Ok((_, false, _)));
+    let Some(cmd) = crate::instant::parse(parse(&body)["text"].as_str().unwrap_or("")) else { return no };
+    let settings = st.store.load_settings();
+    let trusted = |tool: &str| settings["permissionMode"].as_str() == Some("penuh")
+        || settings["alwaysAllow"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(tool)));
+    let done = match cmd {
+        Instant::Open(app) => {
+            if !cfg!(windows) || !trusted("launch_app") {
+                return no;
+            }
+            let script = crate::computer::launch_script(&app, &[]);
+            crate::computer::run_process("powershell", &crate::computer::ps_args(&script), std::time::Duration::from_secs(20)).await.code == 0
+        }
+        // Membuka situs tidak mengubah apa pun, jadi tidak menunggu izin.
+        Instant::Url(url) => {
+            if !cfg!(windows) {
+                return no;
+            }
+            let script = format!("Start-Process {}", crate::computer::ps_quote(&url));
+            crate::computer::run_process("powershell", &crate::computer::ps_args(&script), std::time::Duration::from_secs(20)).await.code == 0
+        }
+        Instant::Media(key) => {
+            if !cfg!(windows) {
+                return no;
+            }
+            let script = format!("(New-Object -ComObject WScript.Shell).SendKeys([string][char]{key})");
+            crate::computer::run_process("powershell", &crate::computer::ps_args(&script), std::time::Duration::from_secs(20)).await.code == 0
+        }
+        Instant::Play(q) => {
+            if !cfg!(windows) {
+                return no;
+            }
+            // Video pertama dari halaman hasil; bila tidak terbaca, buka halaman hasilnya saja.
+            let search = format!("https://www.youtube.com/results?search_query={q}");
+            let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(6)).build().ok();
+            let page = match client {
+                Some(c) => match c.get(&search).header("accept-language", "id").send().await {
+                    Ok(r) => r.text().await.unwrap_or_default(),
+                    Err(_) => String::new(),
+                },
+                None => String::new(),
+            };
+            let id = regex::Regex::new(r#""videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})""#).ok().and_then(|re| re.captures(&page).map(|c| c[1].to_string()));
+            let url = id.map(|i| format!("https://www.youtube.com/watch?v={i}")).unwrap_or(search);
+            let script = format!("Start-Process {}", crate::computer::ps_quote(&url));
+            crate::computer::run_process("powershell", &crate::computer::ps_args(&script), std::time::Duration::from_secs(20)).await.code == 0
+        }
+        Instant::Act { action, safe } => {
+            if !safe && !trusted("mcp__openhand__desktop_act") {
+                return no;
+            }
+            let (_tx, mut abort) = tokio::sync::watch::channel(false);
+            let Ok((seen, false, _)) = st.mcp.call("openhand", "desktop_observe", &json!({ "max_size": [640, 400] }), &mut abort).await else { return no };
+            let Some(Ok(meta)) = serde_json::Deserializer::from_str(&seen).into_iter::<Value>().next() else { return no };
+            if meta["envelope"].is_null() {
+                return no;
+            }
+            let args = json!({ "envelope": meta["envelope"], "action": action });
+            matches!(st.mcp.call("openhand", "desktop_act", &args, &mut abort).await, Ok((_, false, _)))
+        }
+    };
     Ok(Json(json!({ "handled": done })))
+}
+
+/// Menunggu klik di jendela milik proses lain (maksimal 20 detik), supaya pulau Standby bisa mengecil.
+async fn outside_click() -> Res {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct Point {
+            x: i32,
+            y: i32,
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetAsyncKeyState(key: i32) -> i16;
+            fn GetCursorPos(p: *mut Point) -> i32;
+            fn WindowFromPoint(p: Point) -> isize;
+            fn GetAncestor(window: isize, flag: u32) -> isize;
+            fn GetWindowThreadProcessId(window: isize, pid: *mut u32) -> u32;
+        }
+        let mut was = true;
+        for _ in 0..660 {
+            // SAFETY: fungsi user32 tanpa kepemilikan memori; penunjuk mengarah ke variabel lokal yang valid.
+            let down = unsafe { GetAsyncKeyState(1) } < 0;
+            if down && !was {
+                let outside = unsafe {
+                    let mut p = Point { x: 0, y: 0 };
+                    let mut pid = 0;
+                    GetCursorPos(&mut p) != 0 && GetWindowThreadProcessId(GetAncestor(WindowFromPoint(p), 2), &mut pid) != 0 && pid != std::process::id()
+                };
+                if outside {
+                    return Ok(Json(json!({ "outside": true })));
+                }
+            }
+            was = down;
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+    }
+    #[cfg(not(windows))]
+    tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+    Ok(Json(json!({ "outside": false })))
 }
 
 async fn mcp_add(State(st): State<AppState>, body: Bytes) -> Res {
@@ -2217,6 +2324,7 @@ pub async fn start() -> io::Result<Running> {
         .route("/api/vault/settings", put(vault_settings))
         .route("/api/mcp", get(mcp_list).post(mcp_add))
         .route("/api/openhand", post(openhand))
+        .route("/api/outside-click", get(outside_click))
         .route("/api/openhand/instant", post(openhand_instant))
         .route("/api/mcp/:name", delete(mcp_remove))
         .route("/api/mcp/:name/restart", post(mcp_restart))

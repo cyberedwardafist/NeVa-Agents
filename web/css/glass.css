@@ -99,7 +99,7 @@ button:focus-visible,.nav:focus-visible,a:focus-visible{outline:2px solid var(--
 .page-in{padding-top:6px}
 
 /* tab Pengaturan: pill segmen seperti pengalih mode lama */
-.tabs{display:inline-flex;flex-wrap:nowrap;gap:2px;padding:3px;border:1px solid var(--edge);background:var(--surface);border-radius:14px;margin:6px 0 18px;overflow-x:auto;max-width:100%}
+.tabs{display:inline-flex;flex-wrap:wrap;gap:2px;padding:3px;border:1px solid var(--edge);background:var(--surface);border-radius:14px;margin:6px 0 18px;max-width:100%}
 .tabs button{border:0;border-radius:11px;padding:7px 14px;margin:0;white-space:nowrap}
 .tabs button.on{background:var(--accent);color:var(--accent-ink)}
 .seg{border-color:var(--edge);border-radius:12px}

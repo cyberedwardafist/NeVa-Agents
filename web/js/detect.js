@@ -5,6 +5,8 @@
 //  4. Kotak digambar di <canvas> terpisah di atas video, tiap frame layar (60 fps) memakai pelacak yang menghaluskan + memprediksi,
 //     jadi gerak kotak mulus walau deteksinya 10–30×/dtk.
 //  5. Beban menyesuaikan diri: ukuran gambar dan frekuensi detektor benda naik-turun mengikuti kecepatan mesin.
+import { applyRules } from './detect-rules.js';
+import { toast } from './util.js';
 import { Tracker, mapBox, iou, STYLE } from './detect-core.js';
 import { post } from './api.js';
 
@@ -13,6 +15,9 @@ const IDLE_MS = 90000;               // worker dimatikan bila Live ditutup >90 d
 const DRAW_ORDER = ['body', 'object', 'head', 'hand', 'motion'];
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const BASE = new URL('../vendor/human/', import.meta.url).pathname;
+
+const told = new Map();
+const readRules = () => { try { return JSON.parse(localStorage.getItem('neva.det.rules')) || []; } catch { return []; } };
 
 export function createDetector() {
   let booted = '', worker = null, readyP = null, state = 'off', backend = '', errMsg = '', idleT = 0;
@@ -102,6 +107,8 @@ export function createDetector() {
     const t = (sentAt.get(m.id) ?? now) / 1000, items = m.items.slice(); sentAt.delete(m.id); // waktu pengambilan frame, bukan waktu hasil tiba
     // gerakan yang tidak sama dengan kotak lain ditampilkan sebagai kotak "Gerakan"
     if (!m.global) for (const mb of m.motion || []) if (!items.some((it) => it.kind !== 'motion' && iou(it.box, mb.box) > 0.55)) items.push({ kind: 'motion', label: 'Gerakan', score: mb.score, box: mb.box, act: 1 });
+    // Deteksi buatan pengguna (Pengaturan → Deteksi): ganti nama kotak dan beri tahu, paling sering tiap 30 detik.
+    for (const name of applyRules(items, readRules())) if (now - (told.get(name) || 0) > 30000) { told.set(name, now); toast(`Terdeteksi: ${name}`, 'ok'); }
     tracker.update(items, t, now / 1000);
     for (const it of items) if (it.kind === 'object' && it.score >= 0.6) seen.set(it.cls, it.box);
     if (seen.size && now - lastSave > 10000) { lastSave = now; learn(); }

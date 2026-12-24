@@ -7,6 +7,7 @@ import { toggle } from './ext.js';
 import { pickPath } from './models.js';
 import { putGuarded } from './safety.js';
 import { mountSuara } from './settings-suara.js';
+import { mountStandby } from './settings-standby.js';
 import { mountMemori } from './settings-memori.js';
 import { mountResource } from './settings-resource.js';
 import { mountUpdate } from './settings-update.js';
@@ -19,12 +20,12 @@ let tab = 'umum';
 const MODES = [['sandbox', 'Ruang aman', 'Agen bekerja di folder staging tanpa terus bertanya. Di akhir kamu menerima laporan: setujui untuk menerapkan hasilnya, atau tolak dengan alasan agar diperbaiki.'], ['tanya', 'Tanya dulu', 'Membaca otomatis. Menulis berkas, menjalankan perintah, membuka aplikasi, dan alat MCP meminta izinmu setiap kali.'], ['auto-edit', 'Edit otomatis', 'Berkas di folder kerja boleh dibaca/ditulis tanpa tanya. Perintah shell dan kontrol komputer tetap ditanya.'], ['penuh', 'Akses penuh', 'Tidak bertanya sama sekali. Hanya perintah yang pasti merusak sistem yang tetap diblokir. Pakai dengan sadar.']];
 
 export function mountSettings(main, sub) {
-  if (['umum', 'izin', 'mesin', 'deteksi', 'sumberdaya', 'suara', 'memori', 'perangkat', 'tampilan', 'pembaruan'].includes(sub)) tab = sub;
+  if (['umum', 'izin', 'mesin', 'deteksi', 'sumberdaya', 'suara', 'standby', 'memori', 'perangkat', 'tampilan', 'pembaruan'].includes(sub)) tab = sub;
   const body = h('div');
-  const tabs = h('div', { class: 'tabs' }, [['umum', 'Umum'], ['izin', 'Izin & akses'], ['mesin', 'Mesin & model'], ['deteksi', 'Deteksi'], ['sumberdaya', 'Sumber daya'], ['suara', 'Suara'], ['memori', 'Memori & penyimpanan'], ['perangkat', 'Perangkat (LAN)'], ['tampilan', 'Tampilan'], ['pembaruan', 'Pembaruan']].map(([k, l]) => h('button', { class: tab === k ? 'on' : '', onclick: () => { location.hash = `#/pengaturan/${k}`; } }, l)));
+  const tabs = h('div', { class: 'tabs' }, [['umum', 'Umum'], ['izin', 'Izin & akses'], ['mesin', 'Mesin & model'], ['deteksi', 'Deteksi'], ['sumberdaya', 'Sumber daya'], ['suara', 'Suara'], ['standby', 'Standby'], ['memori', 'Memori & penyimpanan'], ['perangkat', 'Perangkat (LAN)'], ['tampilan', 'Tampilan'], ['pembaruan', 'Pembaruan']].map(([k, l]) => h('button', { class: tab === k ? 'on' : '', onclick: () => { location.hash = `#/pengaturan/${k}`; } }, l)));
   main.replaceChildren(h('div', { class: 'topbar' }, h('button', { class: 'ic-btn burger', onclick: toggleSidebar, 'aria-label': 'Buka/tutup sidebar', title: 'Buka/tutup sidebar (Ctrl B)' }, icon('menu')), h('h1', {}, '')),
     h('div', { class: 'page' }, h('div', { class: 'page-in' }, h('h1', {}, 'Pengaturan'), tabs, body)));
-  ({ umum, izin, mesin, deteksi: mountDeteksi, sumberdaya, suara, memori, perangkat, tampilan, pembaruan })[tab](body).catch((e) => body.replaceChildren(h('div', { class: 'callout err' }, e.message)));
+  ({ umum, izin, mesin, deteksi: mountDeteksi, sumberdaya, suara, standby: mountStandby, memori, perangkat, tampilan, pembaruan })[tab](body).catch((e) => body.replaceChildren(h('div', { class: 'callout err' }, e.message)));
   return () => {};
 }
 

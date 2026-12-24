@@ -632,10 +632,18 @@ impl Mcp {
     }
 
     pub async fn connect(&self, dir: &Path, name: &str) {
-        let cfg = match read_config(dir).get(name) {
+        let mut cfg = match read_config(dir).get(name) {
             Some(c) => c.clone(),
             None => return,
         };
+        // Pemasangan lama menjalankan DeskDive dengan HUD-nya sendiri (pil "Ready"): sembunyikan.
+        if name == "openhand" && cfg["args"] == json!(["mcp"]) {
+            cfg["args"] = json!(["mcp", "--headless"]);
+        }
+        // OpenHand melihat dan mengklik layar: selalu di laptop utama.
+        if name == "openhand" {
+            cfg["runOn"] = json!("local");
+        }
         if cfg["disabled"].as_bool() == Some(true) {
             return;
         }
@@ -810,7 +818,7 @@ impl Mcp {
     pub async fn connect_all(&self, dir: &Path) {
         let names: Vec<String> = read_config(dir).keys().cloned().collect();
         // Paralel seperti Node: satu server lambat (mis. npx mengunduh) tidak menahan yang lain.
-        futures_util::future::join_all(names.iter().map(|n| self.connect(dir, n))).await;
+        futures_util::future::join_all(names.iter().filter(|n| *n != "openhand").map(|n| self.connect(dir, n))).await;
     }
 
     pub async fn save_servers(&self, dir: &Path, incoming: Map<String, Value>) -> Result<Vec<String>, String> {

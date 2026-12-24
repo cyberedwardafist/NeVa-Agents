@@ -22,6 +22,8 @@ use wry::WebViewBuilder;
 enum Cmd {
     Standby(bool),
     Island { w: f64, h: f64 },
+    /// Sub-jendela repo (boleh banyak); isinya kata pencarian repo.
+    Repo(String),
 }
 
 /// Ukuran pulau saat pertama muncul (piksel logis).
@@ -240,6 +242,11 @@ pub fn run(url: String, port: u16, on_close: impl Fn() + 'static) -> ! {
                     let h = v.get("h").and_then(|n| n.as_f64()).unwrap_or(ISLAND_H).clamp(30.0, 900.0);
                     let _ = proxy.send_event(Cmd::Island { w, h });
                 }
+                Some("repo") => {
+                    // Hanya huruf, angka, titik, garis: aman ditempel ke alamat.
+                    let q: String = v.get("q").and_then(|s| s.as_str()).unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric() || "-_.".contains(*c)).take(80).collect();
+                    let _ = proxy.send_event(Cmd::Repo(q));
+                }
                 _ => {}
             }
         })
@@ -260,14 +267,50 @@ pub fn run(url: String, port: u16, on_close: impl Fn() + 'static) -> ! {
         .expect("tidak bisa membuat WebView (WebView2 Runtime terpasang?)");
 
     let mut island = false;
+    let mut subs: Vec<(Window, wry::WebView)> = Vec::new();
+    let sub_base = format!("http://127.0.0.1:{port}");
     // Ukuran pulau terakhir yang diminta halaman (logis).
     let mut isl_size = (ISLAND_W, ISLAND_H);
     // Monitor tempat pulau dipasang: monitor jendela utama saat masuk Standby.
     let mut monitor: Option<MonitorHandle> = None;
 
-    event_loop.run(move |event, _, control_flow| {
+    event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
+            // Menutup sub-jendela hanya menutup jendela itu, bukan NeVa.
+            Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } if subs.iter().any(|s| s.0.id() == window_id) => {
+                subs.retain(|s| s.0.id() != window_id);
+            }
+            Event::WindowEvent { window_id, event: WindowEvent::Resized(_), .. } if subs.iter().any(|s| s.0.id() == window_id) => {
+                if let Some((w, v)) = subs.iter().find(|s| s.0.id() == window_id) {
+                    resync(v, w);
+                }
+            }
+            Event::UserEvent(Cmd::Repo(q)) if subs.len() < 6 => {
+                let step = 32.0 * subs.len() as f64;
+                let b = WindowBuilder::new()
+                    .with_title("Repo — NeVa")
+                    .with_inner_size(LogicalSize::new(520.0, 620.0))
+                    .with_position(tao::dpi::LogicalPosition::new(80.0 + step, 80.0 + step))
+                    .with_minimizable(false) // tanpa tombol taskbar, jendela yang diperkecil akan hilang
+                    .with_always_on_top(true);
+                #[cfg(windows)]
+                let b = {
+                    use tao::platform::windows::WindowBuilderExtWindows;
+                    b.with_skip_taskbar(true)
+                };
+                if let Ok(w) = b.build(target) {
+                    let base = sub_base.clone();
+                    let made = WebViewBuilder::new(&w)
+                        .with_url(&format!("{sub_base}/subrepo.html?q={q}"))
+                        .with_navigation_handler(move |u: String| u.starts_with(&base))
+                        .build();
+                    if let Ok(v) = made {
+                        resync(&v, &w);
+                        subs.push((w, v));
+                    }
+                }
+            }
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 on_close(); // hentikan llama-server dan server MCP sebelum keluar
                 *control_flow = ControlFlow::Exit;

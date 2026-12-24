@@ -32,18 +32,19 @@ struct Def {
 }
 
 /// Naikkan bila katalog bertambah komponen baru: pengguna lama akan melihat layar ini lagi (bila ada yang belum terpasang).
-const REV: u64 = 3; // 2: + mesin gambar & video (stable-diffusion.cpp); 3: mesin gambar & video wajib (model dipilih bebas)
+const REV: u64 = 4; // 2: + mesin gambar & video (stable-diffusion.cpp); 3: mesin gambar & video wajib  (model dipilih bebas); 4: + OpenHand
 
 const GB: u64 = 1_000_000_000;
 const MB: u64 = 1_000_000;
 
 /// Urutan = urutan pemasangan: alat dasar dulu (ComfyUI, suara, dan lainnya memakainya).
-const DEFS: [Def; 10] = [
+const DEFS: [Def; 11] = [
     Def { id: "python", label: "Python", desc: "Python portabel untuk suara, graphify, dan skrip. Tidak menyentuh Python sistem.", group: "wajib", required: true, size: "± 60 MB", bytes: 60 * MB },
     Def { id: "node", label: "Node.js + npm", desc: "node, npm, dan npx. Dipakai server MCP, skill, dan perintah agen.", group: "wajib", required: true, size: "± 100 MB", bytes: 100 * MB },
     Def { id: "uv", label: "uv + uvx", desc: "Pelari paket Python cepat. Dipakai server MCP berbasis Python (mis. Blender).", group: "wajib", required: true, size: "± 60 MB", bytes: 60 * MB },
     Def { id: "git", label: "Git", desc: "Git portabel untuk mengambil repo dan alat. Riwayat tetap di laptop ini.", group: "wajib", required: true, size: "± 130 MB", bytes: 130 * MB },
     Def { id: "sdcpp", label: "Mesin gambar & video (stable-diffusion.cpp)", desc: "Mesin bawaan untuk membuat gambar dan video. Dipasang otomatis; modelnya kamu pilih sendiri di Model → Gambar & video.", group: "media", required: true, size: "± 50 MB", bytes: 50 * MB },
+    Def { id: "openhand", label: "OpenHand (DeskDive)", desc: "Mata dan tangan NeVa di layar: kendali kursor dan keyboard lewat suara di mode Standby.", group: "mesin", required: false, size: "± 50 MB", bytes: 50 * MB },
     Def { id: "llama", label: "Mesin llama.cpp", desc: "Menjalankan model berkas .gguf langsung.", group: "mesin", required: false, size: "± 0,5 GB", bytes: GB / 2 },
     Def { id: "ollama", label: "Ollama", desc: "Menjalankan model dari tautan Ollama.", group: "mesin", required: false, size: "± 4 GB", bytes: 4 * GB },
     Def { id: "suara", label: "Suara: F5-TTS + pendengaran", desc: "Bicara (F5-TTS) dan mendengar (distil-whisper), lengkap dengan PyTorch dan modelnya.", group: "suara", required: false, size: "± 8 GB", bytes: 8 * GB },
@@ -142,13 +143,14 @@ pub(crate) fn have(app: &AppState, id: &str) -> Option<String> {
         "suara" => f5::engine_installed(&app.store).then(|| "Suara".to_string()),
         "sdcpp" => e.and_then(runtimes::sdcpp_installed).map(|v| format!("stable-diffusion.cpp {v}")),
         "comfyui" => comfy::installed(&app.store).then(|| "ComfyUI".to_string()),
+        "openhand" => crate::server::deskdive_installed(app).then(|| "OpenHand".to_string()),
         "box" => wslbox::ready(loc.root.as_deref()).then(|| "Ruang kerja".to_string()),
         _ => None,
     }
 }
 
 fn available(d: &Def) -> bool {
-    d.id != "box" || wslbox::supported()
+    (d.id != "box" || wslbox::supported()) && (d.id != "openhand" || cfg!(windows))
 }
 
 /// Perlu menampilkan layar instalasi tahap 2? Berlaku untuk pemasangan baru DAN pembaruan dari versi lama:
@@ -314,6 +316,10 @@ async fn run_item(app: &AppState, id: &'static str, eng: &Path, rx: &mut watch::
             Ok(format!("stable-diffusion.cpp {v} terpasang"))
         }
         "comfyui" => comfy_job(app, id, rx).await,
+        "openhand" => {
+            let dir = app.store.dir("mcp").ok_or("Pilih lokasi penyimpanan dulu.")?;
+            crate::server::ensure_deskdive(&dir).await.map(|_| "OpenHand terpasang".to_string())
+        }
         "box" => box_job(app, id, rx).await,
         _ => Err("Komponen tidak dikenal.".into()),
     }
@@ -355,7 +361,7 @@ pub fn start(app: &AppState, chosen: &[String]) -> Result<Value, ApiError> {
     let ids: Vec<&'static str> = DEFS
         .iter()
         .filter(|d| d.required || chosen.iter().any(|c| c == d.id))
-        .filter(|d| d.id != "box" || wslbox::supported())
+        .filter(|d| available(d))
         .map(|d| d.id)
         .collect();
     let (tx, rx) = watch::channel(false);

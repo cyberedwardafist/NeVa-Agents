@@ -1,9 +1,56 @@
 # Changelog
 
+## 2.7.0
+
+- Slot paket deteksi: unggah paket.json + model .onnx (YOLOv8/11) atau paket aturan, tanpa memperbarui aplikasi.
+
+- Pengaturan → Deteksi: daftar lengkap yang dikenali dan "deteksi buatanmu" (nama sendiri untuk benda, dengan pemberitahuan di Live).
+
+- Pintasan menjadi catatan petunjuk: cocok di mana saja dalam kalimat; ditambah catatan pesan, email, lampiran, dan balasan.
+
+- Standby: "tambahan perintah" (loudspeaker, video, bisukan mik, volume penuh, layar penuh) yang bisa diubah di Pengaturan.
+
+- Telepon: "telfon/wa <nomor>", angkat, tolak, tutup, bisukan, video call; konfirmasi nama sebelum memanggil; NeVa mengabaikan suara lain selama menelepon.
+
+- Perintah musik: putar/jeda, lagu berikutnya/sebelumnya, volume, dan "putar lagu …" di YouTube tanpa model; Spotify lewat model.
+
+- Perintah instan "cari … di internet/youtube/gmaps", "rute ke …", dan "buka gmaps/youtube/…" membuka peramban tanpa model.
+
+- Standby: sub-jendela repo (bisa lebih dari satu, tidak muncul di taskbar), "chat baru", dan pintasan bawaan tambahan.
+
+- Digabung dengan update 2.6.9: OpenHand otomatis di Standby (tanpa tombol), tombol ikon, klik di luar mengecilkan pulau, Pengaturan → Standby, tangkapan layar MCP ke model vision.
+
+- Layar pemasangan kini memuat OpenHand (DeskDive) dan muncul sekali setelah update bila ada komponen yang belum terpasang.
+- LAN: bila laptop 2 siap (ComfyUI), model chat tidak lagi membuat gambar/video dengan sd-cli di laptop utama.
+- LAN: OpenHand selalu berjalan di laptop utama.
+- Rilis gabungan perubahan OpenHand di bawah ini.
+- Tes daftar tugas disesuaikan dengan perilaku parkir tugas.
+
+## 2.6.9 (cakupan OpenHand)
+
+- OpenHand hanya berlaku di Standby setelah tombolnya diklik; mati saat keluar Standby, DeskDive tidak ikut jalan saat app dibuka.
+- Tab Pengaturan membungkus ke baris baru; kolom angka Sumber daya tidak terpotong. Perlu build ulang.
+
+## 2.6.9 (tanpa sentuh)
+
+- Perintah suara: klik berdasarkan nama, jendela, tab, panah, salin/tempel, simpan.
+- Status OpenHand pulih otomatis setelah aplikasi dibuka ulang. Perlu build ulang.
+
+## 2.6.9 (OpenHand = DeskDive + Freefall, di bawah izin NeVa)
+
+- Perintah instan diperluas dari tata perintah Freefall (buka aplikasi, halaman, maju, muat ulang, dll.).
+- Perintah instan kini tunduk pada izin NeVa: navigasi langsung jalan; ketik, enter, undo, buka aplikasi butuh mode penuh atau "selalu izinkan", selain itu lewat model dan kartu izin.
+
+## 2.6.9 (perbaikan OpenHand)
+
+- DeskDive dijalankan dengan `--headless`: pil "Ready" miliknya tidak muncul lagi.
+- Mode prompt ringan kini tetap membawa tool OpenHand (observe & act). Perlu build ulang.
+
 ## 2.6.9 (tambahan) — OpenHand & popup Standby melebar
 
 - Popup Standby melebar; tombol **Layar** menjadi **OpenHand** (DeskDive v0.4.2 lewat MCP). Berbagi layar: tahan pulau ±0,6 detik.
 - Perintah instan tanpa model (scroll, ketik, enter, tab, zoom, kembali), ide dari Freefall, dijalankan DeskDive.
+- Standby: tombol ikon Bicara/Bisukan, OpenHand otomatis (tombolnya dihapus), klik di luar mengecilkan pulau, teks siaga dihapus, Pengaturan → Standby untuk pintasan, perintah tombol tambahan (spasi, salin, tempel, dll.).
 - Tangkapan layar dari tool MCP kini sampai ke model yang bisa melihat gambar.
 
 ## 2.6.9

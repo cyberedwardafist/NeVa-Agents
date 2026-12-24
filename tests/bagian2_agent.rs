@@ -621,10 +621,14 @@ async fn daftar_tugas_selesai_dibersihkan_di_pesan_berikutnya() {
         }
     };
     assert_eq!(tasks().await.as_array().unwrap().len(), 1);
-    send("dua").await; // daftar selesai dibuang, model membuat daftar baru
-    assert_eq!(tasks().await[0]["text"], "b");
-    send("tiga").await; // belum selesai: tetap ada
-    assert_eq!(tasks().await[0]["text"], "b");
+    let parked = || async { app.api("GET", &format!("/api/chats/{id}"), None).await.1["tasksParked"].clone() };
+    send("dua").await; // daftar selesai dibuang; daftar baru yang belum selesai diparkir di akhir giliran
+    assert_eq!(tasks().await, json!([]));
+    assert_eq!(parked().await[0]["text"], "b");
+    send("tiga").await; // pesan tak berhubungan: tetap terparkir
+    assert_eq!(parked().await[0]["text"], "b");
+    send("lanjutkan").await; // dipulihkan, lalu diparkir lagi karena masih belum selesai
+    assert_eq!(parked().await[0]["text"], "b");
 }
 
 #[tokio::test]

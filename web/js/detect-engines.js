@@ -1,5 +1,6 @@
 // Mesin deteksi benda tambahan (Transformers.js + model ONNX dari Hugging Face). Tubuh & tangan tetap oleh mesin bawaan.
 import { loadYolox } from './yolox.js';
+import { loadPack } from './detect-packs.js';
 
 export const ENGINES = [
   { id: 'human', desc: 'Paling ringan, langsung siap tanpa unduhan', name: 'Bawaan' },
@@ -12,6 +13,7 @@ export const ENGINES = [
 ];
 
 export async function loadEngine(id) {
+  if (id?.startsWith('paket:')) return loadPack(id, self.navigator.gpu ? 'webgpu' : 'wasm');
   const e = ENGINES.find((x) => x.id === id);
   if (!e?.repo) return null;
   const plan = await fetch(`/api/detect/plan?repo=${encodeURIComponent(e.repo)}`).then((r) => r.json()).catch(() => ({}));

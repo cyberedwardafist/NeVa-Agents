@@ -224,3 +224,8 @@ html.standby-native body>*:not(.sbi){display:none!important}
 .sbi-main>.sbi-act .btn{flex:none}
 .sbi-main .sbi-cap{max-height:2.8em}
 .sbi-act .btn.sbi-hand.on{background:#25403B;border-color:#7FB5A4;color:#9ED3C2}
+
+.sbi-act .btn.sbi-ico{width:44px;height:44px;padding:0;justify-content:center}
+.sbi-act .btn.sbi-ico.off,.sbi-act .btn.sbi-ico[aria-pressed=true]{background:#46201F;border-color:#C9706B;color:#F0A8A4}
+.sbs-row{display:grid;grid-template-columns:160px minmax(0,1fr) auto;gap:8px;margin-bottom:8px}
+@media (max-width:600px){.sbs-row{grid-template-columns:1fr}}

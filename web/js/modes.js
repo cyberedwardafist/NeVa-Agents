@@ -4,6 +4,7 @@
 //  Standby = pulau kecil melayang di tepi layar, siaga menunggu kata panggil; tahan = bagikan layar
 import { h, icon, markSvg, toast, menu } from './util.js';
 import { S, on, emit, activeModel } from './store.js';
+import { withShortcut } from './standby.js';
 import { get, post, put } from './api.js';
 import { createVoice, loadCfg, saveCfg } from './voice.js';
 import { toggleSidebar } from './sidebar.js';
@@ -186,7 +187,28 @@ async function ask(text, extra) {
     const yes = /\b(izinkan|boleh|iya|ya|oke|ok|lanjut(kan)?|setuju)\b/.test(t), no = /\b(tolak|jangan|tidak|batal|nggak|gak)\b/.test(t);
     if (yes !== no) { const a = pendingApproval; pendingApproval = null; ui?.approval(null); await a.answer(yes ? 'allow' : 'deny').catch(() => {}); return true; }
   }
-  if (handOn && modes.current === 'standby' && (await post('/api/openhand/instant', { text }).catch(() => null))?.handled) return 'instant';
+  if (modes.current === 'standby' && !extra?.internal) {
+    const said = text.trim().replace(/^(hai |hey )?neva[, ]*/i, '').replace(/^tolong /i, '').replace(/[.!?]+$/, '');
+    if (/^(chat|percakapan|obrolan) baru$|^tambah (chat|percakapan|obrolan)$/i.test(said)) { location.hash = '#/baru'; return 'instant'; }
+    const repo = said.match(/^(buka|lihat|tampilkan|jalankan) repo(?: (.+))?$/i);
+    if (repo) {
+      win({ cmd: 'repo', q: (repo[2] || '').replace(/\s+/g, '-').toLowerCase() });
+      if (repo[1].toLowerCase() !== 'jalankan') return 'instant';       // "jalankan" diteruskan ke model
+    }
+  }
+  if (modes.current === 'standby' && !extra?.internal) {
+    text = text.replace(/\b(telepon|telpon)\b/gi, 'telfon').replace(/\btutup telfon\b/i, 'tutup telepon').replace(/\btolak telfon\b/i, 'tolak telepon').replace(/\bmik telfon\b/i, 'mik telepon');
+    const t = text.toLowerCase().replace(/^(hai |hey )?neva[, ]*/, '').replace(/[.!?]+$/, '').trim();
+    if (/^(tutup telepon|selesai telepon|tolak telepon)$/.test(t)) { calling = 0; askedCall = false; if (t === 'selesai telepon') return 'instant'; }
+    else if (/^angkat\b/.test(t) || (askedCall && /^(ya|iya|oke|ok|panggil)$/.test(t))) { calling = Date.now(); askedCall = false; }
+    else if (/^(telfon|video call) /.test(t)) askedCall = true;
+    else if (Date.now() - calling < CALL_MS && !/^matikan mik telepon$/.test(t)) return 'instant'; // obrolan telepon bukan perintah
+    else askedCall = false;
+  }
+  // Perintah instan dulu (tanpa model). Yang membawa “tambahan” diserahkan ke model supaya semuanya dikerjakan.
+  const short = modes.current === 'standby' && !extra?.internal ? withShortcut(text, S.state.settings?.voice?.standbyShortcuts, S.state.settings?.voice?.standbyExtras) : null;
+  if (handOn && modes.current === 'standby' && !extra?.internal && !short?.includes('Kerjakan juga') && (await post('/api/openhand/instant', { text }).catch(() => null))?.handled) return 'instant';
+  if (short) text = short;
   if (modes.current === 'live' && !extra?.internal) {                // perintah suara: "rekam" / "berhenti merekam"
     const rc = recCommand(text); if (rc === 'start') return recStart(); if (rc === 'stop') return recStop();
     if (rec.on) rec.said.push(text.trim().slice(0, 80));
@@ -194,6 +216,8 @@ async function ask(text, extra) {
   if (!hasChat()) { location.hash = '#/baru'; for (let i = 0; i < 20 && !hasChat(); i++) await new Promise((r) => setTimeout(r, 50)); }
   return chatAsk(text, { source: media.kind || '', ...extra });
 }
+let calling = 0, askedCall = false; // selama menelepon NeVa diam, kecuali untuk perintah telepon
+const CALL_MS = 30 * 60000;
 let handOn = false; // tombol OpenHand di Standby
 function engine() {
   if (eng) return eng;
@@ -253,6 +277,7 @@ export async function enter(mode) {
     let viaHelper = false; try { const v = await get('/api/lan'); viaHelper = !!(v && v.mode === 2 && v.voice && v.helper?.stt); } catch { /* anggap tidak ada pembantu */ }
     if (!viaHelper && ui) ui.note('Pengenalan suara belum disiapkan — buka Pengaturan → Suara.', true);
   });
+  if (prev === 'standby' && mode !== 'standby') post('/api/openhand', { on: false }).catch(() => {});
   if (NATIVE && prev === 'standby' && mode !== 'standby') { rootEl.classList.remove('standby-native'); win({ cmd: 'standby', on: false }); }
   if (mode === 'standby') {
     stopMedia(); ui = buildIsland();
@@ -272,6 +297,7 @@ export function leave() {
   if (modes.current === 'chat') return;
   const wasStandby = modes.current === 'standby';
   teardownUi(); stopMedia(); modes.current = 'chat'; eng?.stop(); redrawSwitches();
+  if (wasStandby) post('/api/openhand', { on: false }).catch(() => {});
   if (NATIVE && wasStandby) { rootEl.classList.remove('standby-native'); win({ cmd: 'standby', on: false }); }
 }
 function teardownUi() { ui?.destroy(); ui = null; }
@@ -359,7 +385,7 @@ function tagText() {
     if (!cfg.muted && !(cfg.wake && e.intent() !== 'off')) return { t: media.kind === 'screen' ? 'Layar dibagikan' : 'Kamera aktif', c: 'seen' };
   }
   if (cfg.muted) return { t: 'Mikrofon dibisukan', c: 'mute' };
-  if (cfg.wake && e.intent() !== 'off' || (modes.current === 'standby' && e.micInfo().open)) { const left = Math.ceil(e.awakeLeft() / 1000); return left ? { t: `Terbangun · ${left} dtk`, c: 'awake' } : { t: `Siaga — ucapkan “Hai ${wakeWord()}”`, c: 'standby' }; }
+  if (cfg.wake && e.intent() !== 'off' || (modes.current === 'standby' && e.micInfo().open)) { const left = Math.ceil(e.awakeLeft() / 1000); return left ? { t: `Terbangun · ${left} dtk`, c: 'awake' } : modes.current === 'standby' ? { t: '', c: '' } : { t: `Siaga — ucapkan “Hai ${wakeWord()}”`, c: 'standby' }; }
   return { t: '', c: '' };
 }
 const metricText = () => { if (!cfg.debug || !eng) return ''; const m = eng.metrics, f = (l, v) => (v ? `${l} ${v >= 1000 ? (v / 1000).toFixed(1) + ' dtk' : Math.round(v) + ' ms'}` : ''); return [f('STT', m.stt), f('token pertama', m.llm), f('suara pertama', m.first), m.barge ? `menyela ${m.barge}×` : ''].filter(Boolean).join(' · ') || 'latensi: belum ada data'; };
@@ -606,19 +632,24 @@ function buildIsland() {
   const cv = h('canvas', { class: 'sbi-wave' });
   const nameEl = h('b', { class: 'sbi-name' }, 'NeVa'), capEl = h('div', { class: 'sbi-cap' }, 'Standby'), tagEl = h('div', { class: 'sbi-tag' });
   const apBox = h('div', { class: 'sbi-ap' });
-  let actEl = null, handBtn = null, handBusy = false;
-  const paintHand = (on) => { handOn = on; handBtn.classList.toggle('on', on); handBtn.setAttribute('aria-pressed', String(on)); };
-  const handState = async () => (await get('/api/mcp')).find((s) => s.name === 'openhand');
-  async function toggleHand() {
-    if (handBusy) return;
-    handBusy = true; handBtn.disabled = true;
+  let actEl = null;
+  // Standby otomatis menyalakan OpenHand (pasang sekali bila belum ada).
+  async function enableHand() {
     try {
-      const cur = await handState(), on = !cur || !!cur.disabled;
-      note(on && !cur ? 'Memasang OpenHand (sekali saja)…' : on ? 'Menyalakan OpenHand…' : 'Mematikan OpenHand…');
-      await post('/api/openhand', { on });
-      paintHand(on); note(on ? 'OpenHand aktif. Ucapkan perintahmu.' : 'OpenHand mati.');
+      const cur = (await get('/api/mcp')).find((x) => x.name === 'openhand');
+      if (!cur) note('Memasang OpenHand (sekali saja)…');
+      await post('/api/openhand', { on: true }); // selalu: ini juga yang menjalankan DeskDive
+      handOn = true;
     } catch (e) { note(`OpenHand gagal: ${e.message}`, true); }
-    finally { handBusy = false; handBtn.disabled = false; }
+  }
+  // Klik di aplikasi lain atau di desktop: pulau mengecil.
+  let gone = false;
+  async function watchOutside() {
+    while (!gone) {
+      const r = await get('/api/outside-click').catch(() => null);
+      if (!r) return;
+      if (r.outside && !gone && open && !apBox.childElementCount) { open = false; tucked = false; autoOpened = false; clearTimeout(closeT); setChat(false); place(); }
+    }
   }
   const lblEl = h('span', { class: 'sbi-lbl' }, 'NeVa');
   // panel obrolan di sebelah kanan: isinya percakapan yang sama dengan halaman chat
@@ -639,11 +670,11 @@ function buildIsland() {
     h('div', { class: 'sbi-card' }, h('div', { class: 'sbi-main' }, h('div', { class: 'sbi-top' }, markSvg('sbi-mark'), nameEl, h('span', { class: 'sp' }),
       chatBtn, h('button', { class: 'sbi-x', title: 'Tutup Standby, kembali ke aplikasi', onclick: (e) => { e.stopPropagation(); leave(); } }, icon('x'))),
       cv, capEl, tagEl, apBox,
-      actEl = h('div', { class: 'sbi-act' }, h('button', { class: 'btn', onclick: (e) => { e.stopPropagation(); micAction(); } }, icon('mic'), 'Bicara'), h('button', { class: 'btn', title: 'Bisukan / bunyikan mikrofon', onclick: (e) => {
+      actEl = h('div', { class: 'sbi-act' }, h('button', { class: 'btn sbi-ico', title: 'Bicara / beri perintah', 'aria-label': 'Bicara', onclick: (e) => { e.stopPropagation(); micAction(); } }, icon('nvtalk')), h('button', { class: 'btn sbi-ico', title: 'Bisukan / bunyikan mikrofon', 'aria-label': 'Bisukan mikrofon', 'aria-pressed': String(!!cfg.muted), onclick: (e) => {
         e.stopPropagation(); cfg.muted = !cfg.muted; save(); eng.applyCfg();
-        e.currentTarget.replaceChildren(icon(cfg.muted ? 'micoff' : 'mic'), cfg.muted ? 'Bunyikan' : 'Bisu');
+        e.currentTarget.setAttribute('aria-pressed', String(!!cfg.muted)); e.currentTarget.title = cfg.muted ? 'Bunyikan mikrofon' : 'Bisukan mikrofon';
         if (cfg.muted) eng.cancel(); else if (cfg.auto && !isBusy()) eng.listen();
-      } }, icon(cfg.muted ? 'micoff' : 'mic'), cfg.muted ? 'Bunyikan' : 'Bisu'), handBtn = h('button', { class: 'btn sbi-hand', 'aria-pressed': 'false', title: 'OpenHand: kendalikan kursor dan keyboard lewat suara', onclick: (e) => { e.stopPropagation(); toggleHand(); } }, icon('screen'), 'OpenHand'))), chatBox)));
+      } }, icon('nvmicoff'))), chatBox)));
   document.body.append(isl);
   const stopWave = wave(cv, () => eng?.state || 'idle');
 
@@ -758,6 +789,6 @@ function buildIsland() {
   function caption(t, kind) { if (!t) return; if (kind === 'user') { capEl.textContent = t; capEl.scrollTop = capEl.scrollHeight; } else if (kind === 'ai') capEl.textContent = t; else capEl.textContent = t; }
   function note(m, err) { noteT = Date.now() + 5000; capEl.textContent = m; capEl.classList.toggle('err', !!err); noteEl.textContent = m; noteEl.classList.toggle('err', !!err); setTimeout(() => { capEl.classList.remove('err'); if (noteEl.textContent === m) noteEl.textContent = ''; }, 5100); }
   function approval(ev) { apBox.replaceChildren(...(ev ? [approvalCard(ev)] : [])); if (ev && !open) { open = true; autoOpened = true; } place(); }
-  place(); draw(); handState().then((s) => paintHand(!!s && !s.disabled)).catch(() => {});
-  return { state, caption, note, tag: draw, sync: draw, approval, metrics() {}, destroy() { stopWave(); clearTimeout(holdT); clearTimeout(shareTimer); clearTimeout(closeT); clearTimeout(sizeT); clearInterval(pollT); clearTimeout(dragT); if (chatOpen) bindVoiceAttach(files, true); sharing = false; removeEventListener('resize', onResize); document.removeEventListener('keydown', key); isl.remove(); } };
+  place(); draw(); enableHand(); if (NATIVE) watchOutside();
+  return { state, caption, note, tag: draw, sync: draw, approval, metrics() {}, destroy() { stopWave(); clearTimeout(holdT); clearTimeout(shareTimer); clearTimeout(closeT); clearTimeout(sizeT); clearInterval(pollT); clearTimeout(dragT); if (chatOpen) bindVoiceAttach(files, true); sharing = false; removeEventListener('resize', onResize); gone = true; handOn = false; document.removeEventListener('keydown', key); isl.remove(); } };
 }
