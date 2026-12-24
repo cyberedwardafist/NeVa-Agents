@@ -141,6 +141,11 @@ fn sign_req(key: &str, method: &str, path: &str, ts: &str, nonce: &str, body: &[
     hmac(key, &[format!("req\n{method}\n{path}\n{ts}\n{nonce}\n{}", sha(body)).as_bytes()])
 }
 
+/// Tanda tangan kepala: dicek SEBELUM badan dibaca, supaya pihak tanpa kunci tidak bisa membuat laptop 2 menampung data.
+fn sign_pre(key: &str, method: &str, path: &str, ts: &str, nonce: &str, len: usize) -> String {
+    hmac(key, &[format!("pre\n{method}\n{path}\n{ts}\n{nonce}\n{len}").as_bytes()])
+}
+
 fn sign_res(key: &str, nonce: &str, status: u16, body: &[u8]) -> String {
     hmac(key, &[format!("res\n{nonce}\n{status}\n").as_bytes(), body])
 }
@@ -488,9 +493,14 @@ async fn guard(State(st): State<AppState>, ConnectInfo(peer): ConnectInfo<Socket
     if ts.parse::<u64>().map_or(true, |t| now_s().abs_diff(t) > 600) || nonce.len() < 32 {
         return deny();
     }
+    let [len, pre] = ["x-neva-len", "x-neva-pre"].map(|n| req.headers().get(n).and_then(|v| v.to_str().ok()).unwrap_or("").to_string());
+    let Some(len) = len.parse::<usize>().ok().filter(|n| *n <= MAX_BODY) else { return deny() };
+    if !same(&pre, &sign_pre(&key, &method, &path, &ts, &nonce, len)) || !nonce_fresh(&nonce) {
+        return deny();
+    }
     let (parts, body) = req.into_parts();
-    let Ok(body) = axum::body::to_bytes(body, MAX_BODY).await else { return deny() };
-    if !same(&sig, &sign_req(&key, &method, &path, &ts, &nonce, &body)) || !nonce_fresh(&nonce) {
+    let Ok(body) = axum::body::to_bytes(body, len).await else { return deny() };
+    if !same(&sig, &sign_req(&key, &method, &path, &ts, &nonce, &body)) {
         return deny();
     }
     {
@@ -789,7 +799,9 @@ pub(crate) async fn call_timed(addr: SocketAddr, key: &str, method: reqwest::Met
     let client = reqwest::Client::builder().no_proxy().connect_timeout(Duration::from_millis(1200)).timeout(timeout).build().map_err(|e| e.to_string())?;
     let (ts, nonce) = (now_s().to_string(), config::new_token());
     let sig = sign_req(key, method.as_str(), path, &ts, &nonce, &body);
-    let mut rb = client.request(method, format!("http://{addr}{path}")).header("x-neva-ts", ts).header("x-neva-nonce", &nonce).header("x-neva-sig", sig);
+    let pre = sign_pre(key, method.as_str(), path, &ts, &nonce, body.len());
+    let len = body.len().to_string();
+    let mut rb = client.request(method, format!("http://{addr}{path}")).header("x-neva-ts", ts).header("x-neva-nonce", &nonce).header("x-neva-sig", sig).header("x-neva-len", len).header("x-neva-pre", pre);
     if is_json_path(path) {
         rb = rb.header("content-type", "application/json");
     }

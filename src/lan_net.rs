@@ -423,6 +423,9 @@ pub(crate) fn netsh_dhcp_command(adapter: &str) -> String {
 }
 
 /// Argumen `netsh` untuk satu aturan masuk (dipakai langsung tanpa shell, jadi tidak perlu kutip).
+/// Hanya subnet sendiri + rentang Tailscale/CGNAT, jadi port tidak terbuka untuk jaringan lain.
+const REMOTE_IPS: &str = "localsubnet,100.64.0.0/10";
+
 pub(crate) fn netsh_rule_args(proto: &str, port: u16, exe: &str) -> Vec<String> {
     let mut a: Vec<String> = ["advfirewall", "firewall", "add", "rule"].iter().map(|s| s.to_string()).collect();
     a.push(format!("name={RULE_NAME}"));
@@ -430,6 +433,7 @@ pub(crate) fn netsh_rule_args(proto: &str, port: u16, exe: &str) -> Vec<String> 
     a.push(format!("protocol={proto}"));
     a.push(format!("localport={port}"));
     a.push("profile=any".to_string());
+    a.push(format!("remoteip={REMOTE_IPS}"));
     if !exe.is_empty() {
         a.push(format!("program={exe}"));
     }
@@ -438,14 +442,16 @@ pub(crate) fn netsh_rule_args(proto: &str, port: u16, exe: &str) -> Vec<String> 
 
 /// Perintah yang bisa disalin ke PowerShell Administrator bila NeVa tidak bisa membuat aturan sendiri.
 pub(crate) fn firewall_command(port: u16, exe: &str) -> String {
-    ["TCP", "UDP"]
+    let add = ["TCP", "UDP"]
         .iter()
         .map(|p| {
             let prog = if exe.is_empty() { String::new() } else { format!(" program=\"{exe}\"") };
-            format!("netsh advfirewall firewall add rule name=\"{RULE_NAME}\" dir=in action=allow protocol={p} localport={port} profile=any{prog}")
+            format!("netsh advfirewall firewall add rule name=\"{RULE_NAME}\" dir=in action=allow protocol={p} localport={port} profile=any remoteip={REMOTE_IPS}{prog}")
         })
         .collect::<Vec<_>>()
-        .join("; ")
+        .join("; ");
+    // Aturan lama yang lebih longgar dibuang dulu.
+    format!("netsh advfirewall firewall delete rule name=\"{RULE_NAME}\"; {add}")
 }
 
 pub(crate) fn private_profile_command(adapter: &str) -> String {
@@ -458,7 +464,7 @@ pub(crate) fn rule_ok(show_output: &str, port: u16, exe: &str) -> bool {
     let t = show_output.to_lowercase();
     let port_ok = regex::Regex::new(&format!(r"\b{port}\b")).map(|re| re.is_match(&t)).unwrap_or(false);
     let exe_ok = exe.is_empty() || t.matches(&exe.to_lowercase()).count() >= 2;
-    port_ok && exe_ok && t.contains("tcp") && t.contains("udp")
+    port_ok && exe_ok && t.contains("100.64.0.0") && t.contains("tcp") && t.contains("udp")
 }
 
 static FIREWALL: Mutex<&'static str> = Mutex::new("unknown");
@@ -961,7 +967,8 @@ mod tests {
         assert!(a.contains(&"protocol=TCP".to_string()) && a.contains(&"localport=8899".to_string()) && a.contains(&"profile=any".to_string()));
         assert_eq!(a.last().unwrap(), "program=C:\\Neva Agents\\neva-agents.exe");
         let c = firewall_command(8899, "C:\\Neva Agents\\neva-agents.exe");
-        assert_eq!(c.matches("netsh advfirewall").count(), 2);
+        assert_eq!(c.matches("netsh advfirewall").count(), 3);
+        assert_eq!(c.matches("remoteip=localsubnet,100.64.0.0/10").count(), 2);
         assert!(c.contains("protocol=UDP") && c.contains("program=\"C:\\Neva Agents\\neva-agents.exe\""));
         assert!(!netsh_rule_args("UDP", 8899, "").iter().any(|x| x.starts_with("program=")));
         assert!(private_profile_command("Ethernet").contains("-NetworkCategory Private"));
@@ -970,8 +977,9 @@ mod tests {
     #[test]
     fn aturan_firewall_dikenali_dari_keluaran_netsh() {
         let exe = "C:\\Neva\\neva-agents.exe";
-        let out = "Rule Name: NeVa LAN\nProtocol: TCP\nLocalPort: 8899\nProgram: C:\\Neva\\neva-agents.exe\n\nRule Name: NeVa LAN\nProtocol: UDP\nLocalPort: 8899\nProgram: c:\\neva\\NEVA-AGENTS.exe\n";
+        let out = "Rule Name: NeVa LAN\nProtocol: TCP\nLocalPort: 8899\nRemoteIP: LocalSubnet,100.64.0.0/10\nProgram: C:\\Neva\\neva-agents.exe\n\nRule Name: NeVa LAN\nProtocol: UDP\nLocalPort: 8899\nRemoteIP: LocalSubnet,100.64.0.0/10\nProgram: c:\\neva\\NEVA-AGENTS.exe\n";
         assert!(rule_ok(out, 8899, exe));
+        assert!(!rule_ok(&out.replace("LocalSubnet,100.64.0.0/10", "Any"), 8899, exe), "aturan lama yang longgar diganti");
         assert!(!rule_ok(out, 9000, exe), "port lain");
         assert!(!rule_ok(out, 8899, "D:\\lain.exe"), "program lain");
         assert!(!rule_ok("No rules match the specified criteria.", 8899, exe));

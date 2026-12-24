@@ -290,8 +290,9 @@ export async function enter(mode) {
     if (mode === 'voice') stopMedia();
   }
   ui.state(e.state); redrawSwitches(); prewarm();
-  // Voice, Live & Standby langsung mendengarkan begitu dibuka, seperti mengobrol: tidak perlu mengetuk mikrofon dulu.
-  if (cfg.auto && !cfg.muted && e.state === 'idle' && !isBusy()) e.listen();
+  // Voice & Live langsung mendengarkan begitu dibuka. Standby menunggu kata panggil (atau tombol Bicara).
+  if (mode === 'standby') { if (e.state === 'listen') e.cancel(); }
+  else if (cfg.auto && !cfg.muted && e.state === 'idle' && !isBusy()) e.listen();
 }
 export function leave() {
   if (modes.current === 'chat') return;
@@ -673,8 +674,8 @@ function buildIsland() {
       actEl = h('div', { class: 'sbi-act' }, h('button', { class: 'btn sbi-ico', title: 'Bicara / beri perintah', 'aria-label': 'Bicara', onclick: (e) => { e.stopPropagation(); micAction(); } }, icon('nvtalk')), h('button', { class: 'btn sbi-ico', title: 'Bisukan / bunyikan mikrofon', 'aria-label': 'Bisukan mikrofon', 'aria-pressed': String(!!cfg.muted), onclick: (e) => {
         e.stopPropagation(); cfg.muted = !cfg.muted; save(); eng.applyCfg();
         e.currentTarget.setAttribute('aria-pressed', String(!!cfg.muted)); e.currentTarget.title = cfg.muted ? 'Bunyikan mikrofon' : 'Bisukan mikrofon';
-        if (cfg.muted) eng.cancel(); else if (cfg.auto && !isBusy()) eng.listen();
-      } }, icon('nvmicoff'))), chatBox)));
+        if (cfg.muted) eng.cancel(); else eng.applyCfg(); // Standby: kembali menunggu kata panggil
+      } }, icon('nvmicoff'))), chatBox))));
   document.body.append(isl);
   const stopWave = wave(cv, () => eng?.state || 'idle');
 

@@ -1982,15 +1982,26 @@ async fn mcp_list(State(st): State<AppState>) -> Res {
     Ok(Json(Value::Array(st.mcp.status(&dir))))
 }
 
+const DESKDIVE_URL: &str = "https://github.com/lymvista/DeskDive/releases/download/v0.4.2/deskdive-x86_64-pc-windows-msvc.zip";
+const DESKDIVE_SHA256: &str = "1f327ca41c5c63f5c1246e41d80a4d2813bb3d4949fbf4a8949c67f90bc01003";
+
+/// Unduh rilis yang dikunci, cocokkan hash milik NeVa, baru diekstrak. Tidak menjalankan skrip dari internet.
+fn deskdive_script(home: &str) -> String {
+    let dir = crate::computer::ps_quote(home);
+    format!(
+        "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; $d={dir}; New-Item -ItemType Directory -Force -Path $d | Out-Null; \
+         $z=Join-Path $d 'deskdive.zip'; Invoke-WebRequest -UseBasicParsing -Uri '{DESKDIVE_URL}' -OutFile $z; \
+         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $z).Hash -ne '{DESKDIVE_SHA256}') {{ Remove-Item -LiteralPath $z; throw 'SHA256 DeskDive tidak cocok, pemasangan dibatalkan.' }}; \
+         Expand-Archive -LiteralPath $z -DestinationPath $d -Force; Remove-Item -LiteralPath $z"
+    )
+}
+
 /// Pasang DeskDive (mesin OpenHand) di folder data NeVa bila belum ada. Dipakai tombol OpenHand dan layar pemasangan.
 pub(crate) async fn ensure_deskdive(dir: &std::path::Path) -> Result<PathBuf, String> {
     let home = dir.join("openhand");
     let exe = home.join("deskdive.exe");
     if !exe.is_file() {
-        let script = format!(
-            "$env:DESKDIVE_VERSION='v0.4.2'; $env:DESKDIVE_INSTALL_DIR={}; irm https://raw.githubusercontent.com/lymvista/DeskDive/v0.4.2/scripts/install.ps1 | iex",
-            crate::computer::ps_quote(&crate::home::s(&home))
-        );
+        let script = deskdive_script(&crate::home::s(&home));
         let r = crate::computer::run_process("powershell", &crate::computer::ps_args(&script), std::time::Duration::from_secs(600)).await;
         if r.code != 0 || !exe.is_file() {
             return Err(format!("Pemasangan DeskDive gagal. {}", r.out.chars().take(600).collect::<String>()));

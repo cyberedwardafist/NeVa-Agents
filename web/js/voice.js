@@ -1,6 +1,6 @@
 // Mesin suara di sisi browser: mikrofon selalu dipantau (VAD adaptif), rekam → STT, jawaban dibacakan per kalimat selagi model masih
 // menulis, menyela (barge-in), kata panggil, tahan-untuk-bicara. Tanpa DOM; tampilan ada di modes.js.
-import { SentenceStream, Vad, SENS, encodeWav, wakeMatch } from './voice-core.js';
+import { SentenceStream, Vad, SENS, encodeWav, wakeMatch, shouldRelisten } from './voice-core.js';
 
 const KEY = 'neva.voice.v1';
 export const DEF = { auto: true, bargeIn: true, wake: false, wakeGreeting: false, wakeWindow: 20, ptt: true, sens: 'normal', hangover: 900, maxUtter: 30, preStt: true, fastEnd: true, segMs: 2000, liveSub: true,
@@ -290,7 +290,7 @@ export function createVoice(o) {
     turn = newTurn(); syncIntent();
     const images = o.mode() === 'live' ? [await o.frame?.(text)].filter(Boolean) : [];   // Live: gambar hanya bila tampilan berubah atau diminta melihat
     const ok = await o.ask(text, { images, mode: o.mode() });
-    if (ok === 'instant') { turn = null; setState('idle'); return; } // sudah dikerjakan tanpa model
+    if (ok === 'instant') { turn = null; setState('idle'); if (o.mode() === 'standby') afterIdle(true); return; } // sudah dikerjakan tanpa model
     if (!ok) { turn = null; setState('idle'); o.onNote?.('NeVa masih menjawab. Tunggu sebentar atau hentikan dulu.'); }
   }
   const newTurn = () => ({ ss: new Map(), q: [], playing: false, done: false, dead: false, t0: performance.now(), tTok: 0, tAud: 0, said: 0, my: ++token });
@@ -341,9 +341,10 @@ export function createVoice(o) {
   const handsFree = () => cfg().auto && !cfg().muted && ['voice', 'live', 'standby'].includes(o.mode());
   function afterIdle(timeout) {
     if (!E.active) return;
+    const standby = o.mode() === 'standby';
+    if ((standby ? !timeout : awake() > 0 && !timeout)) awakeUntil = Date.now() + cfg().wakeWindow * 1000;
     const aw = awake() > 0;
-    if (aw && !timeout) awakeUntil = Date.now() + cfg().wakeWindow * 1000;
-    if (aw || (cfg().auto && !timeout) || handsFree()) setTimeout(() => { if (E.active && E.state === 'idle' && !cfg().muted && !o.isBusy()) listen({ noSpeechMs: Math.min(9000, Math.max(3000, awake() || 9000)) }); }, 350);
+    if (shouldRelisten({ standby, awake: aw, auto: cfg().auto, handsFree: handsFree(), timeout })) setTimeout(() => { if (E.active && E.state === 'idle' && !cfg().muted && !o.isBusy()) listen({ noSpeechMs: Math.min(9000, Math.max(3000, awake() || 9000)) }); }, 350);
     else o.onTag?.();
   }
 

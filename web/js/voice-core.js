@@ -213,3 +213,9 @@ function encodeWav(chunks, srcRate, dstRate) {
 
 
 export { SentenceStream, boundaries, clauseSplit, wakeMatch, levenshtein, phonetic, Vad, encodeWav, SENS, NL };
+
+/** Apakah mik mendengar lagi sendiri setelah satu giliran. Standby hanya selama jendela bangun (sesudah kata panggil). */
+export function shouldRelisten({ standby, awake, auto, handsFree, timeout }) {
+  if (standby) return awake;
+  return awake || (auto && !timeout) || handsFree;
+}

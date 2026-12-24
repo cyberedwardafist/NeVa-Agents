@@ -140,7 +140,9 @@ impl Proc {
     async fn lan_m(&self, method: &str, path: &str, body: Vec<u8>, json_body: bool) -> (u16, Vec<u8>) {
         let (ts, nonce) = ((std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()).to_string(), format!("{:032x}", rand_id()));
         let sig = hmac(&self.lan_key, format!("req\n{method}\n{path}\n{ts}\n{nonce}\n{}", hex(&Sha256::digest(&body))).as_bytes());
-        let mut rb = self.client.request(reqwest::Method::from_bytes(method.as_bytes()).unwrap(), format!("http://127.0.0.1:{}{path}", self.lan_port)).header("x-neva-ts", ts).header("x-neva-nonce", nonce).header("x-neva-sig", sig);
+        let pre = hmac(&self.lan_key, format!("pre\n{method}\n{path}\n{ts}\n{nonce}\n{}", body.len()).as_bytes());
+        let len = body.len().to_string();
+        let mut rb = self.client.request(reqwest::Method::from_bytes(method.as_bytes()).unwrap(), format!("http://127.0.0.1:{}{path}", self.lan_port)).header("x-neva-ts", ts).header("x-neva-nonce", nonce).header("x-neva-sig", sig).header("x-neva-len", len).header("x-neva-pre", pre);
         if json_body {
             rb = rb.header("content-type", "application/json");
         }
@@ -235,6 +237,17 @@ async fn laptop2_rute_box_validasi_dan_alur_repo() {
     // tanpa tanda tangan: ditolak
     let r = h.client.post(format!("http://127.0.0.1:{}/lan/box/status", h.lan_port)).body("{}").send().await.unwrap();
     assert_ne!(r.status().as_u16(), 200);
+
+    // tanpa kunci: ditolak dari kepalanya saja, sebelum satu byte badan pun dikirim
+    {
+        use std::io::{Read, Write};
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", h.lan_port)).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        write!(s, "POST /lan/box/import HTTP/1.1\r\nHost: x\r\nContent-Length: 300000000\r\n\r\n").unwrap();
+        let mut buf = [0u8; 64];
+        let n = s.read(&mut buf).expect("harus langsung dijawab");
+        assert!(String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/1.1 401"));
+    }
 
     // belum terpasang: tool ditolak, status jujur
     let (c, v) = h.lan_json("/lan/box/status", json!({})).await;

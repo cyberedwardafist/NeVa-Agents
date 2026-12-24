@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.7.1
+
+- Standby: mik menunggu kata panggil (atau tombol Bicara). Sesudah dipanggil, mendengar lagi hanya selama jendela bangun.
+- LAN: tanda tangan kepala dicek sebelum isi permintaan dibaca. **Kedua laptop harus sama-sama 2.7.1.**
+- LAN: aturan firewall dibatasi ke subnet lokal dan rentang Tailscale (100.64.0.0/10).
+- OpenHand: DeskDive v0.4.2 diunduh langsung dan dicocokkan dengan SHA256 yang tersimpan di NeVa; skrip dari internet tidak dijalankan lagi.
+
 ## 2.7.0
 
 - Slot paket deteksi: unggah paket.json + model .onnx (YOLOv8/11) atau paket aturan, tanpa memperbarui aplikasi.

@@ -65,3 +65,7 @@ Model F5-TTS (±1,3 GB) dan model pendengaran biasanya diunduh dari Hugging Face
 
 ## Model suara F5-TTS di laptop 2 (v2.5.3)
 Saat kamu mengunggah suara di laptop utama dan laptop 2 aktif (F5-TTS terpasang di sana), model dimuat atau diunduh di laptop 2 dan lognya tampil di layar laptop utama dengan awalan "[Laptop 2]". Contoh suara dibuat di laptop 2. Bila laptop 2 gagal, laptop utama mengerjakannya sendiri. Untuk mempercepat, kirim model lewat kartu "Model suara (kirim lewat LAN)" di Pengaturan → Perangkat.
+
+## Versi 2.7.1
+
+Perbarui **kedua** laptop ke 2.7.1; versi campuran tidak bisa tersambung. Bila aturan firewall lama belum terganti (butuh Administrator), jalankan perintah yang ditampilkan di layar.
